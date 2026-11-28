@@ -1,40 +1,62 @@
-import { httpFetch } from '../../request'
+import { signRequest } from './utils'
 
-const MUSICU_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
+const MAX_RETRY = 5
 
-const createSearchFetch = (str, searchType, resultNum, pageNum) => {
-    // [修复] 该接口现在只认 GET + data=URL 编码 JSON；POST 到 musicu.fcg 会被拒（{"code":500001}），
-    // 会导致 searchSinger 永远失败 → getSingerMid 拿不到 MID → 歌手页专辑退化为本地聚合（歌曲量偏少）。
-    const payload = {
-        comm: { ct: '19', cv: '1859', uin: '0' },
-        req: {
-            method: 'DoSearchForQQMusicDesktop',
+const getSearchId = () => {
+    let guid = ''
+    for (let i = 0; i < 32; i++) guid += Math.floor(Math.random() * 16).toString(16)
+    return guid.toUpperCase() + String(Math.floor(Math.random() * 100000)).padStart(5, '0')
+}
+
+/**
+ * 使用带 zzcSign 签名的 musics.fcg 接口发起搜索，避免无签名 musicu.fcg 触发 req.code=2001 风控返回空列表
+ * @param {string} str 搜索关键词
+ * @param {number} searchType 1: 歌手, 2: 专辑
+ * @param {number} resultNum 每页数量
+ * @param {number} pageNum 页码
+ * @param {number} retryNum 重试次数
+ */
+const searchWithSign = async (str, searchType, resultNum, pageNum, retryNum = 0) => {
+    if (retryNum > MAX_RETRY) throw new Error(`TX extend search failed (type=${searchType}): max retries exceeded`)
+
+    const { body } = await signRequest({
+        comm: {
+            _channelid: '0',
+            _os_version: '6.2.9200-2',
+            ct: '19',
+            cv: '2151',
+            guid: '1F70E520B2EAA7D25E11760783C53CA9',
+            patch: '118',
+            psrf_access_token_expiresAt: 0,
+            psrf_qqaccess_token: '',
+            psrf_qqopenid: '',
+            psrf_qqunionid: '',
+            tmeAppID: 'qqmusic',
+            tmeLoginType: 0,
+            uin: '0',
+            wid: '7223299733393904640',
+        },
+        'music.search.SearchCgiService': {
             module: 'music.search.SearchCgiService',
+            method: 'DoSearchForQQMusicDesktop',
             param: {
                 grp: 1,
                 num_per_page: resultNum,
                 page_num: pageNum,
                 query: str,
+                remoteplace: 'txt.newclient.top',
                 search_type: searchType,
+                searchid: getSearchId(),
             },
         },
-    }
-    // [备用/旧版请求方式 - POST 请求]
-    // return httpFetch(MUSICU_URL, {
-    //     method: 'post',
-    //     headers: {
-    //         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0',
-    //         'Content-Type': 'application/json;charset=utf-8',
-    //     },
-    //     body: payload,
-    // })
-
-    // [当前方式 - GET 请求]
-    return httpFetch(`${MUSICU_URL}?format=json&data=${encodeURIComponent(JSON.stringify(payload))}`, {
-        headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0',
-        },
     })
+
+    const req = body?.['music.search.SearchCgiService'] ?? body?.req
+    if (!req || body?.code !== 0 || req.code !== 0) {
+        return searchWithSign(str, searchType, resultNum, pageNum, retryNum + 1)
+    }
+
+    return req.data
 }
 
 export default {
@@ -44,21 +66,19 @@ export default {
      * @param {number} page 页码
      * @param {number} limit 每页数量
      */
-    searchSinger(str, page = 1, limit = 20) {
-        return createSearchFetch(str, 1, limit, page).promise.then(({ body }) => {
-            if (body.code !== 0) throw new Error('TX singer search failed: ' + body.code)
-            // searchType=1 时，singer 结果在 body.req.data.body.singer
-            const singerData = body.req?.data?.body?.singer
-            const rawList = (singerData && singerData.list) || []
-            const list = this.handleSingerResult(rawList)
-            return {
-                list,
-                total: (singerData && singerData.total) || list.length,
-                allPage: Math.ceil(((singerData && singerData.total) || list.length) / limit),
-                limit,
-                source: 'tx',
-            }
-        })
+    async searchSinger(str, page = 1, limit = 20) {
+        const data = await searchWithSign(str, 1, limit, page)
+        const singerData = data?.body?.singer
+        const rawList = (singerData && singerData.list) || []
+        const list = this.handleSingerResult(rawList)
+        const total = data?.meta?.sum ?? singerData?.total ?? list.length
+        return {
+            list,
+            total,
+            allPage: Math.ceil(total / limit),
+            limit,
+            source: 'tx',
+        }
     },
 
     /**
@@ -67,21 +87,19 @@ export default {
      * @param {number} page 页码
      * @param {number} limit 每页数量
      */
-    searchAlbum(str, page = 1, limit = 20) {
-        return createSearchFetch(str, 2, limit, page).promise.then(({ body }) => {
-            if (body.code !== 0) throw new Error('TX album search failed: ' + body.code)
-            // searchType=2 时，album 结果在 body.req.data.body.album
-            const albumData = body.req?.data?.body?.album
-            const rawList = (albumData && albumData.list) || []
-            const list = this.handleAlbumResult(rawList)
-            return {
-                list,
-                total: (albumData && albumData.total) || list.length,
-                allPage: Math.ceil(((albumData && albumData.total) || list.length) / limit),
-                limit,
-                source: 'tx',
-            }
-        })
+    async searchAlbum(str, page = 1, limit = 20) {
+        const data = await searchWithSign(str, 2, limit, page)
+        const albumData = data?.body?.album
+        const rawList = (albumData && albumData.list) || []
+        const list = this.handleAlbumResult(rawList)
+        const total = data?.meta?.sum ?? albumData?.total ?? list.length
+        return {
+            list,
+            total,
+            allPage: Math.ceil(total / limit),
+            limit,
+            source: 'tx',
+        }
     },
 
     /**

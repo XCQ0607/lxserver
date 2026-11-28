@@ -209,6 +209,9 @@ window.DislikeManager = (function () {
         const willDislike = !isDisliked(song);
         const success = willDislike ? await addSong(song) : await removeSong(song);
         if (!success) throw new Error('操作未成功完成');
+        if (typeof window.reportQishuiFeedback === 'function') {
+            void window.reportQishuiFeedback(song, willDislike ? 'dislike' : 'undislike');
+        }
         return willDislike;
     }
 

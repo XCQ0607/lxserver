@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lx-music-web-v71-cache-continuity';
+const CACHE_NAME = 'lx-music-web-v75-discover';
 // Refresh cached assets for continuity-first cache playback and UI updates.
 const ASSETS_TO_CACHE = [
     './',
@@ -24,6 +24,9 @@ const ASSETS_TO_CACHE = [
     './js/ui/batch_pagination.js',
     './js/library/single_song_ops.js',
     './js/library/songlist_manager.js',
+    './js/library/discover_radar.js',
+    './js/library/discover_mv.js',
+    './js/library/discover_manager.js',
     './js/library/list_search.js',
     './js/library/leaderboard_manager.js',
     './js/library/dislike_manager.js',
@@ -42,6 +45,7 @@ const ASSETS_TO_CACHE = [
     './js/vendor/NoSleep.min.js',
     './js/vendor/Sortable.min.js',
     './js/vendor/marked.min.js',
+    './js/vendor/artplayer.js',
     // 音频效果
     './js/player/sound-effects.js',
     './js/player/visualizer.js',
@@ -80,11 +84,18 @@ self.addEventListener('fetch', (event) => {
         return; // 直接 return 就不走 event.respondWith，相当于不拦截
     }
 
-    // 3. 常规静态资源采用 Network First 策略
+    // 3. 对 ./app.js 与 ./js/library/discover_*.js 强制绕过浏览器 HTTP 缓存执行 Network-First，确保前端更新立即生效
     if (event.request.method !== 'GET') return;
 
+    const isDiscoverCoreScript =
+        url.pathname.endsWith('/app.js') ||
+        /\/js\/library\/discover_[^/]+\.js$/.test(url.pathname);
+    const networkReq = isDiscoverCoreScript
+        ? fetch(event.request, { cache: 'no-cache' })
+        : fetch(event.request);
+
     event.respondWith(
-        fetch(event.request)
+        networkReq
             .then((response) => {
                 // 如果请求成功，更新缓存并返回
                 if (response && response.status === 200 && response.type === 'basic') {

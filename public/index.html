@@ -940,6 +940,18 @@
                                                 </button>
                                             </div>
                                         </div>
+                                        <div class="config-toggle-card subsonic-item-card subsonic-span-2" id="proxy-all-auto-field">
+                                            <div class="config-toggle-info">
+                                                <span class="config-toggle-title">智能自动代理 <button type="button" class="help-icon"
+                                                        aria-label="查看帮助说明" onclick="app.toggleHelp(this)"
+                                                        data-help="默认开启：优先尝试直连，直连超时或网络失败时自动切换代理并按域名缓存结果。下方策略除「直连（不走代理）」外均受此模式控制；关闭则强制全部走代理。">?</button></span>
+                                                <span class="config-toggle-desc">优先直连，直连不通时自动切换代理（下方选择“直连”的分类除外）</span>
+                                            </div>
+                                            <label class="toggle-switch">
+                                                <input type="checkbox" name="proxy.all.auto" checked />
+                                                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                            </label>
+                                        </div>
                                     </div>
 
                                     <div class="config-section-title" style="margin: 4px 0 0;">细分出站代理策略</div>
@@ -987,10 +999,10 @@
                                             </div>
                                         </div>
                                         <div class="config-field subsonic-item-card subsonic-span-2">
-                                            <label class="config-label">应用（封面代理 / 识别 / 远程导入音源） <button type="button"
+                                            <label class="config-label">应用（封面代理 / 识别 / 远程导入 / YTM 发现） <button type="button"
                                                     class="help-icon" aria-label="查看帮助说明" onclick="app.toggleHelp(this)"
-                                                    data-help="控制封面图片代理、音频识别、远程脚本导入等应用级出站请求的代理策略；未单独配置时沿用上方统一代理。">?</button></label>
-                                            <span class="config-field-desc">封面代理、识别与远程导入等应用级请求的代理模式</span>
+                                                    data-help="控制封面图片代理、音频识别、远程脚本导入、YouTube Music 发现页等应用级出站请求的代理策略；未单独配置时沿用上方统一代理，未启用代理时 YTM 会自动探测是否可直连。">?</button></label>
+                                            <span class="config-field-desc">封面代理、识别、远程导入及 YouTube Music 发现页等应用级请求的代理模式（未配置时将自动探测直连）</span>
                                             <select name="proxy.app.mode" class="form-input config-input">
                                                 <option value="inherit">沿用统一代理</option>
                                                 <option value="off">直连（不走代理）</option>

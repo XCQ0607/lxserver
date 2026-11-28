@@ -1560,7 +1560,7 @@ const musicVisualizer = (function () {
                 audioContext.resume();
             }
 
-            const mainViews = document.querySelectorAll('#view-search, #view-favorites, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
+            const mainViews = document.querySelectorAll('#view-search, #view-discover, #view-favorites, #view-localmusic, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
             let targetPb = footerIsHidden ? '' : (isShortWindow ? '120px' : '180px');
 
             mainViews.forEach(view => {
@@ -1597,7 +1597,7 @@ const musicVisualizer = (function () {
                 playerFooter.style.height = '';
                 playerFooter.style.justifyContent = '';
             }
-            const mainViews = document.querySelectorAll('#view-search, #view-favorites, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
+            const mainViews = document.querySelectorAll('#view-search, #view-discover, #view-favorites, #view-localmusic, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
             mainViews.forEach(view => {
                 view.style.paddingBottom = '';
                 const container = view.querySelector('#player-detail-container');

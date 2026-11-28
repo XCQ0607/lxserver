@@ -2100,22 +2100,44 @@ export const saveLyricCache = (songInfo: any, lyricsObj: any, username?: string,
 
         const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
         const id = normalizeSongId(songInfo)
-        const preferredFolders: Array<'cache' | 'music'> = isOnlyDownload ? ['music', 'cache'] : ['cache', 'music']
-        let audioResult: any = { exists: false }
-        for (const folder of preferredFolders) {
-            const cached = indexManager.get(normalizedUsername, id, folder, songInfo.quality, false)
-            if (!cached?.filename) continue
+        const explicitFolder: 'cache' | 'music' | null =
+            (songInfo?.folder === 'cache' || songInfo?.folder === 'music') ? songInfo.folder : null
+        const preferredFolders: Array<'cache' | 'music'> = explicitFolder
+            ? [explicitFolder]
+            : (isOnlyDownload ? ['music', 'cache'] : ['cache', 'music'])
+
+        const findCachedAudio = (folder: 'cache' | 'music', exact: boolean) => {
+            const cached = indexManager.get(normalizedUsername, id, folder, songInfo.quality, exact)
+            if (!cached?.filename) return null
             const root = getCacheDir(normalizedUsername, folder === 'music')
             const filePath = path.join(root, cached.filename)
-            if (fs.existsSync(filePath)) {
-                audioResult = {
-                    exists: true,
-                    path: filePath,
-                    quality: cached.quality,
-                    folder,
-                    filename: cached.filename
+            if (!fs.existsSync(filePath)) return null
+            return {
+                exists: true,
+                path: filePath,
+                quality: cached.quality,
+                folder,
+                filename: cached.filename
+            }
+        }
+
+        let audioResult: any = { exists: false }
+        if (songInfo.quality) {
+            for (const folder of preferredFolders) {
+                const matched = findCachedAudio(folder, true)
+                if (matched) {
+                    audioResult = matched
+                    break
                 }
-                break
+            }
+        }
+        if (!audioResult.exists) {
+            for (const folder of preferredFolders) {
+                const matched = findCachedAudio(folder, false)
+                if (matched) {
+                    audioResult = matched
+                    break
+                }
             }
         }
 
@@ -2131,8 +2153,9 @@ export const saveLyricCache = (songInfo: any, lyricsObj: any, username?: string,
                 console.log(`[文件缓存] 音质未确定且音频未缓存，跳过歌词落盘: ${id}`)
                 return false
             }
-            dir = ensureDir(username, isOnlyDownload)
-            baseName = getFileName(songInfo, songInfo.quality, isOnlyDownload, username)
+            const targetOnlyDownload = explicitFolder ? explicitFolder === 'music' : isOnlyDownload
+            dir = ensureDir(username, targetOnlyDownload)
+            baseName = getFileName(songInfo, songInfo.quality, targetOnlyDownload, username)
         }
 
         const lyricFile = baseName + '.lrc'
@@ -2148,9 +2171,11 @@ export const saveLyricCache = (songInfo: any, lyricsObj: any, username?: string,
         console.log(`[文件缓存] 歌词已成功保存至: ${finalPath}`)
 
         // Update index — use normalizeSongId to ensure the ID has source prefix, matching index keys
-        const foldersToUpdate: Array<'cache' | 'music'> = isOnlyDownload ? ['music', 'cache'] : ['cache', 'music']
+        const foldersToUpdate: Array<'cache' | 'music'> = audioResult.exists && audioResult.folder
+            ? [audioResult.folder]
+            : preferredFolders
         for (const folder of foldersToUpdate) {
-            const existing = indexManager.get(normalizedUsername, id, folder, quality)
+            const existing = indexManager.get(normalizedUsername, id, folder, quality, !!audioResult.exists)
             if (existing) {
                 const root = getCacheDir(normalizedUsername, folder === 'music')
                 existing.lyricFilename = path.relative(root, finalPath).replace(/\\/g, '/')

@@ -3874,43 +3874,68 @@ select.form-input option:checked {
 
 /* =============== 歌单详情 =============== */
 .playlist-detail-header {
-    margin-bottom: 1.5rem;
+    margin-bottom: 1.25rem;
+    padding-bottom: 1.125rem;
+    border-bottom: 1px solid var(--border);
 }
 
 .btn-back {
-    padding: 0.5rem 1rem;
-    background: color-mix(in srgb, var(--text) 5%, transparent);
+    padding: 0.4rem 0.9rem;
+    background: var(--surface-2);
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    color: var(--text);
+    border-radius: var(--radius-pill);
+    color: var(--text-2);
+    font-size: 0.8125rem;
+    font-weight: 500;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    margin-bottom: 1rem;
-    transition: all 0.3s ease;
+    gap: 0.45rem;
+    margin-bottom: 0.9rem;
+    transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 
 .btn-back:hover {
     background: var(--surface-hover);
-    border-color: var(--accent);
+    border-color: var(--border-strong);
+    color: var(--text);
 }
 
 .btn-back svg {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
+    transition: transform 0.2s ease;
+}
+
+.btn-back:hover svg {
+    transform: translateX(-2px);
 }
 
 .playlist-detail-header h3 {
-    font-size: 1.5rem;
+    font-size: 1.375rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--text);
     margin-bottom: 0.5rem;
 }
 
 .playlist-detail-meta {
     display: flex;
-    gap: 1.5rem;
-    font-size: 0.875rem;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.75rem;
     color: var(--text-2);
+}
+
+.playlist-detail-meta span {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.2rem 0.6rem;
+    border-radius: var(--radius-pill);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
 }
 
 /* =============== 歌曲表格 =============== */
@@ -3936,8 +3961,8 @@ select.form-input option:checked {
 .playlist-title-row {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
-    margin-bottom: 0.5rem;
+    gap: 0.625rem;
+    margin-bottom: 0.55rem;
 }
 
 .playlist-title-row h3 {
@@ -3945,93 +3970,132 @@ select.form-input option:checked {
 }
 
 .btn-edit-name {
-    width: 32px;
-    height: 32px;
-    border-radius: var(--radius-sm);
-    border: none;
-    background: var(--info-soft);
-    color: var(--accent-text);
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-3);
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.3s ease;
+    transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
 
 .btn-edit-name:hover {
-    background: var(--info-soft);
-    transform: scale(1.05);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .btn-edit-name svg {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
 }
 
-/* =============== 批量操作 =============== */
+/* =============== 歌单工具栏 & 批量操作 =============== */
+.playlist-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+
+.playlist-toolbar .search-sort-bar {
+    margin-bottom: 0;
+    flex: 1 1 360px;
+}
+
+.playlist-toolbar .lx-select {
+    width: auto;
+    min-width: 140px;
+}
+
 .batch-actions {
     display: flex;
     justify-content: space-between;
     align-items: center;
     margin-bottom: 1rem;
-    padding: 1rem;
-    background: color-mix(in srgb, var(--text) 5%, transparent);
+    padding: 0;
+    background: transparent;
     border-radius: var(--radius-lg);
-    gap: 1rem;
+    gap: 0.625rem;
     flex-wrap: wrap;
 }
 
+.playlist-toolbar .batch-actions {
+    margin-bottom: 0;
+}
+
 .batch-select-btns {
-    display: flex;
-    gap: 0.5rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    min-height: 40px;
+    box-sizing: border-box;
     flex-wrap: wrap;
 }
 
 .btn-batch {
-    padding: 0.5rem 0.875rem;
-    background: color-mix(in srgb, var(--text) 5%, transparent);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    color: var(--text);
+    padding: 0.35rem 0.75rem;
+    height: 32px;
+    background: transparent;
+    border: none;
+    border-radius: calc(var(--radius-md) - 3px);
+    color: var(--text-2);
     cursor: pointer;
-    font-size: 0.85rem;
-    transition: all 0.3s ease;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
     white-space: nowrap;
 }
 
 .btn-batch:hover {
-    background: var(--surface-hover);
-    border-color: var(--accent);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
 }
 
 .btn-batch-delete {
-    padding: 0.5rem 1.25rem;
+    min-height: 40px;
+    padding: 0 1rem;
     background: var(--danger-soft);
     border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
     border-radius: var(--radius-md);
     color: var(--danger-text);
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    font-size: 0.875rem;
+    gap: 0.45rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
     cursor: pointer;
-    transition: all 0.3s ease;
+    transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
     white-space: nowrap;
 }
 
 .btn-batch-delete:hover:not(:disabled) {
-    background: var(--danger-soft);
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
     border-color: var(--danger);
 }
 
 .btn-batch-delete:disabled {
-    opacity: 1;
+    background: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text-3);
+    opacity: 0.65;
     cursor: not-allowed;
 }
 
 .btn-batch-delete svg {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
 }
 
 /* =============== 歌曲复选框列 =============== */
@@ -4048,13 +4112,13 @@ select.form-input option:checked {
     appearance: none;
     width: 18px;
     height: 18px;
-    border: 2px solid var(--border);
+    border: 1.5px solid var(--border-strong);
     border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--text) 5%, transparent);
+    background: var(--surface);
     cursor: pointer;
     position: relative;
     flex-shrink: 0;
-    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .song-col-checkbox input[type="checkbox"]:checked,
@@ -4073,14 +4137,14 @@ select.form-input option:checked {
     top: 1px;
     width: 4px;
     height: 9px;
-    border: solid var(--border);
+    border: solid var(--text-on-accent);
     border-width: 0 2px 2px 0;
     transform: rotate(45deg);
 }
 
 .song-col-checkbox input[type="checkbox"]:indeterminate,
 #select-all-checkbox:indeterminate {
-    background: var(--info-soft);
+    background: var(--accent-soft);
     border-color: var(--accent);
 }
 
@@ -4092,7 +4156,7 @@ select.form-input option:checked {
     top: 6px;
     width: 8px;
     height: 2px;
-    background: var(--surface-2);
+    background: var(--accent);
     border-radius: var(--radius-sm);
 }
 
@@ -4107,7 +4171,7 @@ select.form-input option:checked {
 /* =============== 搜索排序栏 =============== */
 .search-sort-bar {
     display: flex;
-    gap: 1rem;
+    gap: 0.75rem;
     margin-bottom: 1rem;
     align-items: center;
 }
@@ -4115,25 +4179,27 @@ select.form-input option:checked {
 .search-box {
     flex: 1;
     position: relative;
-    max-width: 400px;
-    min-width: 250px;
+    max-width: 380px;
+    min-width: 220px;
     transition: all 0.3s ease;
 }
 
 .search-box input {
     width: 100%;
-    padding: 0.75rem 1rem 0.75rem 2.75rem;
+    min-height: 40px;
+    padding: 0.5rem 0.95rem 0.5rem 2.5rem;
     background: var(--field-bg);
     border: 1px solid var(--field-border);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-md);
     color: var(--text);
-    font-size: 0.92rem;
-    transition: all 0.25s ease;
+    font-size: 0.875rem;
+    box-sizing: border-box;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
 }
 
 .search-box input:hover {
     background: var(--field-bg);
-    border-color: var(--border);
+    border-color: var(--border-strong);
 }
 
 .search-box input:focus {
@@ -4145,12 +4211,12 @@ select.form-input option:checked {
 
 .search-box svg {
     position: absolute;
-    left: 1rem;
+    left: 0.875rem;
     top: 50%;
     transform: translateY(-50%);
-    width: 17px;
-    height: 17px;
-    color: var(--text-2);
+    width: 16px;
+    height: 16px;
+    color: var(--text-3);
     pointer-events: none;
     transition: color 0.2s ease;
 }
@@ -4160,20 +4226,17 @@ select.form-input option:checked {
 }
 
 .sort-select {
-    padding: 0.75rem 2.5rem 0.75rem 1rem;
+    min-height: 40px;
+    padding: 0.5rem 2.25rem 0.5rem 0.95rem;
     background: var(--field-bg);
     border: 1px solid var(--field-border);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius-md);
     color: var(--text);
-    font-size: 0.95rem;
+    font-size: 0.875rem;
     cursor: pointer;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
     appearance: auto;
-    background-image: none;
-    background-repeat: no-repeat;
-    background-position: right 1rem center;
-    background-size: 10px;
-    min-width: 150px;
+    min-width: 140px;
 }
 
 .sort-select:hover {
@@ -4192,16 +4255,29 @@ select.form-input option:checked {
 
 /* 响应式调整 - 搜索排序栏 */
 @media (max-width: 768px) {
+    .playlist-toolbar {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .playlist-toolbar .search-sort-bar {
+        flex: none;
+        width: 100%;
+    }
+
     .search-sort-bar {
         flex-direction: column;
-        gap: 0.75rem;
+        align-items: stretch;
+        gap: 0.625rem;
     }
 
     .search-box {
         max-width: 100%;
+        min-width: 0;
     }
 
-    .sort-select {
+    .sort-select,
+    .playlist-toolbar .lx-select {
         width: 100%;
     }
 }
@@ -4912,6 +4988,12 @@ input:-webkit-autofill:active {
 }
 
 /* =============== 歌曲列表 UI 美化 =============== */
+.songs-table {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    overflow: hidden;
+}
 
 /* 调整歌曲表格的列宽 */
 /* 基本 grid 布局 - 适配不同列数 */
@@ -4919,40 +5001,60 @@ input:-webkit-autofill:active {
 .songs-table-header,
 .song-row {
     display: grid;
-    grid-template-columns: 50px minmax(200px, 2.5fr) minmax(120px, 1.2fr) 100px;
+    grid-template-columns: 46px minmax(200px, 2.5fr) minmax(120px, 1.2fr) 88px;
     gap: 1rem;
     align-items: center;
-    padding: 0.75rem 1.5rem;
+    padding: 0.65rem 1.25rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+    transition: background 0.18s ease;
+}
+
+.songs-table-header {
+    background: var(--surface-2);
     border-bottom: 1px solid var(--border);
-    transition: background 0.2s ease;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-3);
+    letter-spacing: 0.03em;
+    padding-top: 0.625rem;
+    padding-bottom: 0.625rem;
+}
+
+.song-row:last-child {
+    border-bottom: none;
 }
 
 /* 5 列布局 (Index, Name, Artist, Source/Playlist, Actions) */
 .songs-table-header:has(.song-col-source),
 .song-row:has(.song-col-source) {
-    grid-template-columns: 50px minmax(200px, 2.2fr) minmax(100px, 1fr) 100px 100px;
+    grid-template-columns: 46px minmax(200px, 2.2fr) minmax(100px, 1fr) 100px 88px;
 }
 
 /* 带复选框的布局 (Checkbox + 4/5列) */
 .songs-table-header.with-checkbox,
 .song-row.with-checkbox {
     /* 假设是 checkbox + 4 列 */
-    grid-template-columns: 40px 50px minmax(200px, 2.5fr) minmax(120px, 1.2fr) 100px;
+    grid-template-columns: 36px 46px minmax(200px, 2.5fr) minmax(120px, 1.2fr) 88px;
 }
 
 /* 特殊：查看所有歌曲时的 4 列布局 (包含所属列表) */
 .songs-table-header:has(.song-col-playlist),
 .song-row:has(.song-col-playlist) {
-    grid-template-columns: 50px minmax(160px, 2fr) minmax(100px, 1.2fr) 150px;
+    grid-template-columns: 46px minmax(160px, 2fr) minmax(100px, 1.2fr) 150px;
 }
 
 .song-row:hover {
     background: var(--surface-hover);
 }
 
+.song-row:has(.song-checkbox:checked) {
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
 .song-col-index {
     color: var(--text-3);
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
     text-align: center;
 }
 
@@ -4973,42 +5075,46 @@ input:-webkit-autofill:active {
 }
 
 .btn-delete-song {
-    width: 32px;
-    height: 32px;
-    border-radius: var(--radius-sm);
-    border: none;
-    background: var(--danger-soft);
-    color: var(--danger-text);
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-3);
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.3s ease;
+    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
 }
 
+.song-row:hover .btn-delete-song,
 .btn-delete-song:hover {
     background: var(--danger-soft);
+    color: var(--danger-text);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
 .btn-delete-song svg {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
 }
 
 .song-col-name {
     display: flex;
     align-items: center;
-    gap: 1rem;
+    gap: 0.875rem;
     overflow: hidden;
 }
 
 /* 封面图样式 */
 .song-cover {
-    width: 48px;
-    height: 48px;
-    border-radius: var(--radius-sm);
-    background-color: color-mix(in srgb, var(--text) 5%, transparent);
-    /* 占位背景色 */
+    width: 42px;
+    height: 42px;
+    border-radius: var(--radius-md);
+    background-color: var(--surface-2);
+    border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+    box-shadow: var(--shadow-sm);
     flex-shrink: 0;
     object-fit: cover;
     transition: opacity 0.3s ease;
@@ -5027,7 +5133,9 @@ input:-webkit-autofill:active {
 }
 
 .song-title-text {
+    font-size: 0.9rem;
     font-weight: 600;
+    line-height: 1.35;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -5037,7 +5145,7 @@ input:-webkit-autofill:active {
 .song-meta-tags {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: 0.3rem;
     align-items: center;
 }
 
@@ -5053,11 +5161,12 @@ input:-webkit-autofill:active {
 
 /* 标签通用样式 */
 .tag {
-    font-size: 0.7rem;
-    padding: 0.1rem 0.35rem;
-    border-radius: var(--radius-sm);
-    font-weight: 500;
-    line-height: normal;
+    font-size: 0.6875rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.25;
     display: inline-block;
     border: 1px solid transparent;
 }
@@ -5144,10 +5253,10 @@ input:-webkit-autofill:active {
 
 /* 时长标签 */
 .tag-interval {
-    color: var(--text-2);
+    color: var(--text-3);
     font-family: 'JetBrains Mono', Monaco, monospace;
-    font-size: 0.75rem;
-    opacity: 0.6;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.72rem;
     margin-left: 0.25rem;
 }
 
@@ -5815,43 +5924,48 @@ input:-webkit-autofill:active {
         display: none;
     }
 
+    .songs-table {
+        border: none;
+        border-radius: 0;
+        background: transparent;
+        overflow: visible;
+    }
+
     .batch-actions {
         flex-direction: row;
         align-items: center;
-        padding: 0.6rem;
-        gap: 0.4rem;
-        background: color-mix(in srgb, var(--text) 5%, transparent);
+        padding: 0;
+        gap: 0.5rem;
+        background: transparent;
         border-radius: var(--radius-lg);
         margin-bottom: 1rem;
-        overflow: hidden;
+        overflow: visible;
     }
 
     .batch-select-btns {
         display: flex;
         flex: 3;
-        gap: 4px;
+        gap: 2px;
     }
 
     .batch-select-btns button {
         flex: 1;
-        padding: 0.5rem 2px;
+        padding: 0.35rem 4px;
         font-size: 0.75rem;
         white-space: nowrap;
-        border-radius: var(--radius-sm);
     }
 
     .btn-batch-delete {
         flex: 1.5;
         justify-content: center;
-        padding: 0.5rem 4px;
+        padding: 0 8px;
         font-size: 0.75rem;
-        background: var(--danger-soft);
-        border-radius: var(--radius-sm);
         margin: 0;
     }
 
     /* ===== 手机端歌曲卡片布局 ===== */
-    .song-row {
+    .song-row,
+    .song-row:last-child {
         display: flex;
         flex-direction: row;
         align-items: stretch;
@@ -5939,6 +6053,8 @@ input:-webkit-autofill:active {
         height: 34px;
         padding: 0;
         border-radius: var(--radius-md);
+        background: var(--danger-soft);
+        color: var(--danger-text);
     }
 }
 

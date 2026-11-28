@@ -24,6 +24,80 @@ export const PROXY_CATEGORIES = {
     app: { enabled: 'proxy.app.enabled', address: 'proxy.app.address' },
 }
 
+const HOST_PROXY_CACHE_TTL_MS = 20 * 60 * 1000
+const hostProxyCache = new Map()
+
+export function clearProxyHostCache() {
+    hostProxyCache.clear()
+}
+
+function getHostname(url) {
+    try {
+        return new URL(url).hostname.toLowerCase()
+    } catch {
+        return ''
+    }
+}
+
+export function isNetworkFailureError(err) {
+    if (!err) return false
+    const code = String(err.code || '')
+    if ([
+        'ETIMEDOUT',
+        'ESOCKETTIMEDOUT',
+        'ECONNREFUSED',
+        'ECONNRESET',
+        'EHOSTUNREACH',
+        'ENETUNREACH',
+        'EAI_AGAIN',
+        'ENOTFOUND',
+        'EPIPE',
+        'ERR_TLS_CERT_ALTNAME_INVALID',
+    ].includes(code)) {
+        return true
+    }
+    const msg = String(err.message || '')
+    return /timeout|timed out|socket hang up|ECONN|ENOTFOUND|TLS|network/i.test(msg)
+}
+
+export function isAutoProxyEnabled(category) {
+    const cfg = (global.lx && global.lx.config) || {}
+    if (!resolveProxyAddress(category) && !(process.env.HTTPS_PROXY || process.env.https_proxy)) {
+        return false
+    }
+    return cfg['proxy.all.auto'] !== false
+}
+
+export function markHostProxyResult(url, category, mode, ttlMs = HOST_PROXY_CACHE_TTL_MS) {
+    const host = getHostname(url)
+    if (!host) return
+    hostProxyCache.set(`${category}:${host}`, {
+        mode,
+        expiresAt: Date.now() + ttlMs,
+    })
+}
+
+export async function resolveSmartProxyAgent(url, category) {
+    const address = resolveProxyAddress(category) || process.env.HTTPS_PROXY || process.env.https_proxy || ''
+    if (!address) {
+        return { agent: undefined, mode: 'direct', address: '' }
+    }
+    if (!isAutoProxyEnabled(category)) {
+        return { agent: await buildAgent(url, address), mode: 'proxy', address }
+    }
+    const host = getHostname(url)
+    if (host) {
+        const cached = hostProxyCache.get(`${category}:${host}`)
+        if (cached && cached.expiresAt > Date.now()) {
+            if (cached.mode === 'proxy') {
+                return { agent: await buildAgent(url, address), mode: 'proxy', address }
+            }
+            return { agent: undefined, mode: 'direct', address }
+        }
+    }
+    return { agent: undefined, mode: 'auto-direct', address }
+}
+
 /**
  * 取某类请求生效的代理地址；返回空串表示该类不走代理。
  * @param {'music'|'customSource'|'app'} category

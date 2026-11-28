@@ -628,12 +628,8 @@ class DownloadManager {
     // Toggle drawer
     toggleDrawer() {
         if (this.drawer.classList.contains('translate-x-full')) {
-            const cacheDrawer = document.getElementById('cache-drawer');
-            if (cacheDrawer && !cacheDrawer.classList.contains('translate-x-full')) {
-                cacheDrawer.classList.add('translate-x-full');
-                if (typeof window.exitCacheBatchMode === 'function') {
-                    window.exitCacheBatchMode();
-                }
+            if (typeof window.closeSideDrawers === 'function') {
+                window.closeSideDrawers('download-drawer');
             }
             this.drawer.classList.remove('translate-x-full');
             if (typeof window.updateSideDrawerBackdrop === 'function') {

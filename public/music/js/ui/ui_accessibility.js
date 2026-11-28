@@ -134,7 +134,7 @@
                     if (sibling === branch || ['SCRIPT', 'STYLE', 'LINK'].includes(sibling.tagName)) continue;
                     // Keep drawer backdrops clickable so tapping outside closes the drawer.
                     if (top.id === 'main-sidebar' && sibling.id === 'mobile-sidebar-backdrop') continue;
-                    if ((top.id === 'cache-drawer' || top.id === 'download-drawer') && sibling.id === 'side-drawer-backdrop') continue;
+                    if ((top.id === 'queue-drawer' || top.id === 'cache-drawer' || top.id === 'download-drawer') && sibling.id === 'side-drawer-backdrop') continue;
                     background.set(sibling, sibling.inert);
                     sibling.inert = true;
                 }

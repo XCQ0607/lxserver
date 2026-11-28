@@ -286,6 +286,8 @@ export async function handleUpload(req: IncomingMessage, res: ServerResponse) {
     }
 }
 
+import { validateDownloadedScript } from './scriptValidation'
+
 // 辅助函数：支持重定向的下载
 async function downloadScript(targetUrl: string, depth = 0): Promise<string> {
     if (depth > 5) throw new Error('重定向次数过多 (Too many redirects)')
@@ -303,7 +305,13 @@ async function downloadScript(targetUrl: string, depth = 0): Promise<string> {
             }
         })
         if (resp.statusCode !== 200) throw new Error(`状态码异常: HTTP ${resp.statusCode}`)
-        return Buffer.isBuffer(resp.body) ? resp.body.toString('utf-8') : String(resp.body || '')
+        if (resp.body && typeof resp.body === 'object' && !Buffer.isBuffer(resp.body)) {
+            throw new Error('下载的内容为 JSON 对象而非 JS 脚本')
+        }
+        return validateDownloadedScript(
+            Buffer.isBuffer(resp.body) ? resp.body : String(resp.body || ''),
+            resp.headers?.['content-type']
+        )
     }
 
     const protocol = targetUrl.startsWith('https') ? require('https') : require('http')
@@ -334,8 +342,12 @@ async function downloadScript(targetUrl: string, depth = 0): Promise<string> {
             const chunks: any[] = []
             response.on('data', (chunk: any) => chunks.push(chunk))
             response.on('end', () => {
-                const buffer = Buffer.concat(chunks)
-                resolve(buffer.toString('utf-8'))
+                try {
+                    const buffer = Buffer.concat(chunks)
+                    resolve(validateDownloadedScript(buffer, response.headers?.['content-type']))
+                } catch (err) {
+                    reject(err)
+                }
             })
             response.on('error', reject)
         })

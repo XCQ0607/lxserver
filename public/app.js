@@ -2461,6 +2461,7 @@ class App {
 
         document.getElementById('data-content').innerHTML = content;
         applyMarqueeChecks();
+        this.initCustomSelects();
     }
 
     viewPlaylistDetails(index) {
@@ -2497,33 +2498,35 @@ class App {
 
         if (playlist.list && playlist.list.length) {
             content += `
-                <div class="search-sort-bar">
-                    <div class="search-box">
-                        <input type="text" id="song-search" placeholder="搜索歌曲、歌手..." oninput="app.filterSongs()">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
-                        </svg>
+                <div class="playlist-toolbar">
+                    <div class="search-sort-bar">
+                        <div class="search-box">
+                            <input type="text" id="song-search" placeholder="搜索歌曲、歌手..." oninput="app.filterSongs()">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+                            </svg>
+                        </div>
+                        <select id="song-sort" onchange="app.sortSongs()" class="sort-select">
+                            <option value="">默认排序</option>
+                            <option value="name-asc">歌曲名 ↑</option>
+                            <option value="name-desc">歌曲名 ↓</option>
+                            <option value="artist-asc">歌手 ↑</option>
+                            <option value="artist-desc">歌手 ↓</option>
+                        </select>
                     </div>
-                    <select id="song-sort" onchange="app.sortSongs()" class="sort-select">
-                        <option value="">默认排序</option>
-                        <option value="name-asc">歌曲名 ↑</option>
-                        <option value="name-desc">歌曲名 ↓</option>
-                        <option value="artist-asc">歌手 ↑</option>
-                        <option value="artist-desc">歌手 ↓</option>
-                    </select>
-                </div>
-                <div class="batch-actions">
-                    <div class="batch-select-btns">
-                        <button onclick="app.selectAllSongs()" class="btn-batch">全选</button>
-                        <button onclick="app.invertSelection()" class="btn-batch">反选</button>
-                        <button onclick="app.clearSelection()" class="btn-batch">清空</button>
+                    <div class="batch-actions">
+                        <div class="batch-select-btns">
+                            <button onclick="app.selectAllSongs()" class="btn-batch">全选</button>
+                            <button onclick="app.invertSelection()" class="btn-batch">反选</button>
+                            <button onclick="app.clearSelection()" class="btn-batch">清空</button>
+                        </div>
+                        <button onclick="app.batchDeleteSongs()" class="btn-batch-delete" id="batch-delete-btn" disabled>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                            </svg>
+                            批量删除 (<span id="selected-count">0</span>)
+                        </button>
                     </div>
-                    <button onclick="app.batchDeleteSongs()" class="btn-batch-delete" id="batch-delete-btn" disabled>
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-                        </svg>
-                        批量删除 (<span id="selected-count">0</span>)
-                    </button>
                 </div>
             `;
             content += '<div class="songs-table">';
@@ -2565,6 +2568,7 @@ class App {
         }
 
         document.getElementById('data-content').innerHTML = content;
+        this.initCustomSelects();
     }
 
     async deletePlaylist(index) {
@@ -2675,7 +2679,6 @@ class App {
                     <div class="song-col-index">#</div>
                     <div class="song-col-name">歌曲</div>
                     <div class="song-col-artist">歌手</div>
-                    <div class="song-col-source">来源</div>
                     <div class="song-col-actions">操作</div>
                 </div>
             `;
@@ -2970,6 +2973,7 @@ class App {
         }
 
         document.getElementById('data-content').innerHTML = content;
+        this.initCustomSelects();
     }
 
     async loadConfig() {
@@ -2990,6 +2994,9 @@ class App {
             if (form.elements['proxy.header']) form.elements['proxy.header'].value = config['proxy.header'] || '';
             if (form.elements['proxy.all.enabled']) {
                 form.elements['proxy.all.enabled'].checked = config['proxy.all.enabled'] || false;
+            }
+            if (form.elements['proxy.all.auto']) {
+                form.elements['proxy.all.auto'].checked = config['proxy.all.auto'] !== false;
             }
             if (form.elements['proxy.all.address']) {
                 form.elements['proxy.all.address'].value = config['proxy.all.address'] || '';
@@ -3548,6 +3555,7 @@ class App {
             'proxy.enabled': formData.get('proxy.enabled') === 'on',
             'proxy.header': formData.get('proxy.header'),
             'proxy.all.enabled': formData.get('proxy.all.enabled') === 'on',
+            'proxy.all.auto': formData.get('proxy.all.auto') === 'on',
             'proxy.all.address': formData.get('proxy.all.address'),
             ...(() => {
                 const out = {};
@@ -6029,8 +6037,13 @@ class App {
         const form = document.getElementById('config-form');
         if (!form) return;
         const allField = document.getElementById('proxy-all-address-field');
+        const allAutoField = document.getElementById('proxy-all-auto-field');
+        const allEnabled = !!form.elements['proxy.all.enabled']?.checked;
         if (allField) {
-            allField.style.display = form.elements['proxy.all.enabled']?.checked ? '' : 'none';
+            allField.style.display = allEnabled ? '' : 'none';
+        }
+        if (allAutoField) {
+            allAutoField.style.display = allEnabled ? '' : 'none';
         }
         ['music', 'customSource', 'app'].forEach(cat => {
             const field = document.getElementById(`proxy-${cat}-address-field`);

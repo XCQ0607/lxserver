@@ -56,6 +56,7 @@ window.LocalMusicManager = {
     remasterSource: 'local', // 'local' | 'custom' — 洗版模态框内部数据源，与外部 toggle 解耦
     authExpired: false,
     authExpiredNotified: false,
+    fetchError: false,
     coverRenderTimer: null,
     isCustomDirMode: false,
 
@@ -589,6 +590,9 @@ window.LocalMusicManager = {
                 case 'login':
                     this.openSyncLogin();
                     break;
+                case 'retry':
+                    this.fetchList();
+                    break;
             }
         });
         container.addEventListener('change', (event) => {
@@ -1005,6 +1009,8 @@ window.LocalMusicManager = {
             return;
         }
 
+        this.fetchError = false;
+
         if (!silent) {
             const container = document.getElementById('lm-list-container');
             if (container) {
@@ -1044,6 +1050,7 @@ window.LocalMusicManager = {
             if (result.success) {
                 this.authExpired = false;
                 this.authExpiredNotified = false;
+                this.fetchError = false;
                 this.originalData = result.data || [];
                 // Sort by mtime initially descending
                 this.originalData.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
@@ -1060,6 +1067,10 @@ window.LocalMusicManager = {
             }
         } catch (err) {
             if (requestId !== this._listRequestId) return;
+            this.fetchError = true;
+            if (!silent || this.originalData.length === 0) {
+                this.render();
+            }
             if (typeof showError === 'function') showError('拉取本地列表失败');
             console.error('LocalMusic Fetch Error:', err);
         }
@@ -1317,6 +1328,29 @@ window.LocalMusicManager = {
                     <p class='text-xs mb-5'>请重新登录后加载本地音乐</p>
                     <button data-lm-action='login' class='h-9 px-4 rounded-md bg-emerald-500 text-white hover:bg-emerald-600 transition-colors'>
                         <i class='fas fa-sign-in-alt mr-1.5'></i>重新登录
+                    </button>
+                </div>`;
+            return;
+        }
+
+        if (this.fetchError) {
+            this.updatePagination();
+            if (typeof window.unobserveLazyImages === 'function') {
+                window.unobserveLazyImages(container);
+            }
+            container.innerHTML = typeof window.renderErrorState === 'function'
+                ? window.renderErrorState({
+                    title: '获取本地音乐失败',
+                    subtitle: '请检查网络连接或稍后重试',
+                    retryAttr: 'data-lm-action="retry"',
+                    wrapperClass: 'py-16'
+                })
+                : `<div class="text-center py-20 text-gray-500">
+                    <i class="fas fa-exclamation-circle text-4xl text-amber-500/80 mb-3"></i>
+                    <p class="font-bold t-text-main mb-2">获取本地音乐失败</p>
+                    <p class="text-xs mb-5">请检查网络连接或稍后重试</p>
+                    <button data-lm-action="retry" class="h-9 px-4 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 transition-colors">
+                        <i class="fas fa-sync-alt mr-1.5"></i>重试获取
                     </button>
                 </div>`;
             return;
@@ -1957,7 +1991,8 @@ window.LocalMusicManager = {
             try {
                 // If single_song_ops exposes requestServerLyricCache
                 if (typeof window.requestServerLyricCache === 'function') {
-                    const synced = await window.requestServerLyricCache(item.songInfo, item.quality, true);
+                    const songPayload = item.folder ? { ...item.songInfo, folder: item.folder } : item.songInfo;
+                    const synced = await window.requestServerLyricCache(songPayload, item.quality, true);
                     if (!synced) {
                         fail++;
                         continue;

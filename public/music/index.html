@@ -93,6 +93,13 @@
                         </a>
                     </li>
                     <li>
+                        <a href="#" onclick="switchTab('discover')" id="tab-discover"
+                            class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
+                            <i class="fas fa-compass w-6 text-center"></i>
+                            <span class="ml-3 font-medium">发现</span>
+                        </a>
+                    </li>
+                    <li>
                         <a href="#" onclick="switchTab('songlist')" id="tab-songlist"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-list-ul w-6 text-center"></i>
@@ -648,6 +655,1063 @@
                                     class="text-gray-500 hover:text-emerald-600 disabled:opacity-30 transition-colors text-sm flex items-center gap-1">
                                     <span class="hidden md:inline">末页</span><i
                                         class="fas fa-angles-right text-[10px]"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Discover View -->
+                <div id="view-discover"
+                    class="absolute inset-0 flex flex-col px-2 pt-2 md:px-6 md:pt-6 pb-44 md:pb-32 hidden opacity-0 transition-all duration-300 overflow-hidden">
+                    <div id="discover-scroll-container" class="flex-1 overflow-y-auto pr-1 space-y-5">
+                        <!-- Top Bar & API Feature Dock -->
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                                <h2 class="text-lg md:text-2xl font-bold t-text-main tracking-tight flex items-center gap-2">
+                                    <span
+                                        class="inline-flex w-7 h-7 md:w-8 md:h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-cyan-500 text-white items-center justify-center shadow-sm flex-shrink-0">
+                                        <i class="fas fa-compass text-xs md:text-sm"></i>
+                                    </span>
+                                    <span class="truncate">发现音乐</span>
+                                </h2>
+                                <p class="hidden sm:block text-xs t-text-muted mt-0.5">多平台官方海报、场景电台、语种新歌、精品标签与跨平台衍生雷达</p>
+                            </div>
+                            <div class="flex items-center gap-1.5 md:gap-2 flex-shrink-0">
+                                <button type="button" id="discover-warnings-pill" onclick="window.DiscoverManager?.showWarningsDetail()"
+                                    title="部分音源加载异常，点击查看详情"
+                                    class="hidden px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-[11px] font-medium flex items-center gap-1 hover:bg-amber-500/25 transition-colors">
+                                    <i class="fas fa-triangle-exclamation text-[10px]"></i>
+                                    <span id="discover-warnings-count"></span>
+                                </button>
+                                <button type="button" id="discover-hide-unconverted-btn" onclick="window.DiscoverManager?.toggleHideUnconverted()"
+                                    title="开启后隐藏转源失败、无法直接匹配可播音源的曲目"
+                                    class="px-2.5 md:px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-filter text-[11px]"></i>
+                                    <span id="discover-hide-unconverted-label">去除转源失败</span>
+                                </button>
+                                <button type="button" id="discover-refresh-btn" onclick="window.DiscoverManager?.refresh()"
+                                    title="全局刷新全部板块"
+                                    class="px-2.5 md:px-3 py-1.5 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed">
+                                    <i class="fas fa-rotate"></i>
+                                    <span id="discover-refresh-label" class="hidden sm:inline">全局刷新</span>
+                                    <span class="sm:hidden">刷新</span>
+                                </button>
+                                <button type="button" onclick="window.DiscoverManager?.openSettings()"
+                                    class="px-2.5 md:px-3 py-1.5 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-muted hover:t-text-main transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-sliders"></i>
+                                    <span class="hidden sm:inline">来源设置</span>
+                                    <span class="sm:hidden">设置</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- API Capability Sub-Tabs -->
+                        <div id="discover-subtabs" class="discover-scroll-rail items-center pb-1">
+                            <button type="button" data-discover-tab="overview"
+                                onclick="window.DiscoverManager?.setSubTab('overview')"
+                                class="discover-subtab-btn is-active flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main text-xs font-semibold transition-all">
+                                <i class="fas fa-sparkles mr-1"></i>精选
+                            </button>
+                            <button type="button" data-discover-tab="radar"
+                                onclick="window.DiscoverManager?.setSubTab('radar')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-wand-magic-sparkles mr-1"></i>衍生雷达
+                            </button>
+                            <button type="button" data-discover-tab="fresh"
+                                onclick="window.DiscoverManager?.setSubTab('fresh')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-bolt mr-1"></i>新歌速递
+                            </button>
+                            <button type="button" data-discover-tab="tags"
+                                onclick="window.DiscoverManager?.setSubTab('tags')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-tags mr-1"></i>精选歌单
+                            </button>
+                            <button type="button" data-discover-tab="scenes"
+                                onclick="window.DiscoverManager?.setSubTab('scenes')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-radio mr-1"></i>场景电台
+                            </button>
+                            <button type="button" data-discover-tab="albums"
+                                onclick="window.DiscoverManager?.setSubTab('albums')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-compact-disc mr-1"></i>新碟播客
+                            </button>
+                            <button type="button" data-discover-tab="artists"
+                                onclick="window.DiscoverManager?.setSubTab('artists')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-microphone-lines mr-1"></i>歌手广场
+                            </button>
+                            <button type="button" data-discover-tab="mvs"
+                                onclick="window.DiscoverManager?.setSubTab('mvs')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-film mr-1"></i>MV精选
+                            </button>
+                            <button type="button" data-discover-tab="toplists"
+                                onclick="window.DiscoverManager?.setSubTab('toplists')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-ranking-star mr-1"></i>榜单速览
+                            </button>
+                            <button type="button" data-discover-tab="qishui"
+                                onclick="window.DiscoverManager?.setSubTab('qishui')"
+                                class="discover-subtab-btn flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main t-bg-panel t-text-muted hover:t-text-main text-xs font-semibold transition-all">
+                                <i class="fas fa-wave-square mr-1 text-cyan-500"></i>汽水专栏
+                            </button>
+                        </div>
+
+                        <!-- Dynamic Cover Poster Carousel (Hero Banner) -->
+                        <section id="discover-banner-carousel" onmouseenter="window.DiscoverManager?.pauseBannerAuto()"
+                            onmouseleave="window.DiscoverManager?.resumeBannerAuto()"
+                            class="discover-banner-carousel rounded-2xl md:rounded-3xl border t-border-main shadow-lg">
+                            <div id="discover-banner-backdrop" class="discover-banner-backdrop"></div>
+                            <div class="discover-banner-scrim"></div>
+                            <button type="button" id="discover-banner-refresh-btn" onclick="window.DiscoverManager?.refreshBanners()"
+                                title="换一批海报"
+                                class="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/60 text-white/90 text-[11px] font-medium backdrop-blur-md border border-white/15 transition-all flex items-center gap-1.5 disabled:opacity-60 disabled:cursor-not-allowed">
+                                <i class="fas fa-rotate text-[10px]"></i>
+                                <span>换一批</span>
+                            </button>
+                            <div id="discover-banner-stage"
+                                class="relative z-10 p-4 md:p-7 flex flex-col-reverse md:flex-row items-center justify-between gap-3.5 md:gap-5 min-h-[180px] md:min-h-[260px]">
+                                <div class="w-full text-center text-white/70 text-sm py-8">正在加载官方封面海报...</div>
+                            </div>
+                            <button type="button" onclick="window.DiscoverManager?.prevBanner()" aria-label="上一张海报"
+                                class="hidden md:flex absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/65 text-white items-center justify-center backdrop-blur-md transition-colors">
+                                <i class="fas fa-chevron-left text-xs"></i>
+                            </button>
+                            <button type="button" onclick="window.DiscoverManager?.nextBanner()" aria-label="下一张海报"
+                                class="hidden md:flex absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/65 text-white items-center justify-center backdrop-blur-md transition-colors">
+                                <i class="fas fa-chevron-right text-xs"></i>
+                            </button>
+                            <div id="discover-banner-dots"
+                                class="relative z-20 flex items-center justify-center gap-1.5 pb-3"></div>
+                        </section>
+
+                        <!-- Personalized Seed Radar -->
+                        <section data-discover-section="radar"
+                            class="discover-hero rounded-3xl border t-border-main p-4 md:p-6 shadow-sm">
+                            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                <div>
+                                    <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-semibold mb-1.5">
+                                        <i class="fas fa-wand-magic-sparkles"></i>
+                                        <span>个性化雷达</span>
+                                    </div>
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">按歌单或种子歌曲生成推荐</h3>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" data-radar-mode="auto"
+                                        onclick="window.DiscoverManager?.setRadarMode('auto')"
+                                        class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 text-white transition-colors">智能</button>
+                                    <button type="button" data-radar-mode="playlist"
+                                        onclick="window.DiscoverManager?.setRadarMode('playlist')"
+                                        class="px-3 py-1.5 rounded-xl text-xs font-semibold t-bg-panel t-text-muted border t-border-main transition-colors">按歌单</button>
+                                    <button type="button" data-radar-mode="song"
+                                        onclick="window.DiscoverManager?.setRadarMode('song')"
+                                        class="px-3 py-1.5 rounded-xl text-xs font-semibold t-bg-panel t-text-muted border t-border-main transition-colors">按单曲</button>
+                                </div>
+                            </div>
+
+                            <div class="mt-3 flex flex-wrap items-center gap-2">
+                                <div id="discover-radar-playlist-wrap" class="hidden w-full sm:w-auto sm:flex-1 min-w-[260px] flex items-center gap-1.5">
+                                    <select id="discover-radar-playlist-select" onchange="window.DiscoverManager?.onRadarPlaylistChange()"
+                                        class="lm-select flex-1 min-w-[140px] !py-2 text-xs"></select>
+                                    <button type="button" onclick="window.DiscoverManager?.openSeedPicker('playlist')"
+                                        class="px-3 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5 flex-shrink-0"
+                                        title="从歌单中手动挑选种子歌曲">
+                                        <i class="fas fa-list-check text-emerald-500"></i>
+                                        <span>手动选歌</span>
+                                    </button>
+                                    <button type="button" onclick="window.DiscoverManager?.randomizePlaylistSeeds()"
+                                        class="px-3 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5 flex-shrink-0"
+                                        title="重新从歌单随机抽样">
+                                        <i class="fas fa-shuffle text-cyan-500"></i>
+                                        <span class="hidden sm:inline">随机抽样</span>
+                                    </button>
+                                </div>
+                                <div id="discover-radar-song-wrap" class="hidden w-full sm:w-auto sm:flex-1 min-w-[260px] flex items-center gap-1.5">
+                                    <input id="discover-radar-song-input" type="text"
+                                        oninput="window.DiscoverManager?.onRadarSongInputChange()"
+                                        placeholder="输入1~5首，逗号分隔，如：晴天 - 周杰伦, 夜曲"
+                                        class="flex-1 min-w-[160px] px-3 py-2 rounded-xl border t-border-main t-bg-panel text-xs t-text-main focus:outline-none focus:border-emerald-500">
+                                    <button type="button" onclick="window.DiscoverManager?.openSeedPicker('search')"
+                                        class="px-3 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5 flex-shrink-0"
+                                        title="全网搜索并添加种子歌曲">
+                                        <i class="fas fa-magnifying-glass text-emerald-500"></i>
+                                        <span>搜歌添加</span>
+                                    </button>
+                                </div>
+                                <select id="discover-radar-limit" class="lm-select !w-auto !py-2 text-xs" title="每次生成数量">
+                                    <option value="18">18 首</option>
+                                    <option value="30" selected>30 首</option>
+                                    <option value="50">50 首</option>
+                                    <option value="80">80 首</option>
+                                </select>
+                                <button type="button" onclick="window.DiscoverManager?.generateRadar()"
+                                    class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-sparkles"></i>
+                                    <span>生成推荐</span>
+                                </button>
+                                <button type="button" onclick="window.DiscoverManager?.loadMoreRadar()"
+                                    class="px-3 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-plus text-emerald-500"></i>
+                                    <span>加载更多</span>
+                                </button>
+                                <button type="button" onclick="window.DiscoverManager?.playRadarAll()"
+                                    class="px-3 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-play text-emerald-500"></i>
+                                    <span>播放全部</span>
+                                </button>
+                                <button type="button" onclick="window.DiscoverManager?.saveRadarAll()"
+                                    class="px-3 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-folder-plus text-emerald-500"></i>
+                                    <span>存为歌单</span>
+                                </button>
+                            </div>
+
+                            <div id="discover-radar-seeds-bar" class="hidden mt-3 text-[11px] t-text-muted flex flex-wrap items-center gap-1.5"></div>
+                            <div id="discover-radar-seed-history" class="hidden mt-2 text-[11px] t-text-muted flex flex-wrap items-center gap-1.5"></div>
+                            <div id="discover-radar-songs" class="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+                            <div id="discover-radar-more-wrap" class="hidden mt-4 flex justify-center">
+                                <button type="button" onclick="window.DiscoverManager?.loadMoreRadar()"
+                                    class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2 shadow-sm">
+                                    <i class="fas fa-plus text-emerald-500"></i>
+                                    <span id="discover-radar-more-label">继续加载更多推荐</span>
+                                </button>
+                            </div>
+                        </section>
+
+                        <!-- Scene & Mood Radio -->
+                        <section data-discover-section="scenes">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">场景电台</h3>
+                                    <button type="button" id="discover-qishui-status-chip"
+                                        onclick="switchTab('settings')"
+                                        title="点击前往设置管理汽水画像"
+                                        class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] t-bg-panel border t-border-main hover:border-cyan-500/40 transition-colors">
+                                    </button>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <button type="button" id="discover-qishui-pref-btn"
+                                        onclick="window.DiscoverManager?.toggleQishuiPreference()"
+                                        class="hidden px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 font-medium hover:bg-cyan-500/25 transition-colors">
+                                        汽水偏好：熟悉
+                                    </button>
+                                    <button type="button" data-scene-filter="all"
+                                        onclick="window.DiscoverManager?.setSceneFilter('all')"
+                                        class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                    <button type="button" data-scene-filter="qishui"
+                                        onclick="window.DiscoverManager?.setSceneFilter('qishui')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">汽水</button>
+                                    <button type="button" data-scene-filter="tx"
+                                        onclick="window.DiscoverManager?.setSceneFilter('tx')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                    <button type="button" data-scene-filter="ytm"
+                                        onclick="window.DiscoverManager?.setSceneFilter('ytm')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">YT Music</button>
+                                </div>
+                            </div>
+                            <div id="discover-scenes-rail" class="discover-scroll-rail"></div>
+                            <div id="discover-scene-panel"
+                                class="hidden mt-3 rounded-2xl border t-border-main t-bg-panel p-4 shadow-sm">
+                                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                    <span id="discover-scene-title" class="font-bold text-sm t-text-main"></span>
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <button type="button" onclick="window.DiscoverManager?.prevScene()"
+                                            class="px-2.5 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-emerald-500 transition-colors" title="切换到上一台">
+                                            <i class="fas fa-chevron-left text-[10px] mr-1"></i>上一台
+                                        </button>
+                                        <button type="button" onclick="window.DiscoverManager?.nextScene()"
+                                            class="px-2.5 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-emerald-500 transition-colors" title="切换到下一台">
+                                            下一台<i class="fas fa-chevron-right text-[10px] ml-1"></i>
+                                        </button>
+                                        <button type="button" onclick="window.DiscoverManager?.playSceneAll()"
+                                            class="px-3 py-1 rounded-lg bg-emerald-500 text-white text-xs font-medium">播放全部</button>
+                                        <button type="button" onclick="window.DiscoverManager?.saveSceneAll()"
+                                            class="px-3 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-emerald-500">存为歌单</button>
+                                        <button type="button" onclick="window.DiscoverManager?.closeScene()"
+                                            class="p-1 t-text-muted hover:t-text-main"><i class="fas fa-times"></i></button>
+                                    </div>
+                                </div>
+                                <div id="discover-scene-songs" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+                                <div id="discover-scene-more-wrap" class="hidden mt-3 flex justify-center">
+                                    <button type="button" onclick="window.DiscoverManager?.loadMoreScene()"
+                                        class="px-4 py-1.5 rounded-xl border t-border-main t-bg-main hover:border-emerald-500 text-xs font-medium t-text-main transition-colors">
+                                        <i class="fas fa-rotate mr-1.5 text-emerald-500"></i>
+                                        <span id="discover-scene-more-label">刷新更多曲目</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- Fresh Multi-Source Songs -->
+                        <section data-discover-section="fresh">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                <div class="flex items-center gap-2">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">新歌速递</h3>
+                                    <button type="button" onclick="window.DiscoverManager?.playSongsAll()"
+                                        class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-500/25 transition-colors">
+                                        <i class="fas fa-play mr-1"></i>连播
+                                    </button>
+                                    <button type="button" onclick="window.DiscoverManager?.toggleSongMerge()" id="discover-song-merge-btn"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted text-xs font-medium transition-colors"
+                                        title="将不同平台上的同名同歌手歌曲合并为一张卡片">
+                                        <i class="fas fa-layer-group mr-1"></i><span>同曲合并</span>
+                                    </button>
+                                    <button type="button" onclick="window.DiscoverManager?.swipeKugou()"
+                                        class="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-300 text-xs font-medium hover:bg-blue-500/20 transition-colors"
+                                        title="调用酷狗刷歌流接口换一批">
+                                        <i class="fas fa-wand-sparkles mr-1"></i>刷一刷
+                                    </button>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <button type="button" data-song-filter="all" onclick="window.DiscoverManager?.setSongFilter('all')"
+                                        class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                    <button type="button" data-song-filter="kg" onclick="window.DiscoverManager?.setSongFilter('kg')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷狗</button>
+                                    <button type="button" data-song-filter="tx" onclick="window.DiscoverManager?.setSongFilter('tx')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                    <button type="button" data-song-filter="wy" onclick="window.DiscoverManager?.setSongFilter('wy')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易云</button>
+                                    <button type="button" data-song-filter="kw" onclick="window.DiscoverManager?.setSongFilter('kw')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷我</button>
+                                    <button type="button" data-song-filter="mg" onclick="window.DiscoverManager?.setSongFilter('mg')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">咪咕</button>
+                                    <button type="button" data-song-filter="qishui" onclick="window.DiscoverManager?.setSongFilter('qishui')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">汽水</button>
+                                    <button type="button" data-song-filter="apple" onclick="window.DiscoverManager?.setSongFilter('apple')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Apple</button>
+                                    <button type="button" data-song-filter="deezer" onclick="window.DiscoverManager?.setSongFilter('deezer')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Deezer</button>
+                                    <button type="button" data-song-filter="ytm" onclick="window.DiscoverManager?.setSongFilter('ytm')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">YT Music</button>
+                                    <button type="button" data-song-filter="bili" onclick="window.DiscoverManager?.setSongFilter('bili')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">B站</button>
+                                </div>
+                            </div>
+                            <div id="discover-apple-country-bar" class="hidden flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
+                                <span class="t-text-muted mr-1">Apple 地区：</span>
+                                <select id="discover-apple-country-select" onchange="window.DiscoverManager?.setAppleCountry(this.value)"
+                                    class="lm-select !w-auto !py-0.5 text-[11px]">
+                                    <option value="cn">中国大陆 (CN)</option>
+                                    <option value="us">美国 (US)</option>
+                                    <option value="jp">日本 (JP)</option>
+                                    <option value="kr">韩国 (KR)</option>
+                                    <option value="hk">中国香港 (HK)</option>
+                                    <option value="tw">中国台湾 (TW)</option>
+                                    <option value="gb">英国 (GB)</option>
+                                </select>
+                            </div>
+                            <div id="discover-tx-regions" class="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
+                                <span class="t-text-muted mr-1">QQ分区：</span>
+                                <button type="button" data-tx-region="5" onclick="window.DiscoverManager?.exploreTxNewSong(5)"
+                                    class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                <button type="button" data-tx-region="1" onclick="window.DiscoverManager?.exploreTxNewSong(1)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">内地</button>
+                                <button type="button" data-tx-region="6" onclick="window.DiscoverManager?.exploreTxNewSong(6)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">港台</button>
+                                <button type="button" data-tx-region="2" onclick="window.DiscoverManager?.exploreTxNewSong(2)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">欧美</button>
+                                <button type="button" data-tx-region="4" onclick="window.DiscoverManager?.exploreTxNewSong(4)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">韩国</button>
+                                <button type="button" data-tx-region="3" onclick="window.DiscoverManager?.exploreTxNewSong(3)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">日本</button>
+                            </div>
+                            <div id="discover-songs-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+                            <div id="discover-songs-more-wrap" class="hidden mt-4 flex justify-center">
+                                <button type="button" onclick="window.DiscoverManager?.loadMoreSongs()"
+                                    class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                    <i class="fas fa-plus"></i>
+                                    <span id="discover-songs-more-label">加载更多新歌</span>
+                                </button>
+                            </div>
+                        </section>
+
+                        <!-- Playlists & NetEase HQ Tags -->
+                        <section data-discover-section="tags">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                <h3 class="text-base md:text-lg font-bold t-text-main">精选歌单</h3>
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <button type="button" data-playlist-filter="all" onclick="window.DiscoverManager?.setPlaylistFilter('all')"
+                                        class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                    <button type="button" data-playlist-filter="tx" onclick="window.DiscoverManager?.setPlaylistFilter('tx')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                    <button type="button" data-playlist-filter="wy" onclick="window.DiscoverManager?.setPlaylistFilter('wy')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易云</button>
+                                    <button type="button" data-playlist-filter="kg" onclick="window.DiscoverManager?.setPlaylistFilter('kg')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷狗</button>
+                                    <button type="button" data-playlist-filter="kw" onclick="window.DiscoverManager?.setPlaylistFilter('kw')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷我</button>
+                                    <button type="button" data-playlist-filter="mg" onclick="window.DiscoverManager?.setPlaylistFilter('mg')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">咪咕</button>
+                                    <button type="button" data-playlist-filter="qishui" onclick="window.DiscoverManager?.setPlaylistFilter('qishui')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">汽水</button>
+                                    <button type="button" data-playlist-filter="ytm" onclick="window.DiscoverManager?.setPlaylistFilter('ytm')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">YT Music</button>
+                                </div>
+                            </div>
+                            <div id="discover-hq-tags" class="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]"></div>
+                            <div id="discover-tx-tags" class="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]"></div>
+                            <div id="discover-mg-tags" class="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]"></div>
+                            <div id="discover-playlists-grid"
+                                class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3"></div>
+                            <div id="discover-playlists-more-wrap" class="hidden mt-4 flex justify-center">
+                                <button type="button" onclick="window.DiscoverManager?.loadMorePlaylists()"
+                                    class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                    <i class="fas fa-plus"></i>
+                                    <span id="discover-playlists-more-label">加载更多歌单</span>
+                                </button>
+                            </div>
+                        </section>
+
+                        <!-- New Albums, Podcasts & Exclusive -->
+                        <section data-discover-section="albums" class="space-y-5">
+                            <div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">新碟上架</h3>
+                                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                        <button type="button" data-album-filter="all" onclick="window.DiscoverManager?.setAlbumFilter('all')"
+                                            class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                        <button type="button" data-album-filter="wy" onclick="window.DiscoverManager?.setAlbumFilter('wy')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易云</button>
+                                        <button type="button" data-album-filter="tx" onclick="window.DiscoverManager?.setAlbumFilter('tx')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                        <button type="button" data-album-filter="apple" onclick="window.DiscoverManager?.setAlbumFilter('apple')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Apple</button>
+                                        <button type="button" data-album-filter="deezer" onclick="window.DiscoverManager?.setAlbumFilter('deezer')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Deezer</button>
+                                        <button type="button" data-album-filter="ytm" onclick="window.DiscoverManager?.setAlbumFilter('ytm')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">YT Music</button>
+                                    </div>
+                                </div>
+                                <div id="discover-album-area-bar" class="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
+                                    <span class="t-text-muted mr-1">地区：</span>
+                                    <button type="button" data-album-area="ALL" onclick="window.DiscoverManager?.exploreAlbums('ALL')"
+                                        class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                    <button type="button" data-album-area="ZH" onclick="window.DiscoverManager?.exploreAlbums('ZH')"
+                                        class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">华语</button>
+                                    <button type="button" data-album-area="EA" onclick="window.DiscoverManager?.exploreAlbums('EA')"
+                                        class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">欧美</button>
+                                    <button type="button" data-album-area="KR" onclick="window.DiscoverManager?.exploreAlbums('KR')"
+                                        class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">韩国</button>
+                                    <button type="button" data-album-area="JP" onclick="window.DiscoverManager?.exploreAlbums('JP')"
+                                        class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">日本</button>
+                                </div>
+                                <div id="discover-albums-rail" class="discover-scroll-rail"></div>
+                                <div id="discover-albums-more-wrap" class="hidden mt-4 flex justify-center">
+                                    <button type="button" onclick="window.DiscoverManager?.loadMoreAlbums()"
+                                        class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                        <i class="fas fa-plus"></i>
+                                        <span id="discover-albums-more-label">加载更多新碟</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">精选播客</h3>
+                                    <div class="flex items-center gap-1.5 text-xs">
+                                        <button type="button" data-podcast-type="hot" onclick="window.DiscoverManager?.explorePodcasts('hot')"
+                                            class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">最热</button>
+                                        <button type="button" data-podcast-type="new" onclick="window.DiscoverManager?.explorePodcasts('new')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">最新</button>
+                                    </div>
+                                </div>
+                                <div id="discover-podcast-categories" class="flex flex-wrap items-center gap-1.5 mb-2.5 text-[11px]"></div>
+                                <div id="discover-podcasts-rail" class="discover-scroll-rail"></div>
+                                <div id="discover-podcasts-more-wrap" class="hidden mt-4 flex justify-center">
+                                    <button type="button" onclick="window.DiscoverManager?.loadMorePodcasts()"
+                                        class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                        <i class="fas fa-plus"></i>
+                                        <span id="discover-podcasts-more-label">加载更多播客</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <div class="flex items-center justify-between mb-3">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">独家放送</h3>
+                                </div>
+                                <div id="discover-private-rail" class="discover-scroll-rail"></div>
+                            </div>
+                        </section>
+
+                        <!-- Artists Square -->
+                        <section data-discover-section="artists">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">热门歌手</h3>
+                                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                        <button type="button" data-artist-filter="all" onclick="window.DiscoverManager?.setArtistFilter('all')"
+                                            class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                        <button type="button" data-artist-filter="wy" onclick="window.DiscoverManager?.setArtistFilter('wy')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易云</button>
+                                        <button type="button" data-artist-filter="tx" onclick="window.DiscoverManager?.setArtistFilter('tx')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                        <button type="button" data-artist-filter="kg" onclick="window.DiscoverManager?.setArtistFilter('kg')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷狗</button>
+                                        <button type="button" data-artist-filter="kw" onclick="window.DiscoverManager?.setArtistFilter('kw')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷我</button>
+                                        <button type="button" data-artist-filter="deezer" onclick="window.DiscoverManager?.setArtistFilter('deezer')"
+                                            class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Deezer</button>
+                                    </div>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <button type="button" data-artist-area="-1" onclick="window.DiscoverManager?.exploreArtists(-1, null)"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">全部</button>
+                                    <button type="button" data-artist-area="7" onclick="window.DiscoverManager?.exploreArtists(7, null)"
+                                        class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">华语</button>
+                                    <button type="button" data-artist-area="96" onclick="window.DiscoverManager?.exploreArtists(96, null)"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">欧美</button>
+                                    <button type="button" data-artist-area="8" onclick="window.DiscoverManager?.exploreArtists(8, null)"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">日本</button>
+                                    <button type="button" data-artist-area="16" onclick="window.DiscoverManager?.exploreArtists(16, null)"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">韩国</button>
+                                    <button type="button" data-artist-area="0" onclick="window.DiscoverManager?.exploreArtists(0, null)"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">其他</button>
+                                </div>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
+                                <span class="t-text-muted mr-1">类型：</span>
+                                <button type="button" data-artist-type="-1" onclick="window.DiscoverManager?.exploreArtists(null, -1)"
+                                    class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                <button type="button" data-artist-type="1" onclick="window.DiscoverManager?.exploreArtists(null, 1)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">男歌手</button>
+                                <button type="button" data-artist-type="2" onclick="window.DiscoverManager?.exploreArtists(null, 2)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">女歌手</button>
+                                <button type="button" data-artist-type="3" onclick="window.DiscoverManager?.exploreArtists(null, 3)"
+                                    class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">乐队/组合</button>
+                            </div>
+                            <div id="discover-artist-initials" class="flex flex-wrap items-center gap-1 mb-3 text-[11px]"></div>
+                            <div id="discover-artists-rail" class="discover-scroll-rail"></div>
+                            <div id="discover-artists-more-wrap" class="hidden mt-4 flex justify-center">
+                                <button type="button" onclick="window.DiscoverManager?.loadMoreArtists()"
+                                    class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                    <i class="fas fa-plus"></i>
+                                    <span id="discover-artists-more-label">加载更多歌手</span>
+                                </button>
+                            </div>
+                        </section>
+
+                        <!-- MV Zone -->
+                        <section data-discover-section="mvs">
+                            <div class="space-y-2 mb-3">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 class="text-base md:text-lg font-bold t-text-main">精选 MV</h3>
+                                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                        <button type="button" data-mv-filter="all" onclick="window.DiscoverManager?.exploreMvs(null, 'all', null)"
+                                            class="px-2 py-0.5 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                        <button type="button" data-mv-filter="wy" onclick="window.DiscoverManager?.exploreMvs(null, 'wy', null)"
+                                            class="px-2 py-0.5 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易云</button>
+                                        <button type="button" data-mv-filter="tx" onclick="window.DiscoverManager?.exploreMvs(null, 'tx', null)"
+                                            class="px-2 py-0.5 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                        <button type="button" data-mv-filter="kw" onclick="window.DiscoverManager?.exploreMvs(null, 'kw', null)"
+                                            class="px-2 py-0.5 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷我</button>
+                                    </div>
+                                </div>
+                                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <span class="t-text-muted mr-1">地区：</span>
+                                        <button type="button" data-mv-area="" onclick="window.DiscoverManager?.exploreMvs('', null, null)"
+                                            class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                        <button type="button" data-mv-area="内地" onclick="window.DiscoverManager?.exploreMvs('内地', null, null)"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">内地</button>
+                                        <button type="button" data-mv-area="港台" onclick="window.DiscoverManager?.exploreMvs('港台', null, null)"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">港台</button>
+                                        <button type="button" data-mv-area="欧美" onclick="window.DiscoverManager?.exploreMvs('欧美', null, null)"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">欧美</button>
+                                        <button type="button" data-mv-area="日本" onclick="window.DiscoverManager?.exploreMvs('日本', null, null)"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">日本</button>
+                                        <button type="button" data-mv-area="韩国" onclick="window.DiscoverManager?.exploreMvs('韩国', null, null)"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">韩国</button>
+                                    </div>
+                                    <div id="discover-mv-channels" class="flex flex-wrap items-center gap-1.5">
+                                        <span class="t-text-muted mr-1">网易频道：</span>
+                                        <button type="button" data-mv-channel="first" onclick="window.DiscoverManager?.exploreMvs(null, null, 'first')"
+                                            class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">最新MV</button>
+                                        <button type="button" data-mv-channel="toplist" onclick="window.DiscoverManager?.exploreMvs(null, null, 'toplist')"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">MV排行榜</button>
+                                        <button type="button" data-mv-channel="exclusive" onclick="window.DiscoverManager?.exploreMvs(null, null, 'exclusive')"
+                                            class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易出品</button>
+                                    </div>
+                                </div>
+                            </div>
+                            <div id="discover-mvs-rail" class="discover-scroll-rail"></div>
+                            <div id="discover-mvs-more-wrap" class="hidden mt-4 flex justify-center">
+                                <button type="button" onclick="window.DiscoverManager?.loadMoreMvs()"
+                                    class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                    <i class="fas fa-plus"></i>
+                                    <span id="discover-mvs-more-label">加载更多 MV</span>
+                                </button>
+                            </div>
+                        </section>
+
+                        <!-- Official Toplists Preview -->
+                        <section data-discover-section="toplists">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                <h3 class="text-base md:text-lg font-bold t-text-main">榜单速览</h3>
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <button type="button" data-toplist-filter="all" onclick="window.DiscoverManager?.setToplistFilter('all')"
+                                        class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
+                                    <button type="button" data-toplist-filter="wy" onclick="window.DiscoverManager?.setToplistFilter('wy')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">网易云</button>
+                                    <button type="button" data-toplist-filter="tx" onclick="window.DiscoverManager?.setToplistFilter('tx')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">QQ</button>
+                                    <button type="button" data-toplist-filter="kg" onclick="window.DiscoverManager?.setToplistFilter('kg')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷狗</button>
+                                    <button type="button" data-toplist-filter="kw" onclick="window.DiscoverManager?.setToplistFilter('kw')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">酷我</button>
+                                    <button type="button" data-toplist-filter="mg" onclick="window.DiscoverManager?.setToplistFilter('mg')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">咪咕</button>
+                                    <button type="button" data-toplist-filter="apple" onclick="window.DiscoverManager?.setToplistFilter('apple')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Apple</button>
+                                    <button type="button" data-toplist-filter="deezer" onclick="window.DiscoverManager?.setToplistFilter('deezer')"
+                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Deezer</button>
+                                </div>
+                            </div>
+                            <div id="discover-toplists-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+                            <div id="discover-toplists-more-wrap" class="hidden mt-4 flex justify-center">
+                                <button type="button" onclick="window.DiscoverManager?.loadMoreToplists()"
+                                    class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
+                                    <i class="fas fa-plus"></i>
+                                    <span id="discover-toplists-more-label">加载更多榜单</span>
+                                </button>
+                            </div>
+                        </section>
+
+                        <!-- Qishui Hub Dedicated Section -->
+                        <section data-discover-section="qishui" class="hidden space-y-4">
+                            <!-- Account & Status Banner -->
+                            <div class="rounded-2xl border t-border-main t-bg-panel p-4 flex flex-wrap items-center justify-between gap-3">
+                                <div id="qishui-hub-account-bar" class="flex flex-wrap items-center gap-3 min-w-0">
+                                    <span class="text-xs t-text-muted">正在读取汽水状态...</span>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" onclick="window.openQishuiQrModal?.()"
+                                        id="qishui-hub-qr-btn"
+                                        class="px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors shadow-sm">
+                                        <i class="fas fa-qrcode mr-1"></i>扫码登录 / 换绑
+                                    </button>
+                                    <button type="button" onclick="switchTab('settings')"
+                                        class="px-3 py-1.5 rounded-xl border t-border-main t-bg-main hover:border-cyan-500 text-xs font-medium t-text-main transition-colors">
+                                        <i class="fas fa-sliders mr-1"></i>画像设置
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Qishui Hub Sub-tabs -->
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <button type="button" data-qishui-hub-tab="roam"
+                                        onclick="window.DiscoverManager?.setQishuiHubTab('roam')"
+                                        class="px-3 py-1.5 rounded-xl bg-cyan-500 text-white border border-cyan-500 font-semibold transition-colors">
+                                        <i class="fas fa-compass mr-1"></i>私人漫游
+                                    </button>
+                                    <button type="button" data-qishui-hub-tab="liked"
+                                        onclick="window.DiscoverManager?.setQishuiHubTab('liked')"
+                                        class="px-3 py-1.5 rounded-xl t-bg-panel border t-border-main t-text-muted hover:border-cyan-500 font-semibold transition-colors">
+                                        <i class="fas fa-heart mr-1 text-rose-500"></i>我喜欢
+                                    </button>
+                                    <button type="button" data-qishui-hub-tab="recent"
+                                        onclick="window.DiscoverManager?.setQishuiHubTab('recent')"
+                                        class="px-3 py-1.5 rounded-xl t-bg-panel border t-border-main t-text-muted hover:border-cyan-500 font-semibold transition-colors">
+                                        <i class="fas fa-clock-rotate-left mr-1"></i>最近播放
+                                    </button>
+                                    <button type="button" data-qishui-hub-tab="playlists"
+                                        onclick="window.DiscoverManager?.setQishuiHubTab('playlists')"
+                                        class="px-3 py-1.5 rounded-xl t-bg-panel border t-border-main t-text-muted hover:border-cyan-500 font-semibold transition-colors">
+                                        <i class="fas fa-list-ul mr-1"></i>我的歌单
+                                    </button>
+                                    <button type="button" data-qishui-hub-tab="search"
+                                        onclick="window.DiscoverManager?.setQishuiHubTab('search')"
+                                        class="px-3 py-1.5 rounded-xl t-bg-panel border t-border-main t-text-muted hover:border-cyan-500 font-semibold transition-colors">
+                                        <i class="fas fa-magnifying-glass mr-1"></i>搜索与分享解析
+                                    </button>
+                                </div>
+                                <div class="flex flex-wrap items-center gap-2 text-xs">
+                                    <div id="qishui-hub-roam-pref-wrap" class="flex items-center gap-1.5">
+                                        <button type="button" onclick="window.DiscoverManager?.toggleQishuiHubPref()"
+                                            id="qishui-hub-pref-btn"
+                                            class="px-2.5 py-1 rounded-lg bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 font-medium hover:bg-cyan-500/25 transition-colors">
+                                            偏好：熟悉 (familiar)
+                                        </button>
+                                    </div>
+                                    <div id="qishui-hub-pagesize-wrap" class="flex items-center gap-1.5">
+                                        <span class="t-text-muted">每次加载</span>
+                                        <select id="qishui-hub-page-size"
+                                            onchange="window.DiscoverManager?.setQishuiHubPageSize(this.value)"
+                                            class="lm-select !w-24 !py-1 text-xs">
+                                            <option value="20">20 首</option>
+                                            <option value="50" selected>50 首</option>
+                                            <option value="100">100 首</option>
+                                            <option value="all">全部 (≤500)</option>
+                                        </select>
+                                    </div>
+                                    <button type="button" id="qishui-hub-filter-toggle-btn"
+                                        onclick="window.DiscoverManager?.toggleQishuiHubFilterPanel()"
+                                        class="px-2.5 py-1 rounded-lg border t-border-main t-bg-panel hover:border-cyan-500 text-xs font-medium t-text-main transition-colors flex items-center gap-1.5"
+                                        title="展开/收起筛选面板">
+                                        <i class="fas fa-filter text-cyan-500 text-[11px]"></i>
+                                        <span>筛选</span>
+                                        <span id="qishui-hub-filter-badge" class="hidden px-1.5 py-0.2 rounded-full bg-cyan-500 text-white text-[10px] font-bold">0</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Qishui Hub Collapsible Filter Panel (参考本地音乐高级筛选面板) -->
+                            <div id="qishui-hub-filter-panel" class="hidden overflow-hidden transition-all duration-300 rounded-2xl">
+                                <div class="bg-white/75 dark:bg-gray-800/60 rounded-2xl p-3 border t-border-main backdrop-blur-sm">
+                                    <div class="flex flex-col md:grid md:grid-cols-4 gap-2">
+                                        <!-- 关键词搜索 -->
+                                        <div class="md:col-span-2 flex items-center gap-2">
+                                            <label class="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest min-w-[38px]">搜索</label>
+                                            <div class="relative flex-1">
+                                                <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 text-[10px] pointer-events-none"></i>
+                                                <input type="text" id="qishui-hub-filter-keyword"
+                                                    placeholder="筛选当前列表歌名 / 歌手 / 专辑..."
+                                                    oninput="window.DiscoverManager?.onQishuiHubFilterChange()"
+                                                    class="w-full bg-black/5 dark:bg-black/20 md:bg-white/70 md:dark:bg-gray-900 border t-border-main rounded-lg pl-7 pr-2.5 py-1 text-xs t-text-main focus:outline-none focus:ring-1 focus:ring-cyan-500/40">
+                                            </div>
+                                        </div>
+
+                                        <!-- 转源状态 -->
+                                        <div class="flex items-center gap-2">
+                                            <label class="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest min-w-[38px]">状态</label>
+                                            <div id="qishui-hub-filter-status-tags" class="lm-filter-tags flex overflow-x-auto no-scrollbar gap-1 flex-1">
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="converted"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('status','converted')">已转源</button>
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="failed"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('status','failed')">转源失败</button>
+                                            </div>
+                                        </div>
+
+                                        <!-- 匹配音源 -->
+                                        <div class="flex items-center gap-2">
+                                            <label class="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest min-w-[38px]">音源</label>
+                                            <div id="qishui-hub-filter-source-tags" class="lm-filter-tags flex overflow-x-auto no-scrollbar gap-1 flex-1">
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="tx"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('source','tx')">QQ</button>
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="wy"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('source','wy')">网易</button>
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="kg"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('source','kg')">酷狗</button>
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="kw"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('source','kw')">酷我</button>
+                                                <button type="button" class="lm-filter-tag shrink-0 !text-[10px] !px-2 !py-0.5"
+                                                    data-filter-value="mg"
+                                                    onclick="window.DiscoverManager?.toggleQishuiHubFilterTag('source','mg')">咪咕</button>
+                                            </div>
+                                        </div>
+
+                                        <!-- 排序 & 方向 & 重置 -->
+                                        <div class="md:col-span-3 flex flex-wrap items-center gap-2">
+                                            <label class="text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-widest min-w-[38px]">排序</label>
+                                            <select id="qishui-hub-filter-sortby"
+                                                onchange="window.DiscoverManager?.onQishuiHubFilterChange()"
+                                                class="lm-select !w-28 !text-[11px] !py-1">
+                                                <option value="default">默认顺序</option>
+                                                <option value="name">歌名</option>
+                                                <option value="singer">歌手</option>
+                                                <option value="album">专辑</option>
+                                            </select>
+                                            <select id="qishui-hub-filter-sortorder"
+                                                onchange="window.DiscoverManager?.onQishuiHubFilterChange()"
+                                                class="lm-select !w-24 !text-[11px] !py-1">
+                                                <option value="asc">升序</option>
+                                                <option value="desc">降序</option>
+                                            </select>
+                                        </div>
+                                        <div class="md:col-span-1 flex items-center">
+                                            <button type="button" onclick="window.DiscoverManager?.resetQishuiHubFilters()"
+                                                class="w-full bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 py-1.5 rounded-xl text-xs font-bold transition-all border border-cyan-500/20 flex items-center justify-center gap-1.5">
+                                                <i class="fas fa-undo-alt text-[10px]"></i> 重置筛选
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Search / Share Resolver Bar (visible on search tab) -->
+                            <div id="qishui-hub-search-bar" class="hidden rounded-2xl border t-border-main t-bg-panel p-4 space-y-3">
+                                <div class="flex flex-wrap gap-2">
+                                    <input type="text" id="qishui-hub-search-input"
+                                        placeholder="输入汽水歌名/歌手/歌单关键词，或粘贴 qishui.douyin.com 分享链接 / ID..."
+                                        onkeydown="if (event.key === 'Enter') window.DiscoverManager?.runQishuiHubSearch()"
+                                        class="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl border t-border-main t-bg-main text-xs t-text-main focus:outline-none focus:ring-2 focus:ring-cyan-400">
+                                    <select id="qishui-hub-search-type" class="lm-select !w-28 !py-1.5 text-xs">
+                                        <option value="track">搜单曲</option>
+                                        <option value="playlist">搜歌单</option>
+                                    </select>
+                                    <button type="button" onclick="window.DiscoverManager?.runQishuiHubSearch()"
+                                        class="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors">
+                                        <i class="fas fa-search mr-1"></i>搜索 / 解析
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Hub Playlists Grid (for playlists tab or playlist search) -->
+                            <div id="qishui-hub-playlists-wrap" class="hidden space-y-3">
+                                <div id="qishui-hub-playlists-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3"></div>
+                            </div>
+
+                            <!-- Hub Songs Panel -->
+                            <div id="qishui-hub-songs-panel" class="rounded-2xl border t-border-main t-bg-panel p-4 space-y-3">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div id="qishui-hub-songs-title" class="flex flex-wrap items-center gap-1.5 font-bold text-sm t-text-main">
+                                        <span>汽水私人漫游</span>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <button type="button" onclick="window.DiscoverManager?.useQishuiHubAsRadarSeeds()"
+                                            class="px-3 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-cyan-500 transition-colors" title="用当前列表作为衍生雷达种子">
+                                            <i class="fas fa-wand-magic-sparkles mr-1 text-cyan-500"></i>喂给雷达
+                                        </button>
+                                        <button type="button" onclick="window.DiscoverManager?.playQishuiHubAll()"
+                                            class="px-3 py-1 rounded-lg bg-emerald-500 text-white text-xs font-medium">播放全部</button>
+                                        <button type="button" onclick="window.DiscoverManager?.saveQishuiHubAll()"
+                                            class="px-3 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-emerald-500">存为歌单</button>
+                                        <button type="button" onclick="window.DiscoverManager?.refreshQishuiHub()"
+                                            class="px-2.5 py-1 rounded-lg border t-border-main text-xs t-text-muted hover:t-text-main" title="刷新当前列表">
+                                            <i class="fas fa-rotate"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div id="qishui-hub-songs-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+                                <div id="qishui-hub-more-wrap" class="hidden pt-2 flex justify-center">
+                                    <button type="button" onclick="window.DiscoverManager?.loadMoreQishuiHub()"
+                                        class="px-4 py-1.5 rounded-xl border t-border-main t-bg-main hover:border-cyan-500 text-xs font-medium t-text-main transition-colors">
+                                        <i class="fas fa-plus mr-1.5 text-cyan-500"></i>
+                                        <span id="qishui-hub-more-label">加载更多</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+
+                    <!-- Floating Back-to-Top Button -->
+                    <button type="button" id="discover-scroll-top-btn" onclick="window.DiscoverManager?.scrollToTop()"
+                        title="回到顶部"
+                        class="hidden fixed right-5 bottom-28 md:bottom-24 z-30 w-10 h-10 rounded-full t-bg-panel border t-border-main shadow-lg hover:border-emerald-500 text-emerald-500 flex items-center justify-center transition-all">
+                        <i class="fas fa-arrow-up text-xs"></i>
+                    </button>
+
+                    <!-- Discover MV Video Modal -->
+                    <div id="discover-mv-modal"
+                        onclick="if (event.target === this) window.DiscoverManager?.closeMvModal()"
+                        class="hidden fixed inset-0 z-[120] bg-black/70 backdrop-blur-sm flex items-center justify-center p-3 pb-44 md:p-4 md:pb-28">
+                        <div class="w-full max-w-3xl flex flex-col rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden">
+                            <div class="flex items-center justify-between px-4 py-3 border-b t-border-main">
+                                <div class="min-w-0 pr-4">
+                                    <h4 id="discover-mv-title" class="font-bold text-sm md:text-base t-text-main truncate">MV 播放</h4>
+                                    <p id="discover-mv-subtitle" class="text-xs t-text-muted truncate"></p>
+                                </div>
+                                <div class="flex items-center gap-2 flex-shrink-0">
+                                    <button type="button" id="discover-mv-search-btn"
+                                        class="px-3 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-emerald-500">搜原曲</button>
+                                    <button type="button" onclick="window.DiscoverManager?.closeMvModal()"
+                                        class="p-1.5 rounded-lg t-text-muted hover:t-text-main"><i class="fas fa-times"></i></button>
+                                </div>
+                            </div>
+                            <div class="bg-black aspect-video w-full flex items-center justify-center relative overflow-hidden">
+                                <div id="discover-mv-player" class="w-full h-full"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Soda Music / Discover Playlist Modal -->
+                    <div id="discover-playlist-modal"
+                        class="hidden fixed inset-0 z-[120] bg-black/55 backdrop-blur-sm flex items-center justify-center p-3 pb-44 md:p-4 md:pb-28">
+                        <div
+                            class="w-full max-w-2xl max-h-[70vh] md:max-h-[75vh] flex flex-col rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden">
+                            <div class="flex items-center justify-between px-4 py-3 border-b t-border-main">
+                                <h4 id="discover-modal-title"
+                                    class="font-bold text-sm md:text-base t-text-main truncate pr-4">歌单详情</h4>
+                                <div class="flex items-center gap-2 flex-shrink-0">
+                                    <button type="button" onclick="window.DiscoverManager?.playModalAll()"
+                                        class="px-3 py-1 rounded-lg bg-emerald-500 text-white text-xs font-medium">播放全部</button>
+                                    <button type="button" onclick="window.DiscoverManager?.saveModalAll()"
+                                        class="px-3 py-1 rounded-lg border t-border-main text-xs t-text-main hover:border-emerald-500">收藏到歌单</button>
+                                    <button type="button" onclick="window.DiscoverManager?.closePlaylistModal()"
+                                        class="p-1.5 rounded-lg t-text-muted hover:t-text-main"><i
+                                            class="fas fa-times"></i></button>
+                                </div>
+                            </div>
+                            <div id="discover-modal-songs" class="flex-1 overflow-y-auto p-4 space-y-2"></div>
+                        </div>
+                    </div>
+
+                    <!-- Discover Seed Picker Modal (Playlist & Multi-Source Search) -->
+                    <div id="discover-seed-picker-modal"
+                        onclick="if (event.target === this) window.DiscoverManager?.closeSeedPicker()"
+                        class="hidden fixed inset-0 z-[125] bg-black/55 backdrop-blur-sm flex items-center justify-center p-3 pb-44 md:p-4 md:pb-28">
+                        <div style="max-height: 75vh;"
+                            class="w-full max-w-3xl max-h-[70vh] md:max-h-[75vh] flex flex-col rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden">
+                            <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b t-border-main">
+                                <div class="flex items-center gap-2">
+                                    <i class="fas fa-wand-magic-sparkles text-emerald-500"></i>
+                                    <h4 class="font-bold text-sm md:text-base t-text-main">挑选衍生种子（最多 5 首）</h4>
+                                </div>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" data-seed-picker-tab="playlist" onclick="window.DiscoverManager?.setSeedPickerTab('playlist')"
+                                        class="px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-500 text-white transition-colors">我的歌单</button>
+                                    <button type="button" data-seed-picker-tab="search" onclick="window.DiscoverManager?.setSeedPickerTab('search')"
+                                        class="px-3 py-1 rounded-lg text-xs font-semibold t-bg-main t-text-muted border t-border-main transition-colors">全网搜歌</button>
+                                    <button type="button" onclick="window.DiscoverManager?.closeSeedPicker()"
+                                        class="p-1.5 rounded-lg t-text-muted hover:t-text-main ml-1"><i class="fas fa-times"></i></button>
+                                </div>
+                            </div>
+                            <div class="px-4 py-2.5 border-b t-border-main t-bg-main/50 space-y-1.5">
+                                <div class="flex items-center justify-between text-[11px]">
+                                    <span class="font-semibold t-text-main">已选种子 (<span id="discover-seed-picker-count">0</span>/5)</span>
+                                    <div class="flex items-center gap-2">
+                                        <button type="button" onclick="window.DiscoverManager?.randomFillSeedPicker()"
+                                            class="text-emerald-500 hover:underline">随机补齐</button>
+                                        <button type="button" onclick="window.DiscoverManager?.clearSeedPicker()"
+                                            class="t-text-muted hover:text-rose-500">清空</button>
+                                    </div>
+                                </div>
+                                <div id="discover-seed-picker-selected" class="flex flex-wrap gap-1.5 min-h-[26px] items-center"></div>
+                            </div>
+                            <div class="px-4 py-2.5 border-b t-border-main">
+                                <div id="discover-seed-picker-pl-bar" class="flex flex-wrap items-center gap-2">
+                                    <select id="discover-seed-picker-pl-select" onchange="window.DiscoverManager?.renderSeedPickerList()"
+                                        class="lm-select w-full sm:w-52 !py-1.5 text-xs"></select>
+                                    <input id="discover-seed-picker-pl-filter" type="text"
+                                        oninput="window.DiscoverManager?.renderSeedPickerList()"
+                                        placeholder="筛选歌单内歌曲、歌手或专辑..."
+                                        class="flex-1 min-w-[160px] px-3 py-1.5 rounded-xl border t-border-main t-bg-main text-xs t-text-main focus:outline-none focus:border-emerald-500">
+                                </div>
+                                <div id="discover-seed-picker-search-bar" class="hidden flex flex-wrap items-center gap-2">
+                                    <select id="discover-seed-picker-search-src" class="lm-select !w-auto !py-1.5 text-xs">
+                                        <option value="all">聚合搜索</option>
+                                        <option value="tx">QQ音乐</option>
+                                        <option value="wy">网易云</option>
+                                        <option value="kg">酷狗</option>
+                                        <option value="kw">酷我</option>
+                                        <option value="mg">咪咕</option>
+                                    </select>
+                                    <input id="discover-seed-picker-search-input" type="text"
+                                        onkeydown="if (event.key === 'Enter') window.DiscoverManager?.searchSeedPickerSongs()"
+                                        placeholder="输入歌名或歌手，回车全网搜索..."
+                                        class="flex-1 min-w-[160px] px-3 py-1.5 rounded-xl border t-border-main t-bg-main text-xs t-text-main focus:outline-none focus:border-emerald-500">
+                                    <button type="button" onclick="window.DiscoverManager?.searchSeedPickerSongs()"
+                                        class="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors">
+                                        <i class="fas fa-search mr-1"></i>搜索
+                                    </button>
+                                    <div id="discover-seed-picker-history" class="hidden w-full flex flex-wrap items-center gap-1.5 pt-1 text-[11px] t-text-muted"></div>
+                                </div>
+                            </div>
+                            <div id="discover-seed-picker-list" style="min-height: 0;" class="flex-1 overflow-y-auto p-3 space-y-1.5"></div>
+                            <div class="flex items-center justify-between gap-2 px-4 py-3 border-t t-border-main">
+                                <span class="text-[11px] t-text-muted">支持跨歌单或跨平台混选最多 5 首作为推荐种子</span>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="window.DiscoverManager?.closeSeedPicker()"
+                                        class="px-3.5 py-1.5 rounded-xl border t-border-main text-xs font-medium t-text-muted hover:t-text-main">取消</button>
+                                    <button type="button" onclick="window.DiscoverManager?.confirmSeedPicker()"
+                                        class="px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold">确定并生成推荐</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Discover Quick Settings Modal -->
+                    <div id="discover-quick-settings-modal"
+                        onclick="if (event.target === this) window.DiscoverManager?.closeQuickSettings()"
+                        class="hidden fixed inset-0 z-[120] bg-black/55 backdrop-blur-sm flex items-center justify-center p-3 pb-44 md:p-4 md:pb-28">
+                        <div class="w-full max-w-lg max-h-[70vh] md:max-h-[75vh] flex flex-col rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden">
+                            <div class="flex items-center justify-between px-4 py-3 border-b t-border-main">
+                                <h4 class="font-bold text-sm md:text-base t-text-main flex items-center gap-2">
+                                    <i class="fas fa-sliders text-emerald-500"></i>
+                                    <span>发现页快速设置</span>
+                                </h4>
+                                <button type="button" onclick="window.DiscoverManager?.closeQuickSettings()"
+                                    class="p-1.5 rounded-lg t-text-muted hover:t-text-main"><i class="fas fa-times"></i></button>
+                            </div>
+                            <div class="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                                <div class="flex items-center justify-between p-3 rounded-xl border t-border-main t-bg-main">
+                                    <div>
+                                        <div class="font-semibold t-text-main">无直链音源自动转换</div>
+                                        <div class="text-[11px] t-text-muted mt-0.5">自动将汽水音乐等曲目匹配为可播平台音源</div>
+                                    </div>
+                                    <label class="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" id="discover-quick-auto-convert" class="sr-only peer"
+                                            onchange="window.DiscoverManager?.toggleQuickAutoConvert(this.checked)">
+                                        <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500 transition-all"></div>
+                                    </label>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">衍生雷达 · 推荐来源</div>
+                                    <div id="discover-quick-radar-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">新歌速递</div>
+                                    <div id="discover-quick-song-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">精选歌单</div>
+                                    <div id="discover-quick-playlist-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">场景电台</div>
+                                    <div id="discover-quick-scene-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">新碟播客 · 新碟上架</div>
+                                    <div id="discover-quick-album-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">新碟播客 · 精选播客</div>
+                                    <div id="discover-quick-podcast-sources" class="flex flex-wrap items-center gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">新碟播客 · 独家放送</div>
+                                    <div id="discover-quick-private-sources" class="flex flex-wrap items-center gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">歌手广场</div>
+                                    <div id="discover-quick-artist-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">MV精选</div>
+                                    <div id="discover-quick-mv-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">榜单速览</div>
+                                    <div id="discover-quick-toplist-sources" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">Apple Music 地区</div>
+                                    <select id="discover-quick-apple-country" onchange="window.DiscoverManager?.setQuickAppleCountry(this.value)"
+                                        class="lm-select !w-full !py-1.5 text-xs">
+                                        <option value="cn">中国大陆 (CN)</option>
+                                        <option value="us">美国 (US)</option>
+                                        <option value="jp">日本 (JP)</option>
+                                        <option value="kr">韩国 (KR)</option>
+                                        <option value="hk">中国香港 (HK)</option>
+                                        <option value="tw">中国台湾 (TW)</option>
+                                        <option value="gb">英国 (GB)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <div class="font-semibold t-text-main mb-1.5">扩展发现板块开关</div>
+                                    <div id="discover-quick-extra-modules" class="flex flex-wrap gap-1.5"></div>
+                                </div>
+                            </div>
+                            <div class="flex items-center justify-between gap-2 px-4 py-3 border-t t-border-main">
+                                <button type="button" onclick="window.DiscoverManager?.jumpToFullSettings()"
+                                    class="px-3 py-1.5 rounded-xl border t-border-main hover:border-emerald-500 text-xs font-medium text-emerald-500 transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-arrow-up-right-from-square text-[10px]"></i>
+                                    <span>前往完整设置并定位</span>
+                                </button>
+                                <button type="button" onclick="window.DiscoverManager?.applyQuickSettings()"
+                                    class="px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors">
+                                    应用并刷新
                                 </button>
                             </div>
                         </div>
@@ -2021,6 +3085,7 @@
                                         <select onchange="updateSetting('defaultEntry', this.value)"
                                             id="setting-default-entry" class="lm-select !w-full !py-2">
                                             <option value="search">搜索</option>
+                                            <option value="discover">发现</option>
                                             <option value="songlist">歌单</option>
                                             <option value="leaderboard">排行榜</option>
                                             <option value="favorites" selected>我的收藏 (默认)</option>
@@ -2227,6 +3292,151 @@
 
                                 <div id="sync-status" class="mt-3 text-sm text-gray-500 flex items-center gap-2">
                                     <i class="fas fa-circle text-[8px] text-gray-300"></i> 状态: 未连接
+                                </div>
+
+                                <!-- Qishui Profile & Account Section (Shown after local login) -->
+                                <div id="qishui-profile-section"
+                                    class="mt-6 pt-4 border-t t-border-main hidden animate-fade-in">
+                                    <div class="flex items-center justify-between mb-3">
+                                        <div class="flex flex-col">
+                                            <h4 class="text-sm font-bold t-text-main flex items-center gap-2">
+                                                <i class="fas fa-wave-square text-cyan-500"></i> 汽水音乐用户画像
+                                            </h4>
+                                            <span class="text-[10px] t-text-muted mt-0.5">开启后持久化设备/账号凭证，并在发现页启用「熟悉 / 尝鲜」</span>
+                                        </div>
+                                        <label class="relative inline-flex items-center cursor-pointer">
+                                            <input type="checkbox" id="setting-enable-qishui-profile"
+                                                class="sr-only peer" onchange="toggleQishuiProfileEnabled(this.checked)">
+                                            <div
+                                                class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500 transition-all">
+                                            </div>
+                                        </label>
+                                    </div>
+
+                                    <div id="qishui-profile-body" class="hidden space-y-3">
+                                        <!-- Mode Switch -->
+                                        <div class="flex items-center gap-2">
+                                            <button type="button" id="qishui-mode-anon-btn"
+                                                onclick="setQishuiProfileMode('anonymous')"
+                                                class="flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold border transition-all">
+                                                <i class="fas fa-user-secret mr-1.5"></i>匿名设备
+                                            </button>
+                                            <button type="button" id="qishui-mode-account-btn"
+                                                onclick="setQishuiProfileMode('account')"
+                                                class="flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold border transition-all">
+                                                <i class="fas fa-qrcode mr-1.5"></i>汽水账号
+                                            </button>
+                                        </div>
+
+                                        <!-- Anonymous Panel -->
+                                        <div id="qishui-anon-panel"
+                                            class="p-3 rounded-xl t-bg-track border t-border-main space-y-2">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <div class="min-w-0">
+                                                    <div class="text-xs font-semibold t-text-main flex items-center gap-1.5">
+                                                        <span>固定匿名设备 ID</span>
+                                                        <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">已持久化</span>
+                                                    </div>
+                                                    <div id="qishui-anon-device-id" class="text-[11px] font-mono t-text-muted truncate mt-0.5">-</div>
+                                                </div>
+                                                <div class="flex items-center gap-1.5 shrink-0">
+                                                    <button type="button" onclick="editQishuiDevice()"
+                                                        class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border t-border-main t-text-main hover:border-cyan-500 transition-colors">
+                                                        <i class="fas fa-pen mr-1 text-[10px]"></i>自定义
+                                                    </button>
+                                                    <button type="button" onclick="regenerateQishuiDevice()"
+                                                        class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 hover:bg-cyan-500/20 transition-colors">
+                                                        <i class="fas fa-rotate mr-1"></i>重新生成
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div id="qishui-anon-device-edit-wrap" class="hidden flex flex-wrap items-center gap-2 pt-1">
+                                                <input type="text" id="qishui-anon-device-input" maxlength="19" inputmode="numeric"
+                                                    placeholder="输入 19 位纯数字（首位非 0）"
+                                                    onkeydown="if (event.key === 'Enter') saveCustomQishuiDevice()"
+                                                    class="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border t-border-main t-bg-main text-xs font-mono t-text-main focus:outline-none focus:ring-2 focus:ring-cyan-400">
+                                                <button type="button" onclick="saveCustomQishuiDevice()"
+                                                    class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-600 text-white transition-colors">
+                                                    保存
+                                                </button>
+                                                <button type="button" onclick="cancelEditQishuiDevice()"
+                                                    class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border t-border-main t-text-muted hover:t-text-main transition-colors">
+                                                    取消
+                                                </button>
+                                            </div>
+                                            <div class="text-[10px] t-text-muted">当前使用匿名临时 Token 请求汽水推荐（须为 19 位非 0 开头数字，避免使用规律数字），数据保存于当前用户 data.json。</div>
+                                        </div>
+
+                                        <!-- Account Panel -->
+                                        <div id="qishui-account-panel"
+                                            class="hidden p-3 rounded-xl t-bg-track border t-border-main space-y-2.5">
+                                            <div id="qishui-account-unlinked" class="flex items-center justify-between gap-2">
+                                                <div class="text-xs t-text-muted">未绑定汽水账号，扫码后可同步个人曲库与「熟悉 / 尝鲜」画像</div>
+                                                <button type="button" onclick="openQishuiQrModal()"
+                                                    class="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 hover:bg-cyan-600 text-white transition-colors shadow-sm">
+                                                    <i class="fas fa-qrcode mr-1"></i>扫码登录
+                                                </button>
+                                            </div>
+                                            <div id="qishui-account-linked" class="hidden space-y-2.5">
+                                                <div class="flex items-center justify-between gap-3">
+                                                    <div class="flex items-center gap-2.5 min-w-0">
+                                                        <img id="qishui-account-avatar" src="" alt="" referrerpolicy="no-referrer"
+                                                            onerror="this.classList.add('hidden'); document.getElementById('qishui-account-avatar-fallback')?.classList.remove('hidden');"
+                                                            class="w-10 h-10 rounded-full object-cover bg-cyan-500/15 shrink-0 hidden">
+                                                        <div id="qishui-account-avatar-fallback"
+                                                            class="w-10 h-10 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 flex items-center justify-center shrink-0">
+                                                            <i class="fas fa-user text-sm"></i>
+                                                        </div>
+                                                        <div class="min-w-0">
+                                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                                <span id="qishui-account-nickname" class="text-xs font-bold t-text-main truncate">-</span>
+                                                                <span id="qishui-account-vip" class="hidden px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-300">VIP</span>
+                                                                <span id="qishui-account-nonvip" class="hidden px-1.5 py-0.5 rounded text-[10px] font-medium bg-gray-500/15 t-text-muted">非 VIP</span>
+                                                                <span id="qishui-account-status-badge" class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">凭证有效</span>
+                                                            </div>
+                                                            <div id="qishui-account-id" class="text-[10px] font-mono t-text-muted truncate mt-0.5">-</div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="flex items-center gap-1.5 shrink-0">
+                                                        <button type="button" onclick="loadQishuiProfile(true)" title="刷新并校验账号状态"
+                                                            class="px-2 py-1 rounded-lg text-[11px] font-semibold border t-border-main t-text-muted hover:t-text-main hover:border-cyan-500 transition-colors">
+                                                            <i class="fas fa-rotate"></i>
+                                                        </button>
+                                                        <button type="button" onclick="openQishuiQrModal()"
+                                                            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border t-border-main t-text-main hover:border-cyan-500 transition-colors">
+                                                            换绑
+                                                        </button>
+                                                        <button type="button" onclick="logoutQishuiAccount()"
+                                                            class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-500/10 text-red-500 border border-red-500/20 hover:bg-red-500/20 transition-colors">
+                                                            退出
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t t-border-main text-[10px] t-text-muted">
+                                                    <div class="truncate">绑定设备: <span id="qishui-account-device-id" class="font-mono t-text-main">-</span></div>
+                                                    <div class="truncate">票据有效期: <span id="qishui-account-expiry" class="font-mono t-text-main">-</span></div>
+                                                    <div class="sm:col-span-2 text-[10px] t-text-muted leading-relaxed">
+                                                        自动续期: <span id="qishui-account-renew-tip" class="t-text-main">将于到期前 1 小时内自动续期（也可点击右侧刷新按钮立即续期）</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <!-- Report Preference Toggle -->
+                                        <div class="flex items-center justify-between gap-3 pt-1">
+                                            <div class="flex flex-col">
+                                                <span class="text-xs font-semibold t-text-main">上报喜好到汽水</span>
+                                                <span id="qishui-report-hint" class="text-[10px] t-text-muted">收藏或不喜欢汽水来源歌曲时同步回传（需登录汽水账号）</span>
+                                            </div>
+                                            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                                                <input type="checkbox" id="setting-qishui-report-pref"
+                                                    class="sr-only peer" onchange="toggleQishuiReportPreference(this.checked)">
+                                                <div
+                                                    class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500 transition-all">
+                                                </div>
+                                            </label>
+                                        </div>
+                                    </div>
                                 </div>
 
                                 <!-- Token Management Section (Shown after local login) -->
@@ -3710,6 +4920,99 @@
                                                         aria-label="聚合搜索主平台显示优先级"></div>
                                                 </div>
                                             </div>
+
+                                            <!-- Discover Page Settings (full width, matching mergeAggregatedSearch) -->
+                                            <div id="discover-settings-section"
+                                                class="md:col-span-2 t-bg-panel rounded-xl border t-border-main p-4 hover:shadow-sm transition-shadow space-y-3">
+                                                <div class="flex items-center justify-between">
+                                                    <div>
+                                                        <h4 class="text-sm font-bold t-text-main flex items-center gap-1.5">
+                                                            <i class="fas fa-compass text-emerald-500"></i>
+                                                            <span>发现页面 · 无直链音源自动转换</span>
+                                                        </h4>
+                                                        <p class="text-xs t-text-muted mt-0.5">
+                                                            汽水音乐等无内置解析的来源自动跨平台匹配可播音源，并保留备选源
+                                                        </p>
+                                                    </div>
+                                                    <label class="relative inline-flex items-center cursor-pointer">
+                                                        <input type="checkbox" id="setting-discover-auto-convert"
+                                                            class="sr-only peer"
+                                                            onchange="updateSetting('discoverAutoConvert', this.checked)">
+                                                        <div
+                                                            class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500 transition-all">
+                                                        </div>
+                                                    </label>
+                                                </div>
+                                                <div class="pt-3 border-t t-border-main grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">衍生雷达 · 推荐来源</div>
+                                                        <div id="setting-discover-radar-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">新歌速递</div>
+                                                        <div id="setting-discover-song-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">精选歌单</div>
+                                                        <div id="setting-discover-playlist-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">场景电台</div>
+                                                        <div id="setting-discover-scene-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">新碟播客 · 新碟上架</div>
+                                                        <div id="setting-discover-album-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">新碟播客 · 精选播客</div>
+                                                        <div id="setting-discover-podcast-sources" class="flex flex-wrap items-center gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">新碟播客 · 独家放送</div>
+                                                        <div id="setting-discover-private-sources" class="flex flex-wrap items-center gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">歌手广场</div>
+                                                        <div id="setting-discover-artist-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">MV精选</div>
+                                                        <div id="setting-discover-mv-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">榜单速览</div>
+                                                        <div id="setting-discover-toplist-sources" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                    <div>
+                                                        <div class="font-semibold t-text-main mb-1.5">Apple Music 地区</div>
+                                                        <select id="setting-discover-apple-country"
+                                                            onchange="updateSetting('discoverAppleCountry', this.value)"
+                                                            class="lm-select !w-full !py-1.5 text-xs">
+                                                            <option value="cn">中国大陆 (CN)</option>
+                                                            <option value="us">美国 (US)</option>
+                                                            <option value="jp">日本 (JP)</option>
+                                                            <option value="kr">韩国 (KR)</option>
+                                                            <option value="hk">中国香港 (HK)</option>
+                                                            <option value="tw">中国台湾 (TW)</option>
+                                                            <option value="gb">英国 (GB)</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="md:col-span-3 pt-2 border-t t-border-main/60">
+                                                        <div class="font-semibold t-text-main mb-1.5">扩展发现板块开关</div>
+                                                        <div id="setting-discover-extra-modules" class="flex flex-wrap gap-1.5"></div>
+                                                    </div>
+                                                </div>
+                                                <div class="pt-3 border-t t-border-main">
+                                                    <div class="flex flex-wrap items-center justify-between gap-1 mb-2">
+                                                        <span class="text-xs font-semibold t-text-main">同源转换平台优先级</span>
+                                                        <span class="text-[11px] t-text-muted">拖动标签调整优先匹配的平台顺序</span>
+                                                    </div>
+                                                    <div id="setting-discover-convert-order" role="list"
+                                                        aria-label="发现页同源转换平台优先级"
+                                                        class="flex flex-wrap items-center gap-2 select-none"></div>
+                                                </div>
+                                            </div>
                                         </div>
                                     </div>
 
@@ -4099,7 +5402,7 @@
                                                     <div class="flex justify-between items-center"><span>切换页签</span>
                                                         <span
                                                             class="t-bg-track px-2 py-0.5 rounded-md font-mono border t-border-main">Alt
-                                                            + 1-6</span>
+                                                            + 1-7</span>
                                                     </div>
                                                     <div class="flex justify-between items-center"><span>折叠/展开侧边栏</span>
                                                         <span
@@ -4125,6 +5428,10 @@
                                                     <div class="flex justify-between items-center"><span>下载管理</span>
                                                         <span
                                                             class="t-bg-track px-2 py-0.5 rounded-md font-mono border t-border-main">J</span>
+                                                    </div>
+                                                    <div class="flex justify-between items-center"><span>播放队列</span>
+                                                        <span
+                                                            class="t-bg-track px-2 py-0.5 rounded-md font-mono border t-border-main">Q</span>
                                                     </div>
                                                 </div>
                                             </div>
@@ -4709,137 +6016,6 @@
                         onclick="selectSyncMode('overwrite_local_remote')">
                         <div class="font-bold text-sm">覆盖：本地 &rarr; 远程</div>
                         <div class="text-xs text-gray-500">用本地数据完全覆盖远程 (慎用)</div>
-                    </div>
-                    <div class="border p-3 rounded hover:t-bg-main cursor-pointer"
-                        onclick="selectSyncMode('overwrite_remote_local')">
-                        <div class="font-bold text-sm">覆盖：远程 &rarr; 本地</div>
-                        <div class="text-xs text-gray-500">用远程数据完全覆盖本地 (推荐首次)</div>
-                    </div>
-                </div>
-
-                <div class="mt-4 flex justify-between items-center">
-                    <label class="flex items-center text-xs text-gray-500">
-                        <input type="checkbox" id="sync-full-overwrite" class="mr-1"> 完全覆盖 (清除其它)
-                    </label>
-                    <button onclick="cancelSyncMode()"
-                        class="px-3 py-1 text-sm text-gray-500 hover:t-text-main">取消</button>
-                </div>
-            </div>
-
-            <form id="sync-connect-form" onsubmit="event.preventDefault(); handleRemoteConnect('modal');" autocomplete="off">
-                <div class="mb-4">
-                    <label class="block t-text-main text-sm font-bold mb-2">服务地址</label>
-                    <input type="text" id="sync-url" placeholder="ws://your-server:9527" autocomplete="off"
-                        class="shadow appearance-none border rounded w-full py-2 px-3 t-text-main leading-tight focus:outline-none focus:shadow-outline">
-                </div>
-                <div class="mb-4">
-                    <label class="block t-text-main text-sm font-bold mb-2">连接码 (Connection Code)</label>
-                    <input type="password" id="sync-code" placeholder="输入连接码" autocomplete="new-password" data-lpignore="true" data-1p-ignore
-                        class="shadow appearance-none border rounded w-full py-2 px-3 t-text-main leading-tight focus:outline-none focus:shadow-outline">
-                </div>
-                <div id="sync-modal-status" class="mb-4 text-xs text-gray-500"></div>
-                <div class="flex justify-between">
-                    <button type="button" onclick="closeSyncModal()"
-                        class="bg-gray-300 hover:bg-gray-400 t-text-main font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline">
-                        取消
-                    </button>
-                    <button type="submit"
-                        class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline">
-                        连接 (Connect)
-                    </button>
-                </div>
-            </form>
-        </div>
-    </div>
-
-    <!-- Custom Source Modal -->
-    <div id="custom-source-modal"
-        class="fixed inset-0 bg-black/50 z-[70] hidden flex items-center justify-center backdrop-blur-sm transition-opacity duration-300">
-        <div class="t-bg-panel rounded-2xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-2xl transform transition-transform duration-300 scale-95 opacity-0 overflow-hidden"
-            id="custom-source-modal-content">
-            <!-- Header -->
-            <div class="p-6 border-b t-border-main flex justify-between items-center t-bg-main rounded-t-2xl">
-                <div>
-                    <h3 class="text-xl font-bold t-text-main">自定义源管理</h3>
-                    <div id="modal-source-scope-info" class="mt-1"></div>
-                    <p class="text-sm text-gray-500 mt-1">管理和配置第三方音乐源脚本</p>
-                </div>
-                <button onclick="closeCustomSourceModal()"
-                    class="t-text-muted hover:t-text-muted transition-colors p-2 hover:bg-gray-200 rounded-full">
-                    <i class="fas fa-times text-xl"></i>
-                </button>
-            </div>
-
-            <!-- Toolbar -->
-            <div id="custom-source-toolbar" class="p-4 border-b t-border-main flex gap-3 t-bg-panel flex-wrap">
-                <input type="file" id="script-file" accept=".js" class="hidden" onchange="handleFileUpload(this)">
-                <button onclick="document.getElementById('script-file').click()"
-                    class="flex-1 flex items-center justify-center px-4 py-2.5 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-500/30 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors font-medium">
-                    <i class="fas fa-upload mr-2"></i>上传脚本文件
-                </button>
-                <button onclick="handleUrlImport()"
-                    class="flex-1 flex items-center justify-center px-4 py-2.5 bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-500/30 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors font-medium">
-                    <i class="fas fa-link mr-2"></i>从 URL 导入
-                </button>
-                <button onclick="enterSourceBatchMode('modal')" id="btn-modal-source-batch"
-                    class="flex items-center gap-2 px-4 py-2.5 bg-purple-50 text-purple-600 dark:bg-purple-500/15 dark:text-purple-400 border border-purple-100 dark:border-purple-500/30 rounded-xl hover:bg-purple-100 dark:hover:bg-purple-500/25 transition-colors font-medium whitespace-nowrap">
-                    <i class="fas fa-tasks"></i>批量
-                </button>
-            </div>
-
-            <!-- 批量操作工具栏 (Modal) -->
-            <div id="modal-source-batch-bar"
-                class="hidden px-4 py-3 border-b t-border-main flex flex-wrap items-center gap-2 bg-purple-50 dark:bg-purple-500/10">
-                <span class="text-xs text-purple-600 dark:text-purple-400 font-medium flex items-center gap-1.5">
-                    <i class="fas fa-check-square"></i>
-                    已选 <strong id="modal-source-batch-count">0</strong> 项
-                </span>
-                <div class="flex flex-wrap gap-1.5 ml-auto">
-                    <button onclick="selectAllSourceBatch('modal')"
-                        class="px-2.5 py-1 text-xs bg-white dark:bg-neutral-800 border border-purple-200 dark:border-purple-500/30 text-purple-600 dark:text-purple-400 rounded-lg hover:bg-purple-50 dark:hover:bg-purple-500/20 transition-colors"><i
-                            class="fas fa-check-double mr-1"></i>全选</button>
-                    <button onclick="batchSourceEnable('modal', true)"
-                        class="px-2.5 py-1 text-xs bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg transition-colors"><i
-                            class="fas fa-toggle-on mr-1"></i>批量启用</button>
-                    <button onclick="batchSourceEnable('modal', false)"
-                        class="px-2.5 py-1 text-xs bg-amber-500 hover:bg-amber-600 text-white rounded-lg transition-colors"><i
-                            class="fas fa-toggle-off mr-1"></i>批量禁用</button>
-                    <button onclick="batchSourceDelete('modal')"
-                        class="px-2.5 py-1 text-xs bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"><i
-                            class="fas fa-trash-alt mr-1"></i>批量删除</button>
-                    <button onclick="exitSourceBatchMode('modal')"
-                        class="px-2.5 py-1 text-xs bg-gray-200 dark:bg-neutral-700 hover:bg-gray-300 dark:hover:bg-neutral-600 t-text-muted rounded-lg transition-colors"><i
-                            class="fas fa-times mr-1"></i>退出</button>
-                </div>
-            </div>
-
-            <!-- List -->
-            <div class="flex-1 overflow-y-auto p-4 t-bg-main custom-scrollbar" id="custom-sources-list">
-                <!-- 列表将在此处渲染 -->
-            </div>
-        </div>
-    </div>
-
-    <!-- Edit Custom Source Platforms Modal (编辑音源平台) -->
-    <div id="edit-source-modal"
-        class="fixed inset-0 bg-black/60 z-[80] hidden flex items-center justify-center backdrop-blur-sm transition-opacity duration-300">
-        <div class="t-bg-panel rounded-2xl w-full max-w-lg flex flex-col shadow-2xl transform transition-all duration-300 scale-95 opacity-0 overflow-hidden mx-4"
-            id="edit-source-modal-content">
-            <!-- Header -->
-            <div class="p-5 border-b t-border-main flex justify-between items-center t-bg-main rounded-t-2xl">
-                <div class="min-w-0 pr-3">
-                    <div class="flex items-center gap-2">
-                        <span
-                            class="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400">
-                            <i class="fas fa-sliders-h text-sm"></i>
-                        </span>
-                        <h3 class="text-lg font-bold t-text-main truncate" id="edit-source-modal-title">编辑音源平台</h3>
-                    </div>
-                    <div class="flex items-center gap-2 mt-1.5 text-xs t-text-muted truncate">
-                        <span id="edit-source-modal-name"
-                            class="font-medium text-emerald-600 dark:text-emerald-400 truncate"></span>
-                        <span id="edit-source-modal-version"
-                            class="px-1.5 py-0.5 rounded t-bg-main border t-border-main text-[10px] font-mono"></span>
                     </div>
                 </div>
                 <button onclick="closeEditSourceModal()"
@@ -5524,7 +6700,7 @@
         </div>
     </div>
 
-    <!-- Side Drawer Backdrop (缓存管理 / 下载管理 公共遮罩) -->
+    <!-- Side Drawer Backdrop (播放队列 / 缓存管理 / 下载管理 公共遮罩) -->
     <div id="side-drawer-backdrop" onclick="closeSideDrawers()"
         class="fixed inset-0 bg-black/25 backdrop-blur-[1px] z-[55] opacity-0 pointer-events-none transition-opacity duration-300 ease-out">
     </div>
@@ -6468,6 +7644,10 @@
     <script src="js/ui/theme_manager.js"></script>
     <script src="js/library/list_search.js"></script>
     <script src="js/library/songlist_manager.js"></script>
+    <script src="js/vendor/artplayer.js"></script>
+    <script src="js/library/discover_radar.js?v=20261128_13"></script>
+    <script src="js/library/discover_mv.js?v=20261128_13"></script>
+    <script src="js/library/discover_manager.js?v=20261128_13"></script>
     <script src="js/library/leaderboard_manager.js"></script>
     <script src="js/library/dislike_manager.js"></script>
     <script src="js/library/rating_manager.js"></script>
@@ -6802,6 +7982,75 @@
             <button id="sd-migrate-confirm-btn" onclick="window.SyncDownloadPanel.confirmMigrate()"
                 class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">
                 <i class="fas fa-exchange-alt text-[10px]"></i>确认迁移
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- Qishui QR Login Modal -->
+<div id="qishui-qr-modal"
+    class="fixed inset-0 z-[10060] hidden items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+    onclick="if (event.target === this) closeQishuiQrModal()">
+    <div class="w-full max-w-xs rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden animate-fade-in">
+        <div class="flex items-center justify-between px-5 py-3.5 border-b t-border-main">
+            <h3 class="text-sm font-bold t-text-main flex items-center gap-2">
+                <i class="fas fa-qrcode text-cyan-500"></i> 汽水音乐扫码登录
+            </h3>
+            <button type="button" onclick="closeQishuiQrModal()" class="p-1 t-text-muted hover:t-text-main">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="p-5 flex flex-col items-center text-center space-y-3">
+            <div class="w-48 h-48 rounded-2xl bg-white p-2 border t-border-main flex items-center justify-center overflow-hidden">
+                <img id="qishui-qr-img" src="" alt="汽水登录二维码" class="w-full h-full object-contain hidden">
+                <div id="qishui-qr-loading" class="text-xs text-gray-500 flex flex-col items-center gap-2">
+                    <i class="fas fa-spinner fa-spin text-cyan-500 text-lg"></i>
+                    <span>正在获取二维码...</span>
+                </div>
+            </div>
+            <p id="qishui-qr-status" class="text-xs font-medium t-text-main">请使用汽水音乐或抖音 App 扫码</p>
+            <button type="button" id="qishui-qr-refresh-btn" onclick="openQishuiQrModal()"
+                class="hidden px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors">
+                重新获取二维码
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- Qishui Switch Mode Confirm Modal -->
+<div id="qishui-switch-mode-modal"
+    class="fixed inset-0 z-[10065] hidden items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+    onclick="if (event.target === this) closeQishuiSwitchModal()">
+    <div class="w-full max-w-sm rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden animate-fade-in">
+        <div class="flex items-center justify-between px-5 py-3.5 border-b t-border-main">
+            <h3 class="text-sm font-bold t-text-main flex items-center gap-2">
+                <i class="fas fa-user-secret text-cyan-500"></i> 切换到匿名设备
+            </h3>
+            <button type="button" onclick="closeQishuiSwitchModal()" class="p-1 t-text-muted hover:t-text-main">
+                <i class="fas fa-times"></i>
+            </button>
+        </div>
+        <div class="p-5 space-y-3">
+            <p class="text-xs t-text-main leading-relaxed">
+                当前已登录汽水账号 <span id="qishui-switch-account-name" class="font-bold text-cyan-600 dark:text-cyan-400"></span>，切换为匿名设备时是否同时删除本地保存的登录凭证？
+            </p>
+            <div class="p-3 rounded-xl t-bg-track border t-border-main text-[11px] t-text-muted space-y-1">
+                <div>• <span class="font-semibold t-text-main">保留凭证</span>：仅临时切到匿名设备，后续切回「汽水账号」<span class="text-emerald-600 dark:text-emerald-400 font-medium">无需重新扫码</span>。</div>
+                <div>• <span class="font-semibold t-text-main">删除凭证</span>：清除本地凭证并切到匿名设备，后续切回<span class="text-rose-500 font-medium">需要重新扫码登录</span>。</div>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t t-border-main">
+            <button type="button" onclick="closeQishuiSwitchModal()"
+                class="px-3.5 py-1.5 rounded-xl border t-border-main t-text-muted hover:t-text-main text-xs font-semibold transition-colors">
+                取消
+            </button>
+            <button type="button" onclick="confirmQishuiSwitchToAnon(true)"
+                class="px-3.5 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20 hover:bg-rose-500/20 text-xs font-semibold transition-colors">
+                删除凭证并切换
+            </button>
+            <button type="button" onclick="confirmQishuiSwitchToAnon(false)"
+                class="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors shadow-sm">
+                保留凭证并切换
             </button>
         </div>
     </div>

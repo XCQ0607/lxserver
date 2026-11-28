@@ -37,6 +37,18 @@ import { invalidateSubsonicPlaylistCache, syncRatingsToDislike, syncDislikesToRa
 import { exportRatingBackup, createRatingSnapshot, saveRatingImport, listRatingSnapshots, readRatingSnapshot, restoreRatingSnapshot, deleteRatingSnapshot, normalizeRatingMeta, isValidSnapshotId } from './rating/ratingSnapshot'
 import { createMsg2call } from 'message2call'
 import { handleFileManager } from './integrations/fileManager'
+import {
+  getDiscoverOverview,
+  streamDiscoverOverview,
+  getSceneTracks,
+  getDiscoverPlaylistDetail,
+  exploreDiscoverSection,
+  recommendFromSeeds,
+  convertSingleSong,
+  getToplistPreviews,
+  normalizeSourceList,
+} from './discover/discoverService'
+import { normalizeConvertOrder } from './discover/songConverter'
 import formidable from 'formidable'
 // @ts-ignore
 import musicSdkRaw from '@/modules/utils/musicSdk/index.js'
@@ -154,7 +166,27 @@ const autoLinkQueue = new AutoLinkQueue(() => path.join(global.lx.dataPath, 'run
 })
 import * as scheduler from './task/scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
-import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
+import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getQishuiProfile, saveQishuiProfile, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
+import {
+  sanitizeQishuiProfile,
+  verifyAndRefreshQishuiProfile,
+  startQishuiQrLogin,
+  checkQishuiQrLogin,
+  cancelQishuiQrLogin,
+  regenerateQishuiDeviceId,
+  setCustomQishuiDeviceId,
+  reportQishuiLike,
+  reportQishuiDislike,
+  fetchQishuiUserPlaylists,
+  fetchQishuiCarPlaylistDetail,
+  fetchQishuiLikedSongs,
+  fetchQishuiRecentPlayed,
+  searchQishui,
+  fetchQishuiArtistDetailAndTracks,
+  resolveQishuiShare,
+  editQishuiPlaylistTracks,
+} from './discover/qishuiClient'
+import { convertSongsBatchKeepFailed } from './discover/songConverter'
 import { getDownloadQualityCandidates } from './music/downloadQuality'
 import crypto from 'node:crypto'
 import { parseCookies, resolveContainedPath, resolvePublicUrl, fetchPublicBuffer } from './auth/security'
@@ -162,7 +194,7 @@ import { createCastHandler } from './integrations/castAccess'
 import { getBuildInfo } from './utils/buildInfo'
 import { coverThumbnail } from './media/coverThumbnail'
 import needle from 'needle'
-import { getProxyAgent } from '../modules/utils/proxy.js'
+import { clearProxyHostCache, getProxyAgent } from '../modules/utils/proxy.js'
 const { MusicTagger, MetaPicture } = require('music-tag-native')
 
 /** 当前生效的 dislike 匹配选项，下发给前端保证前后端判定一致 */
@@ -6945,6 +6977,641 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // [新增] 发现页流式聚合 API（每个模块就绪即推送，实现渐进式渲染）
+      if (pathname === '/api/music/discover/stream' && req.method === 'GET') {
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
+        })
+        try {
+          const sectionsParam = urlObj.searchParams.get('sections') || ''
+          const sections = sectionsParam ? sectionsParam.split(',').map(s => s.trim()).filter(Boolean) : undefined
+          const meta = await streamDiscoverOverview({
+            songSources: urlObj.searchParams.has('songSources')
+              ? normalizeSourceList(urlObj.searchParams.get('songSources'), ['kg', 'tx', 'wy', 'qishui'])
+              : undefined,
+            playlistSources: urlObj.searchParams.has('playlistSources')
+              ? normalizeSourceList(urlObj.searchParams.get('playlistSources'), ['tx', 'wy', 'kg', 'kw', 'qishui'])
+              : undefined,
+            albumSources: urlObj.searchParams.has('albumSources')
+              ? normalizeSourceList(urlObj.searchParams.get('albumSources'), ['wy'])
+              : undefined,
+            sceneSources: urlObj.searchParams.has('sceneSources')
+              ? normalizeSourceList(urlObj.searchParams.get('sceneSources'), ['qishui', 'tx'])
+              : undefined,
+            toplistSources: urlObj.searchParams.has('toplistSources')
+              ? normalizeSourceList(urlObj.searchParams.get('toplistSources'), ['wy', 'tx'])
+              : undefined,
+            mvSources: urlObj.searchParams.has('mvSources')
+              ? normalizeSourceList(urlObj.searchParams.get('mvSources'), ['wy', 'tx', 'kw'])
+              : undefined,
+            convertOrder: urlObj.searchParams.has('convertOrder')
+              ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+              : undefined,
+            autoConvert: urlObj.searchParams.get('autoConvert') !== '0',
+            refresh: urlObj.searchParams.get('refresh') === '1',
+            appleCountry: urlObj.searchParams.get('appleCountry') || undefined,
+            sections,
+            username: verifyUserAuth(req) || undefined,
+          }, (key, data) => {
+            if (!res.writableEnded) res.write(JSON.stringify({ key, data }) + '\n')
+          })
+          if (!res.writableEnded) res.write(JSON.stringify({ key: '_done', data: meta }) + '\n')
+        } catch (err: any) {
+          if (!res.writableEnded) res.write(JSON.stringify({ key: '_error', error: err.message }) + '\n')
+        }
+        res.end()
+        return
+      }
+
+      // [新增] 发现页聚合 API（多源推荐歌曲 / 推荐歌单 / 新碟 / 场景电台）
+      if (pathname === '/api/music/discover' && req.method === 'GET') {
+        try {
+          const data = await getDiscoverOverview({
+            songSources: urlObj.searchParams.has('songSources')
+              ? normalizeSourceList(urlObj.searchParams.get('songSources'), ['kg', 'tx', 'wy', 'qishui'])
+              : undefined,
+            playlistSources: urlObj.searchParams.has('playlistSources')
+              ? normalizeSourceList(urlObj.searchParams.get('playlistSources'), ['tx', 'wy', 'kg', 'kw', 'qishui'])
+              : undefined,
+            albumSources: urlObj.searchParams.has('albumSources')
+              ? normalizeSourceList(urlObj.searchParams.get('albumSources'), ['wy'])
+              : undefined,
+            sceneSources: urlObj.searchParams.has('sceneSources')
+              ? normalizeSourceList(urlObj.searchParams.get('sceneSources'), ['qishui', 'tx'])
+              : undefined,
+            toplistSources: urlObj.searchParams.has('toplistSources')
+              ? normalizeSourceList(urlObj.searchParams.get('toplistSources'), ['wy', 'tx'])
+              : undefined,
+            mvSources: urlObj.searchParams.has('mvSources')
+              ? normalizeSourceList(urlObj.searchParams.get('mvSources'), ['wy', 'tx', 'kw'])
+              : undefined,
+            convertOrder: urlObj.searchParams.has('convertOrder')
+              ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+              : undefined,
+            autoConvert: urlObj.searchParams.get('autoConvert') !== '0',
+            refresh: urlObj.searchParams.get('refresh') === '1',
+            appleCountry: urlObj.searchParams.get('appleCountry') || undefined,
+            username: verifyUserAuth(req) || undefined,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 发现页场景电台 / 偏好流 API
+      if (pathname === '/api/music/discover/scene' && req.method === 'GET') {
+        try {
+          const pref = urlObj.searchParams.get('preference')
+          const data = await getSceneTracks({
+            sceneId: urlObj.searchParams.get('sceneId') || undefined,
+            preference: pref === 'fresh' ? 'fresh' : (pref === 'familiar' ? 'familiar' : undefined),
+            count: Number(urlObj.searchParams.get('count') || 20),
+            playedIds: (urlObj.searchParams.get('playedIds') || '').split(',').map(s => s.trim()).filter(Boolean),
+            page: Number(urlObj.searchParams.get('page') || 1),
+            convertOrder: urlObj.searchParams.has('convertOrder')
+              ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+              : undefined,
+            autoConvert: urlObj.searchParams.get('autoConvert') !== '0',
+            username: verifyUserAuth(req) || undefined,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 发现页歌单详情 API（含汽水音乐自动转源）
+      if (pathname === '/api/music/discover/playlist' && req.method === 'GET') {
+        const source = urlObj.searchParams.get('source') || ''
+        const id = urlObj.searchParams.get('id') || ''
+        if (!source || !id) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing source or id', code: 400 }))
+          return
+        }
+        try {
+          const data = await getDiscoverPlaylistDetail(source, id, {
+            page: Number(urlObj.searchParams.get('page') || 1),
+            convertOrder: urlObj.searchParams.has('convertOrder')
+              ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+              : undefined,
+            autoConvert: urlObj.searchParams.get('autoConvert') !== '0',
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 发现页各平台 API 参数化探索接口（QQ语种/网易云精品标签/新碟地区/酷狗刷歌流）
+      if (pathname === '/api/music/discover/explore' && req.method === 'GET') {
+        const kind = urlObj.searchParams.get('kind') || ''
+        if (!kind) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing explore kind', code: 400 }))
+          return
+        }
+        try {
+          const data = await exploreDiscoverSection({
+            kind,
+            type: urlObj.searchParams.get('type') || undefined,
+            cat: urlObj.searchParams.get('cat') || undefined,
+            cateId: urlObj.searchParams.get('cateId') || undefined,
+            area: urlObj.searchParams.get('area') || undefined,
+            source: urlObj.searchParams.get('source') || undefined,
+            page: urlObj.searchParams.get('page') || undefined,
+            limit: urlObj.searchParams.get('limit') || undefined,
+            offset: urlObj.searchParams.get('offset') || undefined,
+            id: urlObj.searchParams.get('id') || undefined,
+            initial: urlObj.searchParams.get('initial') || undefined,
+            appleCountry: urlObj.searchParams.get('appleCountry') || undefined,
+            username: verifyUserAuth(req) || undefined,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 基于用户歌单或选定歌曲生成推荐歌单 API
+      if (pathname === '/api/music/discover/recommend' && req.method === 'POST') {
+        try {
+          const parsed = JSON.parse(await readBody(req, 1024 * 1024) || '{}')
+          const data = await recommendFromSeeds(parsed.seeds || [], {
+            sources: parsed.sources,
+            convertOrder: parsed.convertOrder,
+            limit: parsed.limit,
+            excludeIds: parsed.excludeIds,
+            username: verifyUserAuth(req) || undefined,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(data))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 单曲跨平台转换 API（用于汽水音乐等无内置 SDK 来源）
+      if (pathname === '/api/music/discover/convert' && req.method === 'POST') {
+        try {
+          const parsed = JSON.parse(await readBody(req, 256 * 1024) || '{}')
+          if (!parsed.song?.name) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Missing song.name', code: 400 }))
+            return
+          }
+          const converted = await convertSingleSong(parsed.song, parsed.convertOrder)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ song: converted }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 榜单卡片前 3 首预览曲目按需批量补全 API
+      if (pathname === '/api/music/discover/toplist-previews' && req.method === 'POST') {
+        try {
+          const parsed = JSON.parse(await readBody(req, 128 * 1024) || '{}')
+          const previews = await getToplistPreviews(Array.isArray(parsed.items) ? parsed.items : [])
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ previews }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 汽水音乐用户画像、匿名设备与扫码登录管理 API
+      if (pathname === '/api/music/qishui/profile' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        const shouldVerify = urlObj.searchParams.get('verify') === '1'
+        const profile = shouldVerify
+          ? await verifyAndRefreshQishuiProfile(verified)
+          : sanitizeQishuiProfile(getQishuiProfile(verified))
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ success: true, profile }))
+        return
+      }
+
+      if (pathname === '/api/music/qishui/profile' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const body = JSON.parse(await readBody(req, 32 * 1024) || '{}')
+          const current = getQishuiProfile(verified)
+          const enabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled
+          if (!enabled) {
+            const saved = saveQishuiProfile(verified, {
+              enabled: false,
+              mode: 'anonymous',
+              reportPreference: false,
+            })
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, profile: sanitizeQishuiProfile(saved) }))
+            return
+          }
+          const clearCredential = body.clearCredential === true
+          const hasStoredCred = Boolean(current.credential) && !clearCredential
+          const nextMode = body.mode === 'account' && hasStoredCred
+            ? 'account'
+            : (body.mode === 'anonymous' ? 'anonymous' : (hasStoredCred ? current.mode : 'anonymous'))
+          const nextDeviceId = current.deviceId || (await import('node:crypto')).randomBytes(8).readBigUInt64BE().toString().slice(0, 19).padStart(19, '1')
+          const saved = saveQishuiProfile(verified, {
+            enabled: true,
+            mode: nextMode,
+            reportPreference: typeof body.reportPreference === 'boolean'
+              ? (nextMode === 'account' ? body.reportPreference : false)
+              : (nextMode === 'account' ? current.reportPreference : false),
+            deviceId: nextDeviceId,
+            ...(!clearCredential && current.credential ? { credential: current.credential } : {}),
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, profile: sanitizeQishuiProfile(saved) }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '保存汽水配置失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/device/regenerate' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const profile = regenerateQishuiDeviceId(verified)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, profile }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '重新生成匿名 ID 失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/device/custom' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const body = JSON.parse(await readBody(req, 16 * 1024) || '{}')
+          const profile = setCustomQishuiDeviceId(verified, String(body.deviceId || ''))
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, profile }))
+        } catch (err: any) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '保存自定义设备 ID 失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/auth/qr/start' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const qr = await startQishuiQrLogin(verified)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, ...qr }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取二维码失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/auth/qr/check' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        const key = urlObj.searchParams.get('key') || ''
+        if (!key) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Missing key' }))
+          return
+        }
+        try {
+          const status = await checkQishuiQrLogin(verified, key)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, ...status }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '检查扫码状态失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/auth/qr/cancel' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const body = JSON.parse(await readBody(req, 16 * 1024) || '{}')
+          if (body.key) cancelQishuiQrLogin(verified, String(body.key))
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true }))
+        } catch {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/auth/logout' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        const current = getQishuiProfile(verified)
+        const saved = saveQishuiProfile(verified, {
+          enabled: current.enabled,
+          mode: 'anonymous',
+          reportPreference: false,
+          ...(current.deviceId ? { deviceId: current.deviceId } : {}),
+        })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: true, profile: sanitizeQishuiProfile(saved) }))
+        return
+      }
+
+      if (pathname === '/api/music/qishui/feedback' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const body = JSON.parse(await readBody(req, 16 * 1024) || '{}')
+          const trackId = String(body.trackId || '').trim()
+          const action = String(body.action || '').trim()
+          if (!trackId || !['like', 'unlike', 'dislike', 'undislike'].includes(action)) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: 'Invalid feedback params' }))
+            return
+          }
+          if (action === 'like' || action === 'unlike') {
+            await reportQishuiLike(verified, trackId, action === 'like')
+          } else {
+            await reportQishuiDislike(verified, trackId, action === 'dislike')
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '上报汽水喜好失败' }))
+        }
+        return
+      }
+
+      // [新增] 汽水专栏：我的歌单 / 我喜欢 / 最近播放 / 歌单详情 / 搜索 / 歌手 / 分享解析
+      if (pathname === '/api/music/qishui/playlists' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const list = await fetchQishuiUserPlaylists(verified)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, list }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取汽水歌单失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/liked' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const rawCount = urlObj.searchParams.get('count') || '50'
+          const loadAll = rawCount === 'all' || urlObj.searchParams.get('all') === '1'
+          const count = Math.min(Math.max(Number(rawCount) || 50, 1), 100)
+          const cursor = urlObj.searchParams.get('cursor') || '0'
+          const autoConvert = urlObj.searchParams.get('autoConvert') !== '0'
+          const convertOrder = urlObj.searchParams.has('convertOrder')
+            ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+            : undefined
+          const result = await fetchQishuiLikedSongs(verified, { count, cursor, all: loadAll })
+          const list = autoConvert && result.list.length
+            ? await convertSongsBatchKeepFailed(result.list, convertOrder, 6, result.list.length)
+            : result.list
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, ...result, list }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取汽水我喜欢失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/recent' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const rawCount = urlObj.searchParams.get('count') || '50'
+          const loadAll = rawCount === 'all' || urlObj.searchParams.get('all') === '1'
+          const count = Math.min(Math.max(Number(rawCount) || 50, 1), 100)
+          const cursor = urlObj.searchParams.get('cursor') || ''
+          const autoConvert = urlObj.searchParams.get('autoConvert') !== '0'
+          const convertOrder = urlObj.searchParams.has('convertOrder')
+            ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+            : undefined
+          const result = await fetchQishuiRecentPlayed(verified, { count, cursor, all: loadAll })
+          const list = autoConvert && result.list.length
+            ? await convertSongsBatchKeepFailed(result.list, convertOrder, 6, result.list.length)
+            : result.list
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, ...result, list }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取汽水最近播放失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/playlist/detail' && req.method === 'GET') {
+        const verified = verifyUserAuth(req) || undefined
+        const id = urlObj.searchParams.get('id') || ''
+        if (!id) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Missing id' }))
+          return
+        }
+        try {
+          const ownerId = urlObj.searchParams.get('ownerId') || ''
+          const cursor = urlObj.searchParams.get('cursor') || '0'
+          const rawCount = urlObj.searchParams.get('count') || '50'
+          const loadAll = rawCount === 'all' || urlObj.searchParams.get('all') === '1'
+          const count = Math.min(Math.max(Number(rawCount) || 50, 1), 100)
+          const autoConvert = urlObj.searchParams.get('autoConvert') !== '0'
+          const convertOrder = urlObj.searchParams.has('convertOrder')
+            ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+            : undefined
+          const result = await fetchQishuiCarPlaylistDetail(id, { ownerId, cursor, count, username: verified, all: loadAll })
+          const list = autoConvert && result.list.length
+            ? await convertSongsBatchKeepFailed(result.list, convertOrder, 6, result.list.length)
+            : result.list
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, ...result, list }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取汽水歌单详情失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/search' && req.method === 'GET') {
+        const verified = verifyUserAuth(req) || undefined
+        const q = urlObj.searchParams.get('q') || ''
+        const type = urlObj.searchParams.get('type') === 'playlist' ? 'playlist' : 'track'
+        const cursor = Number(urlObj.searchParams.get('cursor') || 0)
+        const autoConvert = urlObj.searchParams.get('autoConvert') !== '0'
+        const convertOrder = urlObj.searchParams.has('convertOrder')
+          ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+          : undefined
+        try {
+          const result = await searchQishui(q, { type, cursor, username: verified })
+          const tracks = autoConvert && result.tracks.length
+            ? await convertSongsBatchKeepFailed(result.tracks, convertOrder, 5, result.tracks.length)
+            : result.tracks
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, ...result, tracks }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '汽水搜索失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/artist' && req.method === 'GET') {
+        const verified = verifyUserAuth(req) || undefined
+        const id = urlObj.searchParams.get('id') || ''
+        if (!id) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Missing id' }))
+          return
+        }
+        try {
+          const autoConvert = urlObj.searchParams.get('autoConvert') !== '0'
+          const convertOrder = urlObj.searchParams.has('convertOrder')
+            ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
+            : undefined
+          const result = await fetchQishuiArtistDetailAndTracks(id, verified)
+          const tracks = autoConvert && result.tracks.length
+            ? await convertSongsBatchKeepFailed(result.tracks, convertOrder, 5, result.tracks.length)
+            : result.tracks
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, ...result, tracks }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取汽水歌手失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/share/resolve' && req.method === 'POST') {
+        const verified = verifyUserAuth(req) || undefined
+        try {
+          const body = JSON.parse(await readBody(req, 32 * 1024) || '{}')
+          const input = String(body.input || '').trim()
+          const autoConvert = body.autoConvert !== false
+          const convertOrder = body.convertOrder ? normalizeConvertOrder(body.convertOrder) : undefined
+          const resolved = await resolveQishuiShare(input, verified)
+          if (resolved.type === 'track' && resolved.track && autoConvert) {
+            const [converted] = await convertSongsBatchKeepFailed([resolved.track], convertOrder, 1, 1)
+            if (converted) resolved.track = converted
+          } else if (resolved.type === 'playlist' && resolved.playlist?.list?.length && autoConvert) {
+            resolved.playlist.list = await convertSongsBatchKeepFailed(resolved.playlist.list, convertOrder, 5, resolved.playlist.list.length)
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, ...resolved }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '解析汽水分享链接失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/playlist/edit' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const body = JSON.parse(await readBody(req, 32 * 1024) || '{}')
+          const playlistId = String(body.playlistId || '').trim()
+          const trackIds = Array.isArray(body.trackIds) ? body.trackIds.map(String) : []
+          const operation = body.operation === 'remove' ? 'remove' : 'add'
+          await editQishuiPlaylistTracks(verified, playlistId, trackIds, operation)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '修改汽水歌单失败' }))
+        }
+        return
+      }
+
       // [新增] 音乐解析进度 SSE 端点 (无需登录, 用 requestId 区分)
       if (pathname === '/api/music/progress' && req.method === 'GET') {
         const reqId = urlObj.searchParams.get('reqId')
@@ -7365,6 +8032,73 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message || '获取用户歌单失败' }))
         }
+        return
+      }
+
+      // [新增] 排行榜 - 获取/切换用户固定榜单 (写入 data.json)
+      if (pathname === '/api/music/leaderboard/pins' && req.method === 'GET') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const list = getPinnedLeaderboards(verified)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, list }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '获取固定榜单失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/leaderboard/pin' && req.method === 'POST') {
+        void readBody(req).then(async body => {
+          const verified = verifyUserAuth(req)
+          if (!verified) {
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+            return
+          }
+          try {
+            const payload = JSON.parse(body || '{}')
+            const source = String(payload.source || '').trim()
+            const bangid = String(payload.bangid || '').trim()
+            const name = String(payload.name || '').trim()
+            if (!source || !bangid) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: 'Missing source or bangid' }))
+              return
+            }
+            const current = getPinnedLeaderboards(verified)
+            const idx = current.findIndex(item => item.source === source && String(item.bangid) === bangid)
+            const shouldPin = typeof payload.pinned === 'boolean' ? payload.pinned : idx === -1
+            let next = [...current]
+            if (shouldPin) {
+              const entry = {
+                source,
+                bangid,
+                name: name || (idx >= 0 ? current[idx].name : bangid),
+                pinnedAt: Date.now(),
+              }
+              if (idx >= 0) {
+                next[idx] = entry
+              } else {
+                next.unshift(entry)
+              }
+            } else if (idx >= 0) {
+              next.splice(idx, 1)
+            }
+            savePinnedLeaderboards(verified, next)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, pinned: shouldPin, list: next }))
+          } catch (err: any) {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: err.message || '更新固定榜单失败' }))
+          }
+        })
         return
       }
 
@@ -7814,6 +8548,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             backupTypeInfo: BACKUP_TYPE_INFO,
             'proxy.all.enabled': global.lx.config['proxy.all.enabled'] || false,
             'proxy.all.address': global.lx.config['proxy.all.address'] || '',
+            'proxy.all.auto': global.lx.config['proxy.all.auto'] !== false,
             // 三类细分代理：enabled 为 undefined 表示「沿用上面的统一开关」
             'proxy.music.enabled': global.lx.config['proxy.music.enabled'],
             'proxy.music.address': global.lx.config['proxy.music.address'] || '',
@@ -7990,6 +8725,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
               if (newConfig['proxy.all.enabled'] !== undefined) global.lx.config['proxy.all.enabled'] = newConfig['proxy.all.enabled']
               if (newConfig['proxy.all.address'] !== undefined) global.lx.config['proxy.all.address'] = validateAndCleanProxy(newConfig['proxy.all.address'])
+              if (newConfig['proxy.all.auto'] !== undefined) global.lx.config['proxy.all.auto'] = !!newConfig['proxy.all.auto']
+              clearProxyHostCache()
                 // 细分代理：null 表示「沿用统一开关」(写回 undefined，序列化时省略)
                 ; (['music', 'customSource', 'app'] as const).forEach(cat => {
                   const cfg: any = global.lx.config

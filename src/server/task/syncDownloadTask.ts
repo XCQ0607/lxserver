@@ -40,8 +40,44 @@ export interface SyncDownloadData {
   lastSyncResult: string | null
 }
 
+export interface PinnedLeaderboardItem {
+  source: string
+  bangid: string
+  name: string
+  pinnedAt?: number
+}
+
+export interface QishuiCredential {
+  deviceId: string
+  accessCode: string
+  openId: string
+  userId: string
+  ticket: string
+  guardKey: string
+  guardCert: string
+  guardTsSign: string
+  expiresAt: number
+  user: {
+    id: string
+    nickname: string
+    avatar?: string
+    isVip?: boolean
+  }
+}
+
+export interface QishuiUserProfile {
+  enabled: boolean
+  mode: 'anonymous' | 'account'
+  reportPreference: boolean
+  deviceId?: string
+  credential?: QishuiCredential
+  updatedAt?: number
+}
+
 export interface UserData {
   syncDownload?: SyncDownloadData
+  pinnedLeaderboards?: PinnedLeaderboardItem[]
+  qishui?: QishuiUserProfile
 }
 
 export interface SyncProgressLog {
@@ -207,6 +243,62 @@ export const saveSyncDownloadData = (username: string, syncData: SyncDownloadDat
   const data = loadUserData(username)
   data.syncDownload = syncData
   saveUserData(username, data)
+}
+
+export const getPinnedLeaderboards = (username: string): PinnedLeaderboardItem[] => {
+  const data = loadUserData(username)
+  return Array.isArray(data.pinnedLeaderboards) ? data.pinnedLeaderboards : []
+}
+
+export const savePinnedLeaderboards = (username: string, items: PinnedLeaderboardItem[]): void => {
+  const data = loadUserData(username)
+  data.pinnedLeaderboards = items
+  saveUserData(username, data)
+}
+
+export const getQishuiProfile = (username: string): QishuiUserProfile => {
+  const data = loadUserData(username)
+  const raw = data.qishui
+  if (!raw || typeof raw !== 'object') {
+    return {
+      enabled: false,
+      mode: 'anonymous',
+      reportPreference: false,
+    }
+  }
+  const enabled = raw.enabled === true
+  const mode: 'anonymous' | 'account' = raw.mode === 'account' && raw.credential ? 'account' : 'anonymous'
+  return {
+    enabled,
+    mode,
+    reportPreference: enabled && mode === 'account' ? raw.reportPreference === true : false,
+    ...(enabled && raw.deviceId ? { deviceId: String(raw.deviceId) } : {}),
+    ...(enabled && raw.credential ? { credential: raw.credential } : {}),
+    ...(raw.updatedAt ? { updatedAt: Number(raw.updatedAt) } : {}),
+  }
+}
+
+export const saveQishuiProfile = (username: string, profile: QishuiUserProfile): QishuiUserProfile => {
+  const data = loadUserData(username)
+  const enabled = profile.enabled === true
+  const sanitized: QishuiUserProfile = enabled
+    ? {
+        enabled: true,
+        mode: profile.mode === 'account' && profile.credential ? 'account' : 'anonymous',
+        reportPreference: profile.reportPreference === true,
+        ...(profile.deviceId ? { deviceId: profile.deviceId } : {}),
+        ...(profile.credential ? { credential: profile.credential } : {}),
+        updatedAt: Date.now(),
+      }
+    : {
+        enabled: false,
+        mode: 'anonymous',
+        reportPreference: false,
+        updatedAt: Date.now(),
+      }
+  data.qishui = sanitized
+  saveUserData(username, data)
+  return getQishuiProfile(username)
 }
 
 /**

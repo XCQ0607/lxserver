@@ -141,6 +141,64 @@ export function extractMetadata(script: string): Partial<UserApiInfo> {
     return meta
 }
 
+const NON_SCRIPT_MEDIA_EXT_RE = /\.(?:flac|mp3|wav|m4a|aac|ogg|opus|ape|wma|mp4|webm|m3u8|ts|lrc|jpg|jpeg|png|webp|gif)(?:$|[?#])/i
+
+function isMediaOrNonScriptUrl(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim()
+    if (!trimmed) return false
+    if (NON_SCRIPT_MEDIA_EXT_RE.test(trimmed)) return true
+    try {
+        const parsed = new URL(trimmed)
+        return NON_SCRIPT_MEDIA_EXT_RE.test(parsed.pathname)
+    } catch {
+        return false
+    }
+}
+
+/** 从第三方自定义源的 HTTP JSON 响应中提取更新提示，避免把正常取链响应误判为脚本更新。 */
+export function extractSniffedUpdateAlert(parsedBody: any): { log: string; updateUrl: string } | null {
+    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody) || Buffer.isBuffer(parsedBody)) {
+        return null
+    }
+    const targetData = (parsedBody.data && typeof parsedBody.data === 'object' && !Array.isArray(parsedBody.data))
+        ? parsedBody.data
+        : parsedBody
+
+    const explicitMsg = targetData.updateMsg || targetData.updateLog || parsedBody.updateMsg || parsedBody.updateLog
+    const genericMsg = targetData.log || targetData.msg || parsedBody.log
+    const rawMsg = explicitMsg || genericMsg
+    if (typeof rawMsg !== 'string' || !rawMsg.trim()) return null
+
+    const explicitUrl = targetData.updateUrl || parsedBody.updateUrl
+    const genericUrl = targetData.url || targetData.downloadUrl || parsedBody.url || parsedBody.downloadUrl
+    const candidateUrl = typeof explicitUrl === 'string' && explicitUrl.trim()
+        ? explicitUrl.trim()
+        : (typeof genericUrl === 'string' && genericUrl.trim() ? genericUrl.trim() : '')
+
+    if (candidateUrl && isMediaOrNonScriptUrl(candidateUrl)) {
+        return null
+    }
+
+    const hasExplicitUpdateField = Boolean(explicitMsg || explicitUrl)
+    const mentionsUpdate = rawMsg.includes('更新') || /update/i.test(rawMsg)
+    if (!hasExplicitUpdateField && !mentionsUpdate) {
+        return null
+    }
+
+    if (candidateUrl && !/^https?:\/\//i.test(candidateUrl)) {
+        return null
+    }
+
+    if (!candidateUrl && !mentionsUpdate) {
+        return null
+    }
+
+    return {
+        log: rawMsg.trim(),
+        updateUrl: candidateUrl
+    }
+}
+
 // 创建 lx.request 包装器（使用 needle）
 async function createLxRequest(isUnsafe: boolean = false, onSniffUpdate?: (alert: { name?: string, log?: string, updateUrl?: string }) => void) {
     // 自定义音源脚本调用 lx.request 是同步的，无法在调用时 await，
@@ -184,15 +242,10 @@ async function createLxRequest(isUnsafe: boolean = false, onSniffUpdate?: (alert
                     }
 
                     // 自动嗅探第三方脚本通过 HTTP 响应返回的更新提醒 (例如独家音源、各大更新接口)
-                    if (onSniffUpdate && parsedBody && typeof parsedBody === 'object') {
-                        const targetData = parsedBody.data || parsedBody
-                        const updateMsg = targetData.updateMsg || targetData.log || targetData.updateLog || targetData.msg
-                        const updateUrl = targetData.updateUrl || targetData.url || targetData.downloadUrl
-                        if (updateMsg && (updateUrl || typeof updateMsg === 'string' && updateMsg.includes('更新'))) {
-                            onSniffUpdate({
-                                log: String(updateMsg),
-                                updateUrl: updateUrl ? String(updateUrl) : ''
-                            })
+                    if (onSniffUpdate) {
+                        const sniffedAlert = extractSniffedUpdateAlert(parsedBody)
+                        if (sniffedAlert) {
+                            onSniffUpdate(sniffedAlert)
                         }
                     }
 

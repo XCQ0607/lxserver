@@ -286,7 +286,14 @@ window.SongListManager = (function () {
             updatePaginationUI();
         } catch (e) {
             console.error('[SongList] Load list failed:', e);
-            container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
+            container.innerHTML = typeof window.renderErrorState === 'function'
+                ? window.renderErrorState({
+                    title: '获取歌单失败',
+                    subtitle: '请检查网络连接或稍后重试',
+                    retryOnClick: 'window.SongListManager.retryList()',
+                    wrapperClass: 'col-span-full py-16'
+                })
+                : `<div class="col-span-full py-20 text-center text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
         }
     }
 
@@ -374,7 +381,14 @@ window.SongListManager = (function () {
         } catch (e) {
             console.error('[SongList] Load detail failed:', e);
             if (page === 1) {
-                listContainer.innerHTML = `<div class="text-center text-red-500 p-10">加载失败: ${escapeHtml(e.message)}</div>`;
+                listContainer.innerHTML = typeof window.renderErrorState === 'function'
+                    ? window.renderErrorState({
+                        title: '获取歌单详情失败',
+                        subtitle: '请检查网络连接或稍后重试',
+                        retryOnClick: 'window.SongListManager.retryDetail()',
+                        wrapperClass: 'py-16'
+                    })
+                    : `<div class="text-center text-red-500 p-10">加载失败: ${escapeHtml(e.message)}</div>`;
             }
         }
     }
@@ -1092,7 +1106,14 @@ window.SongListManager = (function () {
                 setSongListSearchStatus(e.message || '搜索失败，请重试或切换音源', false);
                 const hasExistingCards = container.querySelector('.group, .cursor-pointer');
                 if (!hasExistingCards) {
-                    container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">搜索失败: ${escapeHtml(e.message)}</div>`;
+                    container.innerHTML = typeof window.renderErrorState === 'function'
+                        ? window.renderErrorState({
+                            title: '搜索歌单失败',
+                            subtitle: '请检查网络连接或稍后重试',
+                            retryOnClick: 'window.SongListManager.search()',
+                            wrapperClass: 'col-span-full py-16'
+                        })
+                        : `<div class="col-span-full py-20 text-center text-red-500">搜索失败: ${escapeHtml(e.message)}</div>`;
                 }
             }
         },
@@ -1205,7 +1226,14 @@ window.SongListManager = (function () {
                 `).join('');
             } catch (e) {
                 console.error('[UserPlaylist] Load failed:', e);
-                container.innerHTML = `<div class="text-center py-10 text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
+                container.innerHTML = typeof window.renderErrorState === 'function'
+                    ? window.renderErrorState({
+                        title: '获取用户歌单失败',
+                        subtitle: '请检查网络连接或稍后重试',
+                        retryOnClick: 'window.SongListManager.handleQQSubmit()',
+                        wrapperClass: 'py-12'
+                    })
+                    : `<div class="text-center py-10 text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
                 subtitle.innerText = '加载失败';
             }
         },
@@ -1359,6 +1387,14 @@ window.SongListManager = (function () {
             }
         },
         toggleViewMode,
+        retryList: function () {
+            loadList(currentState.page);
+        },
+        retryDetail: function () {
+            if (detailState.id) {
+                loadDetail(detailState.id, detailState.source, 1);
+            }
+        },
         getViewMode: function () {
             return currentState.viewMode;
         }

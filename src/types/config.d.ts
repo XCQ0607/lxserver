@@ -295,6 +295,11 @@ declare namespace LX {
     'proxy.all.address'?: string
 
     /**
+     * 智能自动代理：开启后优先直连，直连失败时自动切换代理并按域名缓存（默认 true）
+     */
+    'proxy.all.auto'?: boolean
+
+    /**
      * 音乐平台(内置音源 SDK)请求是否单独走代理；undefined 表示沿用 proxy.all.*
      */
     'proxy.music.enabled'?: boolean

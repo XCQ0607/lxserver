@@ -688,9 +688,15 @@ aside {
         transform: translateX(0);
     }
 
-    .dynamic-marquee:hover .animate-marquee {
+    .dynamic-marquee:hover .animate-marquee,
+    .discover-song-card:hover .dynamic-marquee .animate-marquee,
+    .discover-song-card.is-playing .dynamic-marquee .animate-marquee {
         animation: marquee 10s linear infinite;
     }
+}
+
+.discover-song-card.is-playing .dynamic-marquee .animate-marquee {
+    animation: marquee 10s linear infinite;
 }
 
 /* Default: Always Run (for Touch/Mobile) */
@@ -2610,4 +2616,219 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
 #btn-airplay[aria-pressed="true"]::after {
     right: 7px;
     top: 7px;
+}
+
+/* ==================== Modern Discover Page ==================== */
+.discover-hero {
+    position: relative;
+    overflow: hidden;
+    background:
+        radial-gradient(120% 140% at 0% 0%, rgba(16, 185, 129, 0.20), transparent 55%),
+        radial-gradient(100% 120% at 100% 10%, rgba(6, 182, 212, 0.18), transparent 55%),
+        radial-gradient(90% 120% at 60% 100%, rgba(99, 102, 241, 0.14), transparent 60%),
+        var(--bg-panel, rgba(255, 255, 255, 0.72));
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+}
+
+.discover-hero::before {
+    content: "";
+    position: absolute;
+    inset: -40%;
+    background: conic-gradient(from 120deg at 50% 50%,
+        rgba(16, 185, 129, 0.12),
+        rgba(6, 182, 212, 0.08),
+        rgba(139, 92, 246, 0.10),
+        rgba(16, 185, 129, 0.12));
+    filter: blur(48px);
+    animation: discoverAmbientSpin 18s linear infinite;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.discover-hero > * {
+    position: relative;
+    z-index: 1;
+}
+
+@keyframes discoverAmbientSpin {
+    0% { transform: rotate(0deg) scale(1); }
+    50% { transform: rotate(180deg) scale(1.06); }
+    100% { transform: rotate(360deg) scale(1); }
+}
+
+.discover-song-card,
+.discover-playlist-card,
+.discover-scene-chip {
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 0.2s ease,
+                background-color 0.2s ease;
+}
+
+.discover-song-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px -10px rgba(16, 185, 129, 0.28);
+}
+
+.discover-song-card.is-playing {
+    border-color: var(--c-500, #10b981) !important;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-500, #10b981) 55%, transparent),
+                0 10px 24px -10px color-mix(in srgb, var(--c-500, #10b981) 35%, transparent);
+    background-color: color-mix(in srgb, var(--c-500, #10b981) 6%, var(--bg-panel));
+}
+
+.discover-playlist-card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 16px 32px -12px rgba(15, 23, 42, 0.24);
+}
+
+.discover-scene-chip:hover {
+    transform: translateY(-2px);
+}
+
+.discover-scroll-rail {
+    display: flex;
+    gap: 0.75rem;
+    overflow-x: auto;
+    padding-bottom: 0.625rem;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.45) rgba(148, 163, 184, 0.12);
+    -ms-overflow-style: auto;
+}
+
+.discover-scroll-rail::-webkit-scrollbar {
+    display: block;
+    height: 6px;
+}
+
+.discover-scroll-rail::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+.discover-scroll-rail::-webkit-scrollbar-track {
+    background: rgba(148, 163, 184, 0.14);
+    border-radius: 9999px;
+}
+
+.discover-scroll-rail::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.48);
+    border-radius: 9999px;
+}
+
+.discover-scroll-rail::-webkit-scrollbar-thumb:hover,
+.discover-scroll-rail::-webkit-scrollbar-thumb:active {
+    background: rgba(16, 185, 129, 0.78);
+}
+
+.dark .discover-scroll-rail {
+    scrollbar-color: rgba(148, 163, 184, 0.35) rgba(255, 255, 255, 0.06);
+}
+
+.dark .discover-scroll-rail::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.dark .discover-scroll-rail::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.32);
+}
+
+.dark .discover-scroll-rail::-webkit-scrollbar-thumb:hover,
+.dark .discover-scroll-rail::-webkit-scrollbar-thumb:active {
+    background: rgba(16, 185, 129, 0.75);
+}
+
+#discover-subtabs {
+    padding-bottom: 0.25rem;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+#discover-subtabs::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+@media (hover: none) and (pointer: coarse) {
+    .discover-scroll-rail {
+        scroll-snap-type: x proximity;
+    }
+
+    .discover-scroll-rail > * {
+        scroll-snap-align: start;
+    }
+}
+
+.discover-skeleton {
+    position: relative;
+    overflow: hidden;
+    background: rgba(148, 163, 184, 0.14);
+}
+
+.discover-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+    animation: discoverShimmer 1.4s infinite;
+}
+
+@keyframes discoverShimmer {
+    100% { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .discover-hero::before,
+    .discover-skeleton::after {
+        animation: none !important;
+    }
+    .discover-song-card,
+    .discover-playlist-card,
+    .discover-scene-chip {
+        transition: none !important;
+    }
+}
+
+/* Discover Hero Poster Carousel */
+.discover-banner-carousel {
+    position: relative;
+    overflow: hidden;
+    min-height: 220px;
+}
+
+.discover-banner-backdrop {
+    position: absolute;
+    inset: -24px;
+    background-size: cover;
+    background-position: center;
+    filter: blur(34px) saturate(1.35) brightness(0.55);
+    transform: scale(1.12);
+    transition: background-image 0.6s ease, opacity 0.5s ease;
+    pointer-events: none;
+}
+
+.discover-banner-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, rgba(15, 23, 42, 0.86) 0%, rgba(15, 23, 42, 0.58) 52%, rgba(15, 23, 42, 0.35) 100%);
+    pointer-events: none;
+}
+
+.discover-banner-poster {
+    transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.4s ease;
+}
+
+.discover-banner-carousel:hover .discover-banner-poster {
+    transform: scale(1.025) translateY(-2px);
+}
+
+.discover-subtab-btn.is-active {
+    background: linear-gradient(135deg, #10b981, #06b6d4);
+    color: #fff;
+    border-color: transparent;
+    box-shadow: 0 8px 20px -8px rgba(16, 185, 129, 0.55);
 }
