@@ -9,6 +9,8 @@ import { apis } from '../api-source'
 import songList from './songList'
 import hotSearch from './hotSearch'
 import comment from './comment'
+import extendSearch from './extendSearch'
+import extendDetail from './extendDetail'
 
 const kw = {
   _musicInfoRequestObj: null,
@@ -38,6 +40,8 @@ const kw = {
   songList,
   hotSearch,
   comment,
+  extendSearch,
+  extendDetail,
   getLyric(songInfo, isGetLyricx) {
     // let singer = songInfo.singer.indexOf('、') > -1 ? songInfo.singer.split('、')[0] : songInfo.singer
     return lyric.getLyric(songInfo, isGetLyricx)

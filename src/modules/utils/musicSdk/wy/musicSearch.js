@@ -54,6 +54,8 @@ export default {
         source: 'wy',
         interval: formatPlayTime(item.dt / 1000),
         songmid: item.id,
+        mvId: item.mv ? String(item.mv) : undefined,
+        hasMv: Boolean(item.mv),
         img: item.al.picUrl,
         lrc: null,
         types,

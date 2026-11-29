@@ -2,35 +2,35 @@ Bundled license information:
 
 @vue/shared/dist/shared.esm-bundler.js:
   /**
-  * @vue/shared v3.5.44
+  * @vue/shared v3.5.46
   * (c) 2018-present Yuxi (Evan) You and Vue contributors
   * @license MIT
   **/
 
 @vue/reactivity/dist/reactivity.esm-bundler.js:
   /**
-  * @vue/reactivity v3.5.44
+  * @vue/reactivity v3.5.46
   * (c) 2018-present Yuxi (Evan) You and Vue contributors
   * @license MIT
   **/
 
 @vue/runtime-core/dist/runtime-core.esm-bundler.js:
   /**
-  * @vue/runtime-core v3.5.44
+  * @vue/runtime-core v3.5.46
   * (c) 2018-present Yuxi (Evan) You and Vue contributors
   * @license MIT
   **/
 
 @vue/runtime-dom/dist/runtime-dom.esm-bundler.js:
   /**
-  * @vue/runtime-dom v3.5.44
+  * @vue/runtime-dom v3.5.46
   * (c) 2018-present Yuxi (Evan) You and Vue contributors
   * @license MIT
   **/
 
 vue/dist/vue.runtime.esm-bundler.js:
   /**
-  * vue v3.5.44
+  * vue v3.5.46
   * (c) 2018-present Yuxi (Evan) You and Vue contributors
   * @license MIT
   **/

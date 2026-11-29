@@ -678,6 +678,11 @@ window.CustomDirManager = {
         else this.needsFilter = true;
     },
 
+    isItemUnindexed(item) {
+        return !item?.source || item.source === 'custom' || item.source === 'unknown' || item.source === 'local' ||
+            Boolean(item.songmid && (String(item.songmid).includes('custom_') || String(item.songmid).includes(' - ')));
+    },
+
     applyFilters(resetPage = true) {
         let current = this.originalData;
         if (resetPage) this.currentPage = 1;
@@ -740,7 +745,7 @@ window.CustomDirManager = {
         // 状态过滤（多选：命中任一状态条件即保留）
         if (this.filterStatus && this.filterStatus.size > 0) {
             current = current.filter(item => {
-                const isUnindexed = item.source === 'unknown' || item.source === 'local' || (item.songmid && String(item.songmid).includes(' - '));
+                const isUnindexed = this.isItemUnindexed(item);
                 const isNoTag = (n) => !n || n === '未知歌曲' || n === '未知歌手' || n.toLowerCase() === 'unknown';
                 const missingID3 = isNoTag(item.name) || isNoTag(item.singer) || isUnindexed;
                 const missingCover = !item.hasCover;
@@ -933,8 +938,8 @@ window.CustomDirManager = {
             const safeSubPath = this.escapeHtml(item.subPath || '');
             const isSelected = this.selectedItems.has(item.filename);
 
-            // 未索引判断：source 为 custom/unknown 或包含未解析 mid
-            const isUnindexed = !item.source || item.source === 'custom' || item.source === 'unknown' || item.source === 'local' || (item.songmid && String(item.songmid).includes('custom_'));
+            // 未索引判断：与筛选状态一致
+            const isUnindexed = this.isItemUnindexed(item);
             const isNoTag = (n) => !n || n === '未知歌曲' || n === '未知歌手' || n.toLowerCase() === 'unknown';
             const missingID3 = isNoTag(item.name) || isNoTag(item.singer) || isUnindexed;
             const missingCover = !item.hasCover;
@@ -991,9 +996,9 @@ window.CustomDirManager = {
             const canDelete = !!window.userAllowOperateCustomDir;
 
             html += `
-            <div class="grid grid-cols-12 gap-2 md:gap-4 p-3 md:p-2 items-center rounded-xl hover:t-bg-item-hover transition-all t-border-main border-b last:border-b-0 group relative ${isSelected ? 't-bg-item-hover ring-1 ring-emerald-500/30' : ''}" data-lm-row-index="${index}">
+            <div class="flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 py-2 sm:p-2 rounded-xl hover:t-bg-item-hover transition-all t-border-main border-b last:border-b-0 group relative ${isSelected ? 't-bg-item-hover ring-1 ring-emerald-500/30' : ''}" data-lm-row-index="${index}">
                 <!-- # / Batch -->
-                <div class="col-span-1 text-center text-xs font-mono t-text-muted flex-shrink-0 flex items-center justify-center">
+                <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center text-[11px] sm:text-xs font-mono t-text-muted flex items-center justify-center">
                     <div class="${this.batchMode ? 'hidden' : 'block'}">${index + 1}</div>
                     <div class="${this.batchMode ? 'block' : 'hidden'}">
                         <label class="flex items-center justify-center w-full h-full cursor-pointer">
@@ -1004,17 +1009,21 @@ window.CustomDirManager = {
                 </div>
 
                 <!-- Song & Cover -->
-                <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center min-w-0 pr-2">
+                <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center pr-1 sm:pr-2 cursor-pointer" data-lm-action="play" data-lm-index="${index}">
                     ${coverHtml}
                     <div class="min-w-0 flex-1">
                         <!-- Song Name -->
-                        <div class="font-bold text-sm md:text-base t-text-main truncate group-hover:text-emerald-500 transition-colors cursor-pointer" data-lm-action="play" data-lm-index="${index}">
+                        <div class="font-bold text-sm md:text-base t-text-main truncate group-hover:text-emerald-500 transition-colors">
                             ${safeName}
                         </div>
                         
-                        <!-- Row 2: Singer (mobile only) + Quality badge + Audio specs (desktop only) + Lyric/Cover badges (desktop only) -->
-                        <div data-rating-badges class="text-[11px] md:text-xs t-text-muted mt-0.5 flex items-center gap-1.5 min-w-0 flex-nowrap">
-                            <span class="sm:hidden font-medium text-emerald-600/80 truncate max-w-[105px] xs:max-w-[140px] shrink min-w-0" title="${safeSinger}">${safeSinger}</span>
+                        <!-- Mobile Singer Line -->
+                        <div class="sm:hidden text-[11px] font-medium text-emerald-600/80 truncate mt-0.5 leading-tight" title="${safeSinger}">
+                            ${safeSinger}
+                        </div>
+
+                        <!-- Row 2: Quality badge + Audio specs (desktop only) + Lyric/Cover badges (desktop only) -->
+                        <div data-rating-badges class="text-[11px] md:text-xs t-text-muted mt-0.5 flex items-center gap-1.5 min-w-0 flex-nowrap overflow-hidden">
                             <span class="px-1.5 py-0.5 rounded text-[9px] border t-border-main ${qualityClass} shrink-0 leading-none font-medium">${this.escapeHtml(qualityName || '标准')}</span>
                             ${item.bitrate ? `<span class="text-[10px] opacity-60 font-mono hidden sm:inline-block shrink-0">${Math.round(item.bitrate)}kbps</span>` : ''}
                             ${item.sampleRate ? `<span class="text-[10px] opacity-60 font-mono hidden sm:inline-block shrink-0">${(item.sampleRate / 1000).toFixed(1)}kHz</span>` : ''}
@@ -1086,7 +1095,7 @@ window.CustomDirManager = {
                 </div>
 
                 <!-- Action Buttons -->
-                <div class="col-span-4 sm:col-span-2 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 md:gap-2">
+                <div class="flex-shrink-0 sm:col-span-2 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 md:gap-2">
                     <div class="hidden lg:block text-xs text-right pr-2 font-mono t-text-muted shrink-0 mr-1">
                         ${formatSize(item.size)}
                     </div>
@@ -1097,20 +1106,20 @@ window.CustomDirManager = {
                         </button>
                     ` : ''}
                     <button data-lm-action="play" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-emerald-500 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="播放">
+                            class="hidden sm:flex w-7 h-7 items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-emerald-500 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="播放">
                         <i class="fas fa-play text-[10px] ml-0.5"></i>
                     </button>
                     <button data-lm-action="download" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-blue-500 hover:border-blue-300 transition-all shadow-sm shrink-0" title="保存到设备">
+                            class="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-blue-500 hover:border-blue-300 transition-all shadow-sm shrink-0" title="保存到设备">
                         <i class="fas fa-download text-[10px]"></i>
                     </button>
                     <button data-lm-action="playlist" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main text-emerald-500 hover:bg-emerald-50 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="添加到歌单">
+                            class="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main text-emerald-500 hover:bg-emerald-50 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="添加到歌单">
                         <i class="fas fa-plus text-[10px]"></i>
                     </button>
                     ${canDelete ? `
                     <button data-lm-action="delete" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-muted hover:text-red-500 hover:border-red-300 transition-all shadow-sm shrink-0" title="删除">
+                            class="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-muted hover:text-red-500 hover:border-red-300 transition-all shadow-sm shrink-0" title="删除">
                         <i class="far fa-trash-alt text-[10px]"></i>
                     </button>` : ''}
                 </div>
@@ -1159,12 +1168,6 @@ window.CustomDirManager = {
         placeholder.className = 'w-10 h-10 md:w-12 md:h-12 rounded-lg bg-gray-100/50 flex-shrink-0 flex items-center justify-center border t-border-main mr-2.5 md:mr-4 ml-0.5 md:ml-3';
         placeholder.innerHTML = '<i class="fas fa-music t-text-muted text-xs"></i>';
         if (img && img.isConnected) img.replaceWith(placeholder);
-
-        clearTimeout(this.coverRenderTimer);
-        this.coverRenderTimer = setTimeout(() => {
-            this.coverRenderTimer = null;
-            this.render();
-        }, 80);
     },
 
     openManualIndexModal(index) {
@@ -1193,14 +1196,6 @@ window.CustomDirManager = {
             }
         }
         this.updateBatchUI();
-    },
-
-    getSelectedEntries() {
-        return this.originalData.filter(item => this.selectedItems.has(item.filename));
-    },
-
-    getSelectedFilenames() {
-        return Array.from(this.selectedItems);
     },
 
     toggleBatchMode() {
@@ -2051,48 +2046,6 @@ window.CustomDirManager = {
 
         // 重新过滤列表
         this.applyFilters();
-    },
-
-    // 重置所有筛选（供通用重置按钮调用）
-    resetFilters(apply = true) {
-        this.searchKeyword = '';
-        this.quickSearchKeyword = '';
-        this.filterQuality = new Set();
-        this.sortBy = 'mtime';
-        this.sortOrder = 'desc';
-        this.dirFilterAll = true;
-        this.selectedDirPaths.clear();
-        this.pendingDirFilterAll = true;
-        this.pendingDirPaths.clear();
-
-        const si = document.getElementById('lm-search-input');
-        if (si) {
-            if (window.LocalMusicManager && typeof window.LocalMusicManager.setRichInputValue === 'function') {
-                window.LocalMusicManager.setRichInputValue(si, '');
-                window.LocalMusicManager.updateSearchInputErrorState(si, '');
-            } else {
-                si.value = '';
-                si.innerText = '';
-            }
-        }
-        const qs = document.getElementById('lm-quick-search');
-        if (qs) {
-            if (window.LocalMusicManager && typeof window.LocalMusicManager.setRichInputValue === 'function') {
-                window.LocalMusicManager.setRichInputValue(qs, '');
-                window.LocalMusicManager.updateSearchInputErrorState(qs, '');
-            } else {
-                qs.value = '';
-                qs.innerText = '';
-            }
-        }
-        const sortBy = document.getElementById('lm-sort-by');
-        if (sortBy) sortBy.value = 'mtime';
-        const sortOrder = document.getElementById('lm-sort-order');
-        if (sortOrder) sortOrder.value = 'desc';
-
-        this.updateDirFilterButtonText();
-
-        if (apply) this.applyFilters();
     }
 };
 

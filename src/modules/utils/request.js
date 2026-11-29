@@ -4,7 +4,7 @@ import { requestMsg } from './message'
 import { bHh } from './musicSdk/options'
 import { deflateRaw } from 'zlib'
 import * as tunnel from 'tunnel'
-import { getProxyAgent } from './proxy.js'
+import { getProxyAgent, isNetworkFailureError, markHostProxyResult, resolveSmartProxyAgent } from './proxy.js'
 
 
 const httpsRxp = /^https:/
@@ -65,17 +65,37 @@ const buildHttpPromose = (url, options) => {
     obj.promise = new Promise((resolve, reject) => {
         obj.cancelFn = reject
         debugRequest && console.log(`\n---send request------${url}------------`)
-        fetchData(url, options.method, options, (err, resp, body) => {
-            debugRequest && console.log(`\n---response------${url}------------`)
-            debugRequest && console.log(body)
-            obj.requestObj = null
-            obj.cancelFn = null
-            if (err) return reject(err)
-            resolve(resp)
-        }).then(ro => {
-            obj.requestObj = ro
-            if (obj.isCancelled) obj.cancelHttp()
-        })
+        const runAttempt = (attemptOpts, wasAutoDirect) => {
+            return fetchData(url, attemptOpts.method, attemptOpts, (err, resp, body) => {
+                debugRequest && console.log(`\n---response------${url}------------`)
+                debugRequest && console.log(body)
+                if (err && wasAutoDirect && !attemptOpts.__proxyRetry && isNetworkFailureError(err)) {
+                    markHostProxyResult(url, 'music', 'proxy')
+                    runAttempt({ ...attemptOpts, __proxyRetry: true, __forceProxy: true }, false)
+                    return
+                }
+                if (!err && wasAutoDirect) {
+                    markHostProxyResult(url, 'music', 'direct')
+                }
+                obj.requestObj = null
+                obj.cancelFn = null
+                if (err) return reject(err)
+                resolve(resp)
+            }).then(ro => {
+                obj.requestObj = ro
+                if (obj.isCancelled) obj.cancelHttp()
+                return ro
+            })
+        }
+        resolveSmartProxyAgent(url, 'music').then(({ agent, mode }) => {
+            const wasAutoDirect = mode === 'auto-direct'
+            const nextOpts = {
+                ...options,
+                __resolvedAgent: agent,
+                ...(wasAutoDirect ? { timeout: Math.min(Number(options.timeout) || 15000, 3500) } : {}),
+            }
+            runAttempt(nextOpts, wasAutoDirect)
+        }).catch(reject)
     })
     return obj
 }
@@ -230,12 +250,15 @@ const fetchData = async (url, method, {
         headers[s] = !s || `${(await handleDeflateRaw(Buffer.from(JSON.stringify(`${path}${v}`.match(regx), null, 1).concat(v)).toString('base64'))).toString('hex')}&${parseInt(v)}${v2}`
         delete headers[bHh]
     }
+    const resolvedAgent = options.__forceProxy
+        ? await getRequestAgent(url)
+        : ('__resolvedAgent' in options ? options.__resolvedAgent : await getRequestAgent(url))
     return request(url, {
         ...options,
         method,
         headers: Object.assign({}, defaultHeaders, headers),
         timeout,
-        agent: await getRequestAgent(url),
+        agent: resolvedAgent,
         json: format === 'json',
         rejectUnauthorized: false,
     }, (err, resp, body) => {

@@ -46,13 +46,25 @@ export class AutoLinkQueue {
   private save(user: string, task: Task) {
     task.updatedAt = Date.now()
     const file = this.file(user)
+    const tmp = `${file}.${crypto.randomUUID()}.tmp`
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file + '.tmp', JSON.stringify(task), 'utf8')
-    fs.renameSync(file + '.tmp', file)
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(task), 'utf8')
+      fs.renameSync(tmp, file)
+    } catch (error) {
+      try { fs.unlinkSync(tmp) } catch { /* ignore */ }
+      throw error
+    }
   }
   private get(user: string) {
     if (!this.tasks.has(user) && fs.existsSync(this.file(user))) {
-      const task: Task = JSON.parse(fs.readFileSync(this.file(user), 'utf8'))
+      let task: Task
+      try {
+        task = JSON.parse(fs.readFileSync(this.file(user), 'utf8'))
+      } catch (e) {
+        console.warn('[AutoLink] 读取任务状态失败，已忽略损坏文件:', e)
+        return undefined
+      }
       task.concurrency ||= DEFAULT_CONCURRENCY
       task.results.forEach(row => { row.key ||= itemKey(row) })
       if (['running', 'cancelling'].includes(task.status)) {
@@ -168,9 +180,31 @@ export class AutoLinkQueue {
       const unknown = (s?: string) => !s || ['未知歌曲', '未知歌手', 'unknown'].includes(s.toLowerCase())
       const keyword = unknown(item.name) ? item.filename.replace(/\.[^/.]+$/, '').replace(/^[0-9\-_\s]+/, '')
         : `${item.name} ${unknown(item.singer) ? '' : item.singer}`.trim()
-      const queries = [...(identified ? [{ text: `${identified.singer} ${identified.name}`, tolerance: 3 }] : []), { text: keyword, tolerance: 2 }]
+      const queries = [
+        ...(identified ? [{ text: `${identified.singer} ${identified.name}`, tolerance: 3, targetName: identified.name, targetSinger: identified.singer }] : []),
+        { text: keyword, tolerance: 2, targetName: unknown(item.name) ? item.filename.replace(/\.[^/.]+$/, '').replace(/^[0-9\-_\s]+/, '') : item.name, targetSinger: unknown(item.singer) ? '' : item.singer }
+      ]
       const errors: string[] = []
       const names: Record<string, string> = { tx: 'QQ 音乐', wy: '网易云音乐', kg: '酷狗音乐', kw: '酷我音乐', mg: '咪咕音乐' }
+      const normalizeText = (s?: string) => String(s || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase()
+      const splitSingers = (s?: string) => String(s || '').split(/[、，,&；;|/+]/).map(normalizeText).filter(Boolean)
+      const isSingerMatch = (candidateSinger?: string, targetSinger?: string) => {
+        if (!targetSinger || unknown(targetSinger)) return true
+        const ts = normalizeText(targetSinger)
+        if (!ts) return true
+        const cs = normalizeText(candidateSinger)
+        if (!cs) return false
+        if (cs.includes(ts) || ts.includes(cs)) return true
+        const cParts = splitSingers(candidateSinger)
+        const tParts = splitSingers(targetSinger)
+        return cParts.some(cp => tParts.some(tp => cp.includes(tp) || tp.includes(cp)))
+      }
+      const isNameMatch = (candidateName?: string, targetName?: string) => {
+        const cn = normalizeText(candidateName)
+        const tn = normalizeText(targetName)
+        if (!cn || !tn) return false
+        return cn.includes(tn) || tn.includes(cn)
+      }
       let match: any
       for (const query of queries) {
         for (const source of task.sources) {
@@ -179,7 +213,12 @@ export class AutoLinkQueue {
           update('searching', `正在搜索 ${names[source]} · ${query.text}`)
           try {
             const results = await this.bounded(this.deps.search(query.text, source))
-            match = results.find(r => seconds(r.interval) > 0 && Math.abs(seconds(r.interval) - duration) <= query.tolerance)
+            match = results.find(r => {
+              if (!(seconds(r.interval) > 0 && Math.abs(seconds(r.interval) - duration) <= query.tolerance)) return false
+              if (!isNameMatch(r.name, query.targetName)) return false
+              if (!isSingerMatch(r.singer, query.targetSinger)) return false
+              return true
+            })
             if (match) { match = { ...match, source }; break }
           } catch (e: any) { errors.push(`${source}: ${e.message}`) }
         }

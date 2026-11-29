@@ -69,6 +69,7 @@
 | `SUBSONIC_LEADERBOARD_SOURCE`              | `subsonic.leaderboardSource`               | Subsonic 公开排行榜默认音源平台 (仅支持单选, 如 `tx`, `wy` 等)                                 | `tx`               |
 | `SUBSONIC_LYRIC_TRANSLATION`               | `subsonic.lyricTranslation`                | Subsonic 歌词中是否包含翻译                                                                        | `true`             |
 | `SUBSONIC_CACHE_ON_PLAY`                   | `subsonic.cacheOnPlay`                     | Subsonic 播放时是否触发服务器自动缓存保存 (落盘到用户目录)                                         | `false`            |
+| `SUBSONIC_ADD_TO_DEFAULT_LIST`             | `subsonic.addToDefaultList`                | 是否开启 Subsonic 播放加入默认列表权限（关闭后用户前端隐藏该设置且不再自动收录）                  | `true`             |
 | `SUBSONIC_PLAY_CACHE_FIRST`                | `subsonic.playCacheFirst`                  | Subsonic 播放时是否优先使用服务器已有的本地缓存/下载文件直接传输(默认关闭,避免服务器自担出向流量) | `false`            |
 | `SUBSONIC_QUALITY_ENABLED`                 | `subsonic.quality.enabled`                 | Subsonic 是否开启音质优选                                                                          | `true`             |
 | `SUBSONIC_QUALITY_PRIORITY`                | `subsonic.quality.priority`                | Subsonic 音质优选优先级列表 (如 `flac,320k,128k`)                                                | `flac,320k,128k`   |
@@ -78,10 +79,13 @@
 | `ARTIST_MAX_FETCH_PAGES`                   | `artist.maxFetchPages`                     | 歌手歌曲最大抓取页数                                                                               | `20`               |
 | `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM`                   | `system.allowUnsafeVM`                     | 是否允许运行 VM 模式自定义源脚本 (需注意安全风险)                                                  | `false`            |
+| `LX_READ_THROUGH_CACHE`                    | -                                          | 服务端流式读穿缓存开关，设为 `0` 关闭                                                              | `1` (开启)         |
+| `STATIC_PATH`                              | -                                          | 自定义静态前端资源目录路径                                                                         | `./public`         |
 | `LX_USER_<用户名>`                         | `users` 数组                               | 快速添加用户，值为该用户的密码 (如 `LX_USER_test=123`)                                           | -                    |
 
 缓存清理仅处理 `cache/`（含子目录），不处理 `music/`。运行根目录和数据目录中，每个用户、每个位置分别计算空间额度；下载完成后检查空间，启动、修改清理设置后及每 12 小时检查两处缓存。按最近访问或修改时间清理，同名音频与歌词成组处理，跳过活跃备份、索引与临时文件。`cache.maxAgeDays` 可在 config.js 或后台设置，默认 14 天；0 仅关闭过期清理，不关闭空间限制。
 
+`cache.unplayedMaxAgeDays`（默认 7 天）单独约束「从未播放」的播放缓存：预加载、探测、只拉流未播放的文件用更短的保留期，容量超限时也优先淘汰；只要服务端收到过该曲的播放上报（起播或完成），就不再按此提前清理，避免误删听了半首的歌。没有播放历史的用户（不走 Subsonic 上报）不参与该加速清理。设为 0 关闭。
 
 布尔值不区分大小写，开启可用 `true/1/yes/y/on`，关闭可用 `false/0/no/n/off`。
 
@@ -93,12 +97,14 @@
 
 | 配置项 | 说明 |
 | --- | --- |
-| `subsonic.standalone` | 是否启用 Subsonic 独立监听，默认 false |
-| `subsonic.localPlaylist` | 是否返回本地歌曲只读歌单，默认 true |
-| `subsonic.customPlaylist` | 是否单独返回自定义目录歌单，默认 true，依赖本地歌单开关及账号目录权限 |
-| `proxy.music.*` | 音乐平台请求代理 |
-| `proxy.customSource.*` | 自定义源请求代理 |
-| `proxy.app.*` | 应用功能请求代理 |
+| `proxy.all.auto` | 智能自动代理，直连优先并在超时/失败时自动切代理重试，默认 `true` |
+| `proxy.cover.auto` | 智能代理封面，海外/受限封面自动走服务端 `/api/music/cover` 缓存代理，默认 `true` |
+| `proxy.music.*`、`proxy.customSource.*`、`proxy.app.*` | 分类出站代理开关与独立地址 |
+| `subsonic.standalone` | 是否启用 Subsonic 独立监听，默认 `false` |
+| `subsonic.localPlaylist` | 是否返回本地歌曲只读歌单，默认 `true` |
+| `subsonic.customPlaylist` | 是否单独返回自定义目录歌单，默认 `true`，依赖本地歌单开关及账号目录权限 |
+| `subsonic.saveDownload` | Subsonic 下载请求是否同时落盘到服务器 `music` 目录，默认 `false` |
+| `subsonic.openlistDelivery` | OpenList 命中后的交付方式（`direct` / `proxy` / `sign`），默认 `direct` |
 
 分类代理的 `enabled` 未设置时沿用统一代理开关，显式设为 false 时该类请求直连，设为 true 时启用代理；独立地址留空时沿用统一地址。完整配置项还可参考 [默认配置](https://github.com/XCQ0607/lxserver/blob/main/src/defaultConfig.ts)。
 
@@ -117,7 +123,7 @@
 
 音频目录内还会按账号隔离文件，实际路径可在界面或目录接口中查看。网页临时浏览其他位置不会自动迁移文件，也不会更改账号持久化的存储选择。
 
-Subsonic 用户目录中的 `subsonic-local-registry.json` 和 `subsonic-local-state.json` 保存本地歌曲身份、收藏及歌单关系，迁移时应保留，不能当作可随意删除的临时缓存。
+Subsonic 用户目录中的 `subsonic.json` 统一保存本地歌曲身份、收藏、歌单关系、评分及播放队列等状态，迁移时应保留，不能当作可随意删除的临时缓存。
 
 ### 快照、配置备份与 WebDAV
 
@@ -226,11 +232,14 @@ npm run dev
 | `openlist.username`、`openlist.password` | `''` | 未使用令牌时的登录凭据 |
 | `openlist.root` | `'/lx_music'` | 已存在的 OpenList 挂载内路径，不是主机磁盘路径 |
 | `openlist.externalUrl` | `''` | 外网地址，留空使用 endpoint |
-| `openlist.syncInterval` | `60` | 备份与缓存规则的检查间隔，分钟 |
-| `openlist.verifyInterval` | `5` | 后台状态检查间隔，分钟；不是定时下载正文做 SHA-256 校验 |
+| `openlist.signExpireHours` | `6` | OpenList `/d/` 签名直链有效期，小时；0 表示不过期，上限 720（需配置 `openlist.token`） |
+| `openlist.syncInterval` | `60` | 备份与缓存规则的检查间隔，分钟。事件触发的同步另有 5 分钟最小间隔，不受此值影响 |
+| `openlist.verifyInterval` | `5` | 后台状态检查间隔，分钟；不是定时下载正文做 SHA-256 校验。已验证记录不会每轮逐行探测远端 |
 | `openlist.historyRetentionDays` | `7` | 云端历史版本保留天数 |
 | `openlist.userBackups` | `'[]'` | 高级按用户缓存规则，JSON 数组字符串；建议通过界面编辑 |
 | `openlist.includeNonAudio` | `false` | 高级缓存规则附带已有歌词与封面，不控制常规 music 备份 |
+| `openlist.onlyPlayed` | `false` | 高级缓存规则只上传服务端收到播放上报（Subsonic scrobble）的歌曲，排除预加载/探测落盘的文件；客户端手动「下载」的歌曲不受限制；只作用于用户 cache，不影响已下载 music 目录 |
+| `openlist.onlyPlayedCompleted` | `false` | 配合 `onlyPlayed` 的严格模式：只认完成播放（`submission=true`），"听一下就切走"不算；旧历史无完成标记时按未完成处理 |
 | `openlist.playback.enable` | `false` | 允许已登记 OpenList 文件参与播放回退，另需播放器/Subsonic 相应设置 |
 
 ```js

@@ -21,8 +21,6 @@ declare global {
     rescheduleConfigBackup?: () => void
     restoreMaintenance?: boolean
     pauseForRestore?: () => void
-    lastCpuSample?: { idle: number, total: number }
-    lastProcessSample?: { cpu: NodeJS.CpuUsage, time: number }
     subsonicPortConflict?: {
       port: number
       error: string

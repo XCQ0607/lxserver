@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Song List Manager for LX Music Web
  * Handles fetching, rendering and interactions for the "Song List" (Playlist) feature.
  */
@@ -94,6 +94,7 @@ window.SongListManager = (function () {
             if (sel) sel.value = cachedSource;
         }
 
+        syncSourcePillsUI();
         updateViewModeUI();
         renderSortTabs();
         await loadTags();
@@ -242,12 +243,12 @@ window.SongListManager = (function () {
         const { source, tagId, sortId } = currentState;
         const container = document.getElementById('songlist-container');
 
-        container.innerHTML = `
-            <div class="col-span-full py-20 text-center t-text-muted">
-                <i class="fas fa-spinner fa-spin text-4xl mb-4 text-emerald-500"></i>
-                <p>正在拉取 ${source === 'all' ? '聚合' : source.toUpperCase()} 歌单...</p>
-            </div>
-        `;
+        const spotlightEl = document.getElementById('songlist-spotlight');
+        if (spotlightEl) spotlightEl.classList.add('hidden');
+        container.innerHTML = Array.from({ length: 12 }, () => currentState.viewMode === 'row'
+            ? `<div class="flex items-center gap-3.5 p-3 rounded-2xl t-bg-panel/60 border t-border-main animate-pulse"><div class="w-16 h-16 md:w-20 md:h-20 rounded-xl bg-gray-200 dark:bg-gray-800 flex-shrink-0"></div><div class="flex-1 space-y-2"><div class="h-4 bg-gray-200 dark:bg-gray-800 rounded w-3/4"></div><div class="h-3 bg-gray-200 dark:bg-gray-800 rounded w-1/2"></div><div class="h-3 bg-gray-200 dark:bg-gray-800 rounded w-1/3"></div></div></div>`
+            : `<div class="animate-pulse"><div class="aspect-square rounded-2xl bg-gray-200 dark:bg-gray-800"></div><div class="mt-2.5 space-y-1.5"><div class="h-3.5 bg-gray-200 dark:bg-gray-800 rounded w-5/6"></div><div class="h-3 bg-gray-200 dark:bg-gray-800 rounded w-1/2"></div></div></div>`
+        ).join('');
 
         try {
             if (source === 'all') {
@@ -286,7 +287,14 @@ window.SongListManager = (function () {
             updatePaginationUI();
         } catch (e) {
             console.error('[SongList] Load list failed:', e);
-            container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
+            container.innerHTML = typeof window.renderErrorState === 'function'
+                ? window.renderErrorState({
+                    title: '获取歌单失败',
+                    subtitle: '请检查网络连接或稍后重试',
+                    retryOnClick: 'window.SongListManager.retryList()',
+                    wrapperClass: 'col-span-full py-16'
+                })
+                : `<div class="col-span-full py-20 text-center text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
         }
     }
 
@@ -374,7 +382,14 @@ window.SongListManager = (function () {
         } catch (e) {
             console.error('[SongList] Load detail failed:', e);
             if (page === 1) {
-                listContainer.innerHTML = `<div class="text-center text-red-500 p-10">加载失败: ${escapeHtml(e.message)}</div>`;
+                listContainer.innerHTML = typeof window.renderErrorState === 'function'
+                    ? window.renderErrorState({
+                        title: '获取歌单详情失败',
+                        subtitle: '请检查网络连接或稍后重试',
+                        retryOnClick: 'window.SongListManager.retryDetail()',
+                        wrapperClass: 'py-16'
+                    })
+                    : `<div class="text-center text-red-500 p-10">加载失败: ${escapeHtml(e.message)}</div>`;
             }
         }
     }
@@ -420,6 +435,30 @@ window.SongListManager = (function () {
         });
 
         container.innerHTML = html;
+
+        // Render Quick Tag Rail below toolbar
+        const quickRail = document.getElementById('songlist-quick-tags');
+        if (quickRail) {
+            const quickTags = currentState.hotTags.slice(0, 14);
+            if (quickTags.length === 0) {
+                quickRail.classList.add('hidden');
+                quickRail.innerHTML = '';
+            } else {
+                quickRail.classList.remove('hidden');
+                quickRail.innerHTML = [
+                    `<button type="button" onclick="window.SongListManager.selectTag('', '全部分类')" class="flex-shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors border ${currentState.tagId === '' ? 'bg-emerald-500 text-white border-emerald-500' : 't-bg-panel t-border-main t-text-muted hover:border-emerald-500'}">全部分类</button>`,
+                    ...quickTags.map(tag => `<button type="button" onclick="window.SongListManager.selectTag(${jsArg(tag.id)}, ${jsArg(tag.name)})" class="flex-shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors border ${currentState.tagId === tag.id ? 'bg-emerald-500 text-white border-emerald-500' : 't-bg-panel t-border-main t-text-muted hover:border-emerald-500'}">${escapeHtml(tag.name)}</button>`),
+                    `<button type="button" onclick="toggleTagSelector()" class="flex-shrink-0 px-2.5 py-1 rounded-lg text-xs font-medium t-bg-panel border t-border-main t-text-muted hover:text-emerald-500 hover:border-emerald-500 transition-colors">更多 <i class="fas fa-chevron-down text-[9px] ml-0.5"></i></button>`
+                ].join('');
+            }
+        }
+    }
+
+    function syncSourcePillsUI() {
+        document.querySelectorAll('[data-sl-source]').forEach(btn => {
+            const active = btn.dataset.slSource === currentState.source;
+            btn.className = `px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap ${active ? 'bg-emerald-500 text-white shadow-sm' : 't-text-muted hover:t-text-main hover:t-bg-main'}`;
+        });
     }
 
     const SOURCE_LABELS = {
@@ -461,10 +500,64 @@ window.SongListManager = (function () {
         renderList();
     }
 
+    let spotlightIdx = 0;
+
+    function renderSpotlight() {
+        const el = document.getElementById('songlist-spotlight');
+        if (!el) return;
+        const searchInput = document.getElementById('songlist-search-input');
+        const hasSearch = Boolean(searchInput && searchInput.value.trim());
+        const pool = currentState.list.slice(0, 3);
+        if (hasSearch || currentState.page !== 1 || pool.length < 3) {
+            el.classList.add('hidden');
+            el.innerHTML = '';
+            return;
+        }
+        const item = pool[spotlightIdx % pool.length];
+        const itemSource = item.source || currentState.source;
+        const sourceLabel = SOURCE_LABELS[itemSource] || itemSource;
+        const playCountStr = item.play_count || (item.playCount ? formatPlayCount(item.playCount) : '');
+        const coverSrc = escapeHtml(item.img || '/music/assets/logo.svg');
+        el.classList.remove('hidden');
+        el.innerHTML = `
+        <div class="relative overflow-hidden rounded-2xl md:rounded-3xl border t-border-main shadow-md group cursor-pointer"
+             onclick="window.SongListManager.openDetail(${jsArg(item.id)}, ${jsArg(itemSource)})">
+            <img src="${coverSrc}" alt="" aria-hidden="true" class="absolute inset-0 w-full h-full object-cover blur-2xl scale-125 opacity-60 pointer-events-none" onerror="this.style.display='none'">
+            <div class="discover-banner-scrim"></div>
+            <div class="relative z-10 flex items-center justify-between gap-4 p-4 md:px-7 md:py-5">
+                <div class="min-w-0 flex-1 text-white">
+                    <div class="flex items-center gap-1.5 mb-1.5">
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-500 text-white text-[10px] font-bold tracking-wide">精选歌单</span>
+                        ${sourceLabel ? `<span class="px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-md text-white/90 text-[10px] font-medium">${escapeHtml(sourceLabel)}</span>` : ''}
+                        <button type="button" onclick="event.stopPropagation(); window.SongListManager.cycleSpotlight()"
+                                class="ml-auto sm:ml-1 px-2 py-0.5 rounded-full bg-black/30 hover:bg-black/50 text-white/80 text-[10px] backdrop-blur-md transition-colors flex items-center gap-1" title="切换推荐歌单">
+                            <i class="fas fa-rotate text-[9px]"></i><span>换一张</span>
+                        </button>
+                    </div>
+                    <h2 class="text-base md:text-xl font-bold leading-snug line-clamp-2 drop-shadow-sm">${escapeHtml(item.name)}</h2>
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-xs text-white/80">
+                        ${item.author ? `<span class="truncate max-w-[160px]"><i class="far fa-user mr-1 opacity-75"></i>${escapeHtml(item.author)}</span>` : ''}
+                        ${item.total ? `<span><i class="fas fa-music mr-1 opacity-75"></i>${escapeHtml(item.total)}首</span>` : ''}
+                        ${playCountStr ? `<span><i class="fas fa-headphones mr-1 opacity-75"></i>${escapeHtml(playCountStr)}</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2 mt-3">
+                        <span class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-white text-xs font-bold shadow-sm transition-colors">
+                            <i class="fas fa-play text-[10px]"></i>查看并播放
+                        </span>
+                    </div>
+                </div>
+                <div class="relative w-24 h-24 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-2xl overflow-hidden shadow-2xl ring-1 ring-white/20 flex-shrink-0 bg-black/30">
+                    <img src="${coverSrc}" alt="${escapeHtml(item.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" onerror="this.src='/music/assets/logo.svg'">
+                </div>
+            </div>
+        </div>`;
+    }
+
     function renderList() {
         const container = document.getElementById('songlist-container');
         if (!container) return;
         updateViewModeUI();
+        renderSpotlight();
 
         if (currentState.list.length === 0) {
             container.innerHTML = '<div class="col-span-full py-20 text-center t-text-muted">暂无数据</div>';
@@ -477,14 +570,14 @@ window.SongListManager = (function () {
                 const itemSource = item.source || currentState.source;
                 const sourceLabel = SOURCE_LABELS[itemSource] || itemSource;
                 return `
-                <div class="group cursor-pointer flex items-center gap-3.5 p-3 rounded-2xl t-bg-panel border t-border-main hover:border-emerald-500/40 hover:shadow-md transition-all hover:-translate-y-0.5"
+                <div class="group cursor-pointer flex items-center gap-3 p-2.5 sm:p-3 rounded-2xl t-bg-panel/75 hover:t-bg-panel border t-border-main hover:border-emerald-500/40 hover:shadow-md transition-all hover:-translate-y-0.5"
                      onclick="window.SongListManager.openDetail(${jsArg(item.id)}, ${jsArg(itemSource)})">
                     <div class="relative w-16 h-16 md:w-20 md:h-20 flex-shrink-0 overflow-hidden rounded-xl shadow-sm">
                         <img data-src="${escapeHtml(item.img || '/music/assets/logo.svg')}" src="/music/assets/logo.svg"
                              class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
                              onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
                         ${itemSource ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] font-semibold bg-black/60 backdrop-blur-md text-white rounded shadow-sm z-10">${escapeHtml(sourceLabel)}</span>` : ''}
-                        <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                        <div class="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                             <div class="w-8 h-8 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow transform scale-50 group-hover:scale-100 transition-transform duration-300">
                                 <i class="fas fa-play text-xs ml-0.5"></i>
                             </div>
@@ -492,12 +585,16 @@ window.SongListManager = (function () {
                     </div>
                     <div class="flex-1 min-w-0 flex flex-col justify-center">
                         <h3 class="text-sm md:text-base font-bold t-text-main truncate group-hover:text-emerald-500 transition-colors" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h3>
-                        ${item.author ? `<p class="text-xs t-text-muted mt-1 truncate">${escapeHtml(item.author)}</p>` : ''}
-                        <div class="flex items-center gap-3 mt-1.5 text-[11px] text-gray-400 font-medium">
+                        ${item.author ? `<p class="text-xs t-text-muted mt-0.5 truncate">${escapeHtml(item.author)}</p>` : ''}
+                        <div class="flex items-center gap-3 mt-1 text-[11px] text-gray-400 font-medium">
                             ${item.total ? `<span><i class="fas fa-music text-[10px] mr-1"></i>${escapeHtml(item.total)}首</span>` : ''}
                             ${(item.play_count || item.playCount) ? `<span><i class="fas fa-headphones text-[10px] mr-1"></i>${escapeHtml(item.play_count || formatPlayCount(item.playCount))}</span>` : ''}
-                            ${item.time ? `<span class="truncate"><i class="far fa-calendar-alt text-[10px] mr-1"></i>${escapeHtml(item.time)}</span>` : ''}
+                            ${item.time ? `<span class="hidden sm:inline truncate"><i class="far fa-calendar-alt text-[10px] mr-1"></i>${escapeHtml(item.time)}</span>` : ''}
                         </div>
+                    </div>
+                    <div class="w-8 h-8 rounded-full flex items-center justify-center t-text-muted group-hover:bg-emerald-500 group-hover:text-white transition-all flex-shrink-0">
+                        <i class="fas fa-chevron-right text-[10px] sm:hidden"></i>
+                        <i class="fas fa-play text-[10px] ml-0.5 hidden sm:inline"></i>
                     </div>
                 </div>`;
             }).join('');
@@ -506,27 +603,26 @@ window.SongListManager = (function () {
             container.innerHTML = currentState.list.map(item => {
                 const itemSource = item.source || currentState.source;
                 const sourceLabel = SOURCE_LABELS[itemSource] || itemSource;
+                const playCountStr = item.play_count || (item.playCount ? formatPlayCount(item.playCount) : '');
+                const subMeta = [item.author, item.total ? `${item.total}首` : ''].filter(Boolean).join(' · ');
                 return `
                 <div class="group cursor-pointer" onclick="window.SongListManager.openDetail(${jsArg(item.id)}, ${jsArg(itemSource)})">
-                    <div class="relative aspect-square overflow-hidden rounded-2xl shadow-md transition-all group-hover:shadow-xl group-hover:-translate-y-1">
+                    <div class="relative aspect-square overflow-hidden rounded-2xl shadow-sm transition-all group-hover:shadow-xl group-hover:-translate-y-1">
                         <img data-src="${escapeHtml(item.img || '/music/assets/logo.svg')}" src="/music/assets/logo.svg"
                              class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
                              onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
-                        ${itemSource ? `<span class="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-medium bg-black/60 backdrop-blur-md text-white rounded-md shadow-sm z-10">${escapeHtml(sourceLabel)}</span>` : ''}
-                        <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <div class="w-12 h-12 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow-lg transform scale-50 group-hover:scale-100 transition-transform duration-300">
-                                <i class="fas fa-play ml-1"></i>
+                        <div class="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/55 via-black/15 to-transparent pointer-events-none"></div>
+                        ${itemSource ? `<span class="absolute top-2 right-2 px-1.5 py-0.5 text-[10px] font-medium bg-black/55 backdrop-blur-md text-white rounded-md shadow-sm z-10">${escapeHtml(sourceLabel)}</span>` : ''}
+                        ${playCountStr ? `<span class="absolute bottom-2 left-2 px-2 py-0.5 text-[10px] font-medium bg-black/50 backdrop-blur-md text-white rounded-full shadow-sm z-10 flex items-center gap-1"><i class="fas fa-headphones text-[9px] opacity-85"></i>${escapeHtml(playCountStr)}</span>` : ''}
+                        <div class="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                            <div class="w-11 h-11 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow-lg transform scale-50 group-hover:scale-100 transition-transform duration-300">
+                                <i class="fas fa-play ml-0.5"></i>
                             </div>
                         </div>
                     </div>
-                    <div class="mt-3">
-                        <h3 class="text-sm font-bold t-text-main line-clamp-2 leading-snug group-hover:text-emerald-500 transition-colors" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h3>
-                        ${item.author ? `<p class="text-xs t-text-muted mt-1.5 truncate">${escapeHtml(item.author)}</p>` : ''}
-                        ${item.time ? `<p class="text-[11px] text-gray-400 mt-0.5 truncate">${escapeHtml(item.time)}</p>` : ''}
-                        <div class="flex items-center gap-3 mt-1.5 text-[11px] text-gray-400 font-medium">
-                            ${item.total ? `<span><i class="fas fa-music text-[10px] mr-1"></i>${escapeHtml(item.total)}</span>` : ''}
-                            ${(item.play_count || item.playCount) ? `<span><i class="fas fa-headphones text-[10px] mr-1"></i>${escapeHtml(item.play_count || formatPlayCount(item.playCount))}</span>` : ''}
-                        </div>
+                    <div class="mt-2.5 px-0.5">
+                        <h3 class="text-xs sm:text-sm font-bold t-text-main line-clamp-2 leading-snug group-hover:text-emerald-500 transition-colors" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h3>
+                        ${subMeta ? `<p class="text-[11px] t-text-muted mt-1 truncate">${escapeHtml(subMeta)}</p>` : ''}
                     </div>
                 </div>`;
             }).join('');
@@ -706,7 +802,7 @@ window.SongListManager = (function () {
                 `;
             }
 
-            let rowClass = 'grid grid-cols-12 gap-2 md:gap-4 px-3 py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer items-center border border-transparent ';
+            let rowClass = 'flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer border border-transparent ';
             if (isDisliked) rowClass += 'opacity-40 grayscale hover:opacity-80 transition-opacity ';
             if (isCurrentMatch) rowClass += 'search-current ';
             else if (isMatched) rowClass += 'search-match ';
@@ -715,7 +811,7 @@ window.SongListManager = (function () {
             return `
             <div id="sl-row-${index}" class="${rowClass}" data-song-id="${String(song.id)}"
                  onclick="window.SongListManager.handleRowClick(${index})">
-                <div class="col-span-1 sm:col-span-1 text-center text-gray-400 font-mono text-xs flex items-center justify-center">
+                <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center text-gray-400 font-mono text-[11px] sm:text-xs flex items-center justify-center">
                     ${window.batchMode ? `
                         <input type="checkbox"
                                class="batch-checkbox w-4 h-4 text-emerald-600 rounded"
@@ -725,8 +821,8 @@ window.SongListManager = (function () {
                     ` : index + 1}
                 </div>
                 <!-- Title & Info -->
-                <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-3 min-w-0 pr-2">
-                    <div class="w-10 h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
+                <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-2.5 sm:gap-3 pr-1 sm:pr-2">
+                    <div class="w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
                         <img data-src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}" src="/music/assets/logo.svg"
                              class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
                              onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
@@ -735,16 +831,17 @@ window.SongListManager = (function () {
                         </div>
                     </div>
                     <div class="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
-                        <div class="font-bold text-sm t-text-main group-hover:text-emerald-500 transition-colors">
-                            ${window.createMarqueeHtml ? window.createMarqueeHtml(song.name) : `<span class="truncate">${song.name}</span>`}
+                        <div class="flex items-center gap-1.5 min-w-0 font-bold text-sm t-text-main group-hover:text-emerald-500 transition-colors leading-tight">
+                            <div class="min-w-0 overflow-hidden">${window.createMarqueeHtml ? window.createMarqueeHtml(song.name) : `<span class="truncate">${song.name}</span>`}</div>
+                            ${window.SongMvManager ? window.SongMvManager.renderBadge(song) : ''}
+                        </div>
+                        <div class="sm:hidden flex items-center gap-1.5 mt-0.5 min-w-0 leading-tight">
+                            ${window.createMarqueeHtml ? window.createMarqueeHtml(song.singer, 'text-[11px] t-text-muted') : `<span class="text-[11px] t-text-muted truncate">${song.singer}</span>`}
                         </div>
                         <div data-rating-badges class="flex items-center gap-1 mt-0.5 overflow-hidden whitespace-nowrap">
                              ${window.getSourceTag ? window.getSourceTag(song.source || detailState.source) : ''}
                              ${window.getQualityTags ? window.getQualityTags(song) : ''}
                              <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(song) : ''}"></span>
-                             <div class="md:hidden flex-1 min-w-0">
-                                ${window.createMarqueeHtml ? window.createMarqueeHtml(song.singer, 'text-[10px] t-text-muted') : `<span class="text-[10px] t-text-muted truncate">${song.singer}</span>`}
-                             </div>
                         </div>
                     </div>
                 </div>
@@ -764,8 +861,8 @@ window.SongListManager = (function () {
                     ${song.interval || '--:--'}
                 </div>
                 <!-- Actions -->
-                <div class="col-span-4 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
-                    <button class="p-0.5 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors inline-flex items-center justify-center"
+                <div class="song-row-actions flex-shrink-0 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity" data-songlist-actions="${index}">
+                    <button class="hidden sm:inline-flex p-0.5 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors items-center justify-center"
                             title="播放"
                             onclick="event.stopPropagation(); window.SongListManager.playSong(${index})">
                         <i class="fas fa-play w-3.5 h-3.5 text-center leading-[0.875rem]"></i>
@@ -780,7 +877,6 @@ window.SongListManager = (function () {
                             onclick="event.stopPropagation(); window.SongListManager.addSongToPlaylist(${index})">
                         <i class="fas fa-plus w-3.5 h-3.5 text-center leading-[0.875rem]"></i>
                     </button>
-                    <button type="button" data-songlist-rating="${index}" class="p-1 text-amber-500" title="评分" aria-label="歌曲评分">☆</button>
                     <button class="p-0.5 sm:p-1.5 hover:bg-red-50 dark:hover:bg-red-500/15 rounded-lg ${(window.DislikeManager && window.DislikeManager.isDisliked(song)) ? 'text-red-500' : 'text-gray-400'} transition-colors inline-flex items-center justify-center"
                             title="${(window.DislikeManager && window.DislikeManager.isDisliked(song)) ? '取消不喜欢' : '不喜欢'}"
                             onclick="event.stopPropagation(); window.SongListManager.dislikeSong(${index})">
@@ -805,10 +901,13 @@ window.SongListManager = (function () {
         for (const entry of displayList) {
             const host = listContainer.querySelector(`#sl-row-${entry.originalIndex} [data-rating-badges]`);
             window.RatingManager?.attachTag(host, entry.item);
-            const button = listContainer.querySelector(`[data-songlist-rating="${entry.originalIndex}"]`);
-            window.RatingManager?.attach(button, entry.item);
+            const actions = listContainer.querySelector(`[data-songlist-actions="${entry.originalIndex}"]`);
+            if (actions && typeof window.createSongQueueActionsMenu === 'function') {
+                actions.appendChild(window.createSongQueueActionsMenu(entry.item, { actionsContainer: actions, includeRating: true }));
+            }
         }
         window.ServerFileState?.paintBadges(listContainer);
+        window.SongMvManager?.hydrateContainer(listContainer);
     }
 
     // --- Sortable binding (private helper) ---
@@ -857,6 +956,7 @@ window.SongListManager = (function () {
         },
         changeSource: async function () {
             currentState.source = document.getElementById('songlist-source').value;
+            syncSourcePillsUI();
 
             // 保存到缓存
             localStorage.setItem('songlist-source', currentState.source);
@@ -1091,7 +1191,14 @@ window.SongListManager = (function () {
                 setSongListSearchStatus(e.message || '搜索失败，请重试或切换音源', false);
                 const hasExistingCards = container.querySelector('.group, .cursor-pointer');
                 if (!hasExistingCards) {
-                    container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">搜索失败: ${escapeHtml(e.message)}</div>`;
+                    container.innerHTML = typeof window.renderErrorState === 'function'
+                        ? window.renderErrorState({
+                            title: '搜索歌单失败',
+                            subtitle: '请检查网络连接或稍后重试',
+                            retryOnClick: 'window.SongListManager.search()',
+                            wrapperClass: 'col-span-full py-16'
+                        })
+                        : `<div class="col-span-full py-20 text-center text-red-500">搜索失败: ${escapeHtml(e.message)}</div>`;
                 }
             }
         },
@@ -1204,7 +1311,14 @@ window.SongListManager = (function () {
                 `).join('');
             } catch (e) {
                 console.error('[UserPlaylist] Load failed:', e);
-                container.innerHTML = `<div class="text-center py-10 text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
+                container.innerHTML = typeof window.renderErrorState === 'function'
+                    ? window.renderErrorState({
+                        title: '获取用户歌单失败',
+                        subtitle: '请检查网络连接或稍后重试',
+                        retryOnClick: 'window.SongListManager.handleQQSubmit()',
+                        wrapperClass: 'py-12'
+                    })
+                    : `<div class="text-center py-10 text-red-500">加载失败: ${escapeHtml(e.message)}</div>`;
                 subtitle.innerText = '加载失败';
             }
         },
@@ -1357,7 +1471,24 @@ window.SongListManager = (function () {
                 if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = '<i class="fas fa-save"></i><span class="hidden sm:inline">保存排序</span>'; }
             }
         },
+        pickSource: function (src) {
+            const sel = document.getElementById('songlist-source');
+            if (sel) sel.value = src;
+            this.changeSource();
+        },
+        cycleSpotlight: function () {
+            spotlightIdx++;
+            renderSpotlight();
+        },
         toggleViewMode,
+        retryList: function () {
+            loadList(currentState.page);
+        },
+        retryDetail: function () {
+            if (detailState.id) {
+                loadDetail(detailState.id, detailState.source, 1);
+            }
+        },
         getViewMode: function () {
             return currentState.viewMode;
         }
@@ -1571,7 +1702,7 @@ function updateSongListFavButtons(favd) {
         headerFavBtn.className = `absolute top-2 right-4 md:top-4 md:right-6 w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full transition-all z-30 shadow-sm active:scale-90 ${favd ? 'bg-rose-500 text-white shadow-md shadow-rose-500/20' : 'bg-black/10 hover:bg-black/20 dark:bg-white/10 dark:hover:bg-white/20 t-text-main'}`;
         headerFavBtn.title = favd ? '取消收藏' : '收藏歌单';
         const icon = headerFavBtn.querySelector('i');
-        if (icon) icon.className = `fas fa-heart ${favd ? 'text-white' : 'text-rose-500'}`;
+        if (icon) icon.className = 'fas fa-heart';
     }
 
     // 2. Toolbar collect button

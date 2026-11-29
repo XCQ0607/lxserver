@@ -34,47 +34,82 @@ This project provides both a powerful [WebPlayer](../README_EN.md) and a profess
 
 ## ✨ Sync Server Key Features
 
+The redesigned admin console features a modern Glassmorphism UI with light/dark theme switching, PWA installation support, responsive mobile layout, live server status indicator, and one-click server restart.
+
 ### 📊 Dashboard
-Intuitive Web interface to monitor service status and connections in real-time.
+
+- **Core Metrics Overview**: Real-time display of total users, online devices, system & service CPU/memory usage, uptime, loaded custom music sources, and WebDAV readiness.
+- **Real-time Performance Charts**: Live CPU load and memory usage trend charts with switchable `1m / 5m / 15m` time windows.
+- **System Insights & Quick Actions**: 12-hour log activity bar chart, service & storage status, user/device overview, recent alert logs, and quick-action shortcuts.
+
 ![Dashboard](仪表盘.png)
 
 ### 👥 User Management
-Easily add/delete users and modify sync keys via the UI to manage multi-device access permissions.
+
+- **Full Account Lifecycle**: Search/filter, add, batch delete users, update sync passwords, and toggle account status (disabling preserves data while blocking Web/sync logins).
+- **Live Summary Stats**: Real-time counters for total users, online sync sessions, and active accounts.
+- **Per-User Permissions**: Configure independent custom music directories, read/write/operation permissions, auto-download toggle, max snapshot retention, and playlist insertion position per user.
+
 ![User Management](用户管理.png)
 
-### 🎵 Deep Data Management
-- View playlists and song lists online for all users.
-- Support for searching and sorting to quickly locate songs.
-- Support for batch clearing redundant data or deleting playlists.
-  ![Data View](数据查看.png)
+### 🎵 Data View
 
-### 💾 Snapshot Management
-- **Auto Backup**: Server automatically generates historical data snapshots.
-- **Local Download**: Snapshots can be downloaded as `lx_backup.json` for direct import into LX Music clients.
-- **One-click Rollback**: Roll back data to a specific snapshot point to prevent data loss.
-  ![Snapshot Management](快照管理.png)
+- **Multi-Dimensional Data Browser**: Switch between users to inspect **Playlists**, **Favorite Albums**, **Favorite Artists**, **Ratings**, and **Dislikes** with live counters and tabbed filtering.
+- **Playlist & Track Management**: Online search and sorting to quickly locate songs, plus batch cleanup of redundant data or playlist deletion.
 
-### 📂 File & System Logs
-Built-in lightweight file management system for viewing, downloading, and searching system logs online.
+![Data View](数据查看.png)
+
+### ⚙️ System Config
+
+- **Basic Settings & Paths**: Customize server name, bind IP/port, admin path (default `/admin`), WebPlayer path (default `/`), and Debug mode.
+- **Proxy & Granular Outbound Rules**: Global proxy support plus independent outbound proxy rules for **Music Platforms**, **Custom Sources**, and **App** requests.
+- **Access & Security Controls**: Switch between User Path Mode and Root Path Mode, configure WebPlayer authentication, non-admin permission restrictions, and cache size/retention limits.
+
+![System Config](系统配置.png)
+
+### 🎧 Subsonic Config
+
+- **Standard Subsonic Service**: Enable/disable Subsonic API (default `/rest`) or configure a standalone listening port, compatible with third-party clients like Yinliu, Feishin, and Symfonium.
+- **Playback & Source Optimization**: Configure playback caching, cloud delivery, preferred audio quality, source priority, library/playlist/chart aggregation, online search, and lyrics.
+- **Ratings & Dislikes Sync**: Configure filtering rules and historical data backfill for star ratings and dislike lists.
+
+![Subsonic Config](Subsonic配置.png)
+
+### 💾 Backup Management
+
+Unified backup center combining local backups, playlist snapshots, and cloud sync across five tabs (**Overview, Local Backup, Cloud Backup, Restore, Records & Verification**):
+
+- **Local Backup & Playlist Snapshots**: Automated `config.js` local backups, full-data ZIP export/import, and historical playlist snapshot downloads (`lx_backup.json`) with one-click rollback.
+- **WebDAV Cloud Sync & Backup**: Supports Nutstore, Nextcloud, Alist, and other standard WebDAV servers with real-time incremental sync, scheduled full backups, and customizable backup scope.
+- **OpenList Cloud Backup & Cache**: Supports OpenList cloud backup, pre-flight scan restoration with conflict policies and safe rollback, plus OpenList playback cache management.
+
+![Backup Management](备份管理.png)
+
+### 📜 System Logs
+
+- Switch between **App Logs**, **Access Logs**, **Login Logs**, **Token Logs**, and **Error Logs** online.
+- Features 3-second auto-polling and terminal-style highlighting (latest 200 lines) for effortless troubleshooting.
+
 ![System Logs](系统日志.png)
 
-### ☁️ WebDAV Real-time Cloud Sync
-- Supports Nutstore, Nextcloud, Alist, and other standard WebDAV drives.
-- Supports scheduled full data backup to the cloud.
-- Supports one-click restoration from cloud after server reset.
-  ![WEBDAV Sync](WEBDAV同步.png)
+### 📂 File Manager & About
+
+- **File Manager**: Built-in lightweight Web file manager for browsing and managing server audio and data directories online.
+- **About & Updates**: Displays release notes and system info with one-click server update checks.
+
+![File Manager](文件管理.png)
 
 ---
 
 ## 📖 Dashboard & Connection Guide
 
 1. **Access Dashboard**: Visit `http://<server-ip>:9527/admin` (Default dashboard path is `/admin`, default admin password: `123456`).
-2. **Initial Setup**: Change your default password in "System Config" immediately after first login.
-3. **Add User & Client Connection**: Create sync accounts in the "User Management" page.
+2. **Initial Setup**: Change your default password in **System Config** immediately after first login.
+3. **Add User & Client Connection**: Create sync accounts in the **User Management** page.
    - **User Path Mode (Default & Recommended)**: Client sync URL is `http://<server-ip>:9527/<username>`, password is the user's password. Multiple users can share identical passwords.
    - **Root Path Mode (Requires enabling in System Config)**: Client sync URL is `http://<server-ip>:9527`, password is the user's password. All user passwords must be strictly unique.
-4. **Subsonic Client Connection**: Use third-party Subsonic clients (e.g. Yinliu, Feishin) to connect to `http://<server-ip>:9527/rest` with user credentials created in the dashboard.
-5. **Backup Strategy**: It's highly recommended to configure cloud backup in "WebDAV Sync" for data safety.
+4. **Subsonic Client Connection**: Ensure Subsonic is enabled in **Subsonic Config**, then use third-party Subsonic clients (e.g. Yinliu, Feishin) to connect to `http://<server-ip>:9527/rest` (or the standalone port) with user credentials created in the dashboard.
+5. **Backup Strategy**: It's highly recommended to enable scheduled local config backups and configure **WebDAV** or **OpenList** cloud backups in **Backup Management** for data safety.
 
 > 💡 For more technical details (Docker deployment, Nginx config, variables, etc.), please return to the **[Project Homepage (README_EN.md)](../README_EN.md)**.
 

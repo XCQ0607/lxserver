@@ -192,6 +192,7 @@ Success is an **object**, not an array. Read `data.list`:
 - **`POST /api/music/cache/sync`**: Rebuild and synchronize local cache index.
 - **`GET /api/music/cache/stats`**: Get user's cache statistics (total count, disk bytes).
 - **`GET /api/music/cache/list`**: Get detailed list of all cached audio files.
+- **`POST /api/music/cache/select`**: Select an authorized local playback file, without provider or OpenList calls. The JSON body is limited to 24 KiB and 1–8 song identities (`id`, `source`, `name`, `singer`, `interval`). A hit returns `url`, `filename`, `quality`, `folder`, and zero-based `memberIndex`; a miss returns `{"exists":false}`. Scope comes from request authentication, never the body.
 - **`GET /api/music/cache/check`**: Check if a song is already cached on the server.
 - **`GET /api/music/cache/cover`**: Get embedded artwork image stream (`?filename=...`).
 - **`GET /api/music/cache/file/<user>/<filename>`**: Stream cached audio files (supports HTTP Range).
@@ -467,3 +468,76 @@ Maintenance allows status/config reads, recovery management, rollback and restar
 ### Backup overview status
 
 `GET /api/backup/status` requires `x-frontend-auth`. Returns `success,maintenance,webdav,openlist`; disabled providers return null. WebDAV exposes `running,restoring,nextSyncAt,nextZipAt,lastActivity,lastError`. OpenList exposes `running,checking,nextSyncAt,nextCheckAt,counts,lastRun,lastRecordAt,lastError`. Times are milliseconds; 0 means no scheduled run. Next times indicate scheduler checks, not guaranteed transfers. Runtime summaries reset at process restart; persistent file records are separate. No cloud file bodies are read. The UI hides details and execution actions for disabled services.
+
+`POST /api/openlist/cache/rename` (admin auth) previews or applies renaming of existing local and cloud cache/download files according to the current `cache.namingPattern`. Supports `mode` (`preview` default | `apply`), `user`, `folder` (`cache` | `music`), `limit`, and `cloud` (default syncs cloud; `false` for local only). Mutually exclusive with active sync or integrity jobs.
+
+---
+
+## 13. Discover, MV and Qishui APIs
+
+### 13.1 Discover and Personalized Radar (`/api/music/discover/*`)
+
+| Method / path | Description and key parameters |
+| --- | --- |
+| `GET /api/music/discover` | Returns aggregated discovery payload; supports `songSources`, `playlistSources`, `albumSources`, `sceneSources`, `toplistSources`, `mvSources`, `podcastSources`, `convertOrder`, `autoConvert` (`0` to disable), `appleCountry`, `refresh=1` |
+| `GET /api/music/discover/stream` | NDJSON stream (`application/x-ndjson`) pushing `{ key, data }` per section and `_done` on completion; also accepts `sections` |
+| `GET /api/music/discover/scene` | Scene radio and roaming tracks; supports `sceneId`, `preference` (`familiar` / `fresh`), `count`, `playedIds`, `page`, `convertOrder`, `autoConvert` |
+| `GET /api/music/discover/playlist` | Discovery playlist details with automatic cross-source conversion; requires `source`, `id`, optional `page`, `convertOrder`, `autoConvert` |
+| `GET /api/music/discover/explore` | Parameterized platform exploration; requires `kind` plus section-specific `type`, `cat`, `cateId`, `area`, `source`, `page`, `limit`, `offset`, `id`, `initial`, `appleCountry` |
+| `POST /api/music/discover/recommend` | Radar recommendations from seed tracks/playlists; JSON `seeds`, optional `sources`, `convertOrder`, `limit`, `excludeIds` |
+| `POST /api/music/discover/convert` | Convert a single track to playable sources; JSON `song` (requires `name`), optional `convertOrder`, `skipCache` |
+| `POST /api/music/discover/toplist-previews` | Batch-fill top 3 preview tracks for toplist cards; JSON `items` |
+
+### 13.2 Multi-platform MV Resolution and Proxy (`/api/music/mv/*`)
+
+| Method / path | Description and key parameters |
+| --- | --- |
+| `GET /api/music/mv/list` | List MVs associated with a track; requires `source`, optional `songmid`, `name`, `singer`, `mvId`, `mvList` (JSON string) |
+| `GET /api/music/mv/url` | Fetch MV playback detail (highest quality + all resolutions); requires `source`, `id` |
+| `GET /api/music/mv/proxy` | Same-origin HLS/media proxy supporting `Range`; requires `url` |
+| `POST /api/music/mv/check` | Batch-check MV availability for tracks; JSON `songs` array |
+
+### 13.3 Qishui Music Profile and Extensions (`/api/music/qishui/*`)
+
+Profile and auth endpoints require user authentication (`x-user-token` / session):
+
+| Method / path | Description |
+| --- | --- |
+| `GET / POST /api/music/qishui/profile` | Read or update Qishui user profile toggle, device state, and account status |
+| `POST /api/music/qishui/device/regenerate` | Regenerate anonymous device credentials |
+| `POST /api/music/qishui/device/custom` | Set custom device parameters |
+| `POST /api/music/qishui/auth/qr/start` | Start QR login session |
+| `GET /api/music/qishui/auth/qr/check` | Poll QR login status |
+| `POST /api/music/qishui/auth/qr/cancel` | Cancel QR login |
+| `POST /api/music/qishui/auth/logout` | Unbind Qishui account |
+| `POST /api/music/qishui/feedback` | Report like/dislike feedback to Qishui |
+| `GET /api/music/qishui/playlists` | List bound account's Qishui playlists |
+| `GET /api/music/qishui/liked` | List bound account's liked tracks |
+| `GET /api/music/qishui/recent` | List recently played tracks |
+| `GET /api/music/qishui/playlist/detail` | Fetch Qishui playlist detail |
+| `GET /api/music/qishui/search` | Search Qishui Music |
+| `GET /api/music/qishui/artist` | Fetch Qishui artist detail |
+| `POST /api/music/qishui/share/resolve` | Resolve a Qishui share link |
+| `POST /api/music/qishui/playlist/edit` | Edit a Qishui playlist |
+| `POST /api/music/qishui/match` | Match Qishui tracks to playable sources |
+
+### 13.4 Pinned Leaderboards (`/api/music/leaderboard/pin*`)
+
+Requires user authentication (`x-user-token` / session).
+
+- `GET /api/music/leaderboard/pins`: List the current user's pinned leaderboards.
+- `POST /api/music/leaderboard/pin`: Pin or unpin a leaderboard; JSON requires `source`, `bangid`, optional `name`, `pinned` (toggles if omitted).
+
+---
+
+## 14. Self-Update APIs (Admin Auth)
+
+All endpoints require `x-frontend-auth: <Admin Password>`:
+
+| Method / path | Description |
+| --- | --- |
+| `GET /api/update/check` | Check for new GitHub releases; `force=1` bypasses cache |
+| `GET /api/update/status` | Query current update download/apply state |
+| `POST /api/update/download` | Start background download of the release package |
+| `POST /api/update/apply` | Apply downloaded server ZIP update |
+| `POST /api/update/open-installer` | Open downloaded desktop installer or containing folder; JSON `action` (`launch` / `folder`) |

@@ -20,6 +20,11 @@ function load(root: string, snapshot:()=>Promise<any> = async()=>{}) {
   if(id==='../music/subsonicLocal')return {localRatingId:(track:any)=>track.platformId||track.id,getLocalTracks:async()=>tracks,localFile:(track:any)=>{const resolved=path.resolve(track.root,track.filename);return resolved.startsWith(path.resolve(track.root)+path.sep)&&fs.existsSync(resolved)?resolved:null}}
   if(id==='../music/fileCache')return {getCacheDir:(user:string)=>path.join(root,user,'audio')}
   if(id==='../music/customMusicManager')return {getCustomMusicDir:(user:string)=>path.join(root,user,'audio')}
+  if(id==='../music/subsonicStore'){
+    const sMod={exports:{} as any}
+    vm.runInNewContext(transformSync(fs.readFileSync('src/server/music/subsonicStore.ts','utf8'),{loader:'ts',format:'cjs'}).code,{module:sMod,exports:sMod.exports,require,global:{lx:{userPath:root,dataPath:root}}})
+    return sMod.exports
+  }
   return actualRequire(id)
  }
  vm.runInNewContext(transformSync(fs.readFileSync('src/server/rating/ratingService.ts','utf8'),{loader:'ts',format:'cjs'}).code,{module:mod,exports:mod.exports,require,URL,global:{lx:{userPath:root,dataPath:root}}})
@@ -28,7 +33,7 @@ function load(root: string, snapshot:()=>Promise<any> = async()=>{}) {
 test('Web评分服务并发写入不丢数据、隔离用户、保留收藏且不改歌单',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'lx-web-rating-unit-'))
  try{
-  const {api}=load(root);fs.mkdirSync(path.join(root,'a'),{recursive:true});const file=path.join(root,'a','subsonic-meta.json');fs.writeFileSync(file,JSON.stringify({starredArtists:['artist'],ratings:{}}));const list=path.join(root,'a','list.json');fs.writeFileSync(list,'playlist-marker')
+  const {api}=load(root);fs.mkdirSync(path.join(root,'a'),{recursive:true});const file=path.join(root,'a','subsonic.json');fs.writeFileSync(file,JSON.stringify({meta:{starredArtists:['artist'],ratings:{}}}));const list=path.join(root,'a','list.json');fs.writeFileSync(list,'playlist-marker')
   await Promise.all(Array.from({length:20},(_,n)=>api.writeRating('a','wy_'+n,5,'web',{name:'歌'+n,singer:'人',source:'wy',url:'secret-url'})))
   const data=api.readRatings('a');assert.equal(Object.keys(data.ratings).length,20);assert.equal(data.starredArtists[0],'artist');assert.equal(data.ratingOrigins.wy_0.channel,'web');assert.equal(fs.readFileSync(list,'utf8'),'playlist-marker');assert.equal(Object.keys(api.readRatings('b').ratings).length,0)
   assert.ok(!fs.readFileSync(path.join(root,'a','rating','songs.json'),'utf8').includes('secret-url'))
@@ -50,7 +55,7 @@ test('本地未关联按本地ID，关联及重新关联后按对应在线ID，�
   await api.writeRating('a','local_stable',4,'subsonic')
   assert.equal(api.readRatings('a').ratings.tx_other,4)
   assert.equal(api.readRatings('a').ratings.wy_new,2)
-  await assert.rejects(()=>api.resolveRatingId('b',song));await assert.rejects(()=>api.resolveRatingId('a',{...song,_localFilename:'../subsonic-meta.json'}))
+  await assert.rejects(()=>api.resolveRatingId('b',song));await assert.rejects(()=>api.resolveRatingId('a',{...song,_localFilename:'../subsonic.json'}))
   assert.equal(await api.resolveRatingId('a',{source:'tx',songmid:'abc',songId:123}),'tx_abc')
   assert.equal(await api.resolveRatingId('a',{source:'wy',id:'wy_123'}),'wy_123')
  }finally{fs.rmSync(root,{recursive:true,force:true})}
@@ -82,7 +87,7 @@ test('排队评分在取得身份锁后重新解析关联，并清除旧本地�
   const write=api.writeRating('a','local_a',2,'web')
   release();await association;await write
   assert.equal(api.readRatings('a').ratings.wy_linked,2)
-  fs.writeFileSync(path.join(root,'a/subsonic-local-registry.json'),JSON.stringify({tracks:{a:track}}))
+  const sFile=path.join(root,'a/subsonic.json');const prev=fs.existsSync(sFile)?JSON.parse(fs.readFileSync(sFile,'utf8')):{};fs.writeFileSync(sFile,JSON.stringify({...prev,localRegistry:{tracks:{a:track}}}))
   assert.ok(!api.listRatingItems('a').some((x:any)=>x.id==='local_a'));assert.equal(api.readRatings('a').ratings.wy_linked,2)
  } finally {fs.rmSync(root,{recursive:true,force:true})}
 })
@@ -140,7 +145,7 @@ test('同步状态损坏不清空文件，主评分损坏拒绝写入与覆盖',
  try{
   const {api}=load(root);await api.writeRating('a','wy_1',4,'web',{name:'歌曲',source:'wy'});const status=path.join(root,'a/rating/sync-status.json');fs.writeFileSync(status,'broken')
   assert.equal(api.readRatingTasks('a')[0].kind,'status');await assert.rejects(()=>api.retryRatingTasks('a'),/损坏/);assert.equal(fs.readFileSync(status,'utf8'),'broken')
-  const meta=path.join(root,'a/subsonic-meta.json');fs.writeFileSync(meta,'broken');await assert.rejects(()=>api.writeRating('a','wy_1',5,'web'));assert.equal(fs.readFileSync(meta,'utf8'),'broken')
+  const meta=path.join(root,'a/subsonic.json');fs.writeFileSync(meta,'broken');await assert.rejects(()=>api.writeRating('a','wy_1',5,'web'));assert.equal(fs.readFileSync(meta,'utf8'),'broken')
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 })
 
@@ -149,7 +154,7 @@ test('补分主文件写入失败登记重试任务，只重试未评分项且�
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'lx-rating-backfill-retry-'))
  try {
   const {api}=load(root);const rename=fs.renameSync;let fail=true
-  try{fs.renameSync=((from:any,to:any)=>{if(fail&&String(to).endsWith('subsonic-meta.json'))throw Error('meta disk');return rename(from,to)}) as any
+  try{fs.renameSync=((from:any,to:any)=>{if(fail&&String(to).endsWith('subsonic.json'))throw Error('meta disk');return rename(from,to)}) as any
    await assert.rejects(()=>api.writeRating('a','wy_1',1,'web-dislike-link',{name:'曲',source:'wy'},{onlyMissing:true}),/meta disk/)
   }finally{fs.renameSync=rename;fail=false}
   assert.ok(api.readRatingTasks('a').some((x:any)=>x.kind==='backfill'))
@@ -161,10 +166,9 @@ test('关联迁移保留来源与历史，在线评分优先且删除本地所�
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'lx-rating-migrate-'))
  try {
   const {api}=load(root);const dir=path.join(root,'a');fs.mkdirSync(path.join(dir,'rating'),{recursive:true})
-  const file=path.join(dir,'subsonic-meta.json')
-  fs.writeFileSync(file,JSON.stringify({ratings:{local_a:5,local_b:2,wy_b:4},ratingOrigins:{local_a:{channel:'web',at:1},local_b:{channel:'web',at:2},wy_b:{channel:'subsonic',at:3}},ratingHistory:{local_a:[{from:0,to:5,channel:'web',at:1}],local_b:[]},starredArtists:['keep']}))
+  const file=path.join(dir,'subsonic.json')
+  fs.writeFileSync(file,JSON.stringify({meta:{ratings:{local_a:5,local_b:2,wy_b:4},ratingOrigins:{local_a:{channel:'web',at:1},local_b:{channel:'web',at:2},wy_b:{channel:'subsonic',at:3}},ratingHistory:{local_a:[{from:0,to:5,channel:'web',at:1}],local_b:[]},starredArtists:['keep']},localRegistry:{tracks:{a:{id:'local_a',platformId:'wy_a'},b:{id:'local_b',platformId:'wy_b'}}}}))
   fs.writeFileSync(path.join(dir,'rating/songs.json'),JSON.stringify({local_a:{name:'原歌名'},local_b:{name:'删除'}}))
-  fs.writeFileSync(path.join(dir,'subsonic-local-registry.json'),JSON.stringify({tracks:{a:{id:'local_a',platformId:'wy_a'},b:{id:'local_b',platformId:'wy_b'}}}))
   const data=api.readRatings('a');assert.deepEqual(JSON.parse(JSON.stringify(data.ratings)),{wy_a:5,wy_b:4});assert.equal(data.ratingOrigins.wy_a.at,1);assert.equal(data.ratingOrigins.wy_b.channel,'subsonic');assert.equal(data.ratingHistory.wy_a.length,1);assert.equal(data.ratingHistory.local_a,undefined);assert.equal(data.starredArtists[0],'keep')
   const catalog=JSON.parse(fs.readFileSync(path.join(dir,'rating/songs.json'),'utf8'));assert.equal(catalog.local_a,undefined);assert.equal(catalog.local_b,undefined);assert.equal(catalog.wy_a.name,'原歌名')
   const before=fs.readFileSync(file,'utf8');api.readRatings('a');assert.equal(fs.readFileSync(file,'utf8'),before)

@@ -36,8 +36,9 @@ export class OpenListNotFoundError extends Error {}
 const encodePath = (p: string) => p.split('/').map((s) => encodeURIComponent(s)).join('/')
 
 // 请求超时：防止连接挂起导致上传/下载永久卡死（曾出现大量 uploading/pending 孤儿记录）
+// 传输上限 10 分钟：上行约 260KB/s 时 70MB 的 flac 需要约 5 分钟，原 5 分钟上限会误判超时
 const META_TIMEOUT_MS = 30_000
-const TRANSFER_TIMEOUT_MS = 300_000
+const TRANSFER_TIMEOUT_MS = 600_000
 
 // OpenList 的 last-modified 期望 Go 参考布局 "Jan 2, 2006 15:04:05 PM -07"，否则部分构建 PUT 返回 500
 function goTime(d = new Date()): string {
@@ -57,6 +58,7 @@ export class OpenListClient {
   private directToken?: string
   private root: string
   private token: string | null = null
+  private tokenPromise: Promise<string> | null = null
 
   constructor(cfg: OpenListClientConfig) {
     this.endpoint = (cfg.endpoint || '').replace(/\/+$/, '')
@@ -69,18 +71,34 @@ export class OpenListClient {
   private async ensureToken(signal?: AbortSignal): Promise<string> {
     if (this.directToken) return this.directToken
     if (this.token) return this.token
-    const resp = await fetch(`${this.endpoint}/api/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: this.username, password: this.password }),
-      signal: signal ?? AbortSignal.timeout(META_TIMEOUT_MS),
-    })
-    const data: any = await resp.json().catch(() => ({}))
-    if (data?.code !== 200 || !data?.data?.token) {
-      throw new Error('OpenList 登录失败（' + (data?.code || resp.status) + '）：' + (data?.message || resp.status))
+    signal?.throwIfAborted()
+    if (!this.tokenPromise) {
+      this.tokenPromise = (async () => {
+        const resp = await fetch(`${this.endpoint}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: this.username, password: this.password }),
+          signal: AbortSignal.timeout(META_TIMEOUT_MS),
+        })
+        const data: any = await resp.json().catch(() => ({}))
+        if (data?.code !== 200 || !data?.data?.token) {
+          throw new Error('OpenList 登录失败（' + (data?.code || resp.status) + '）：' + (data?.message || resp.status))
+        }
+        this.token = data.data.token
+        return this.token!
+      })().finally(() => {
+        this.tokenPromise = null
+      })
     }
-    this.token = data.data.token
-    return this.token!
+    if (!signal) return this.tokenPromise
+    return new Promise<string>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason || new Error('Aborted'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.tokenPromise!.then(
+        tok => { signal.removeEventListener('abort', onAbort); resolve(tok) },
+        err => { signal.removeEventListener('abort', onAbort); reject(err) },
+      )
+    })
   }
 
   private authHeader(): Record<string, string> {
@@ -88,15 +106,24 @@ export class OpenListClient {
   }
 
   private async request(route: string, init: RequestInit, bodyFactory?: () => any): Promise<Response> {
-    await this.ensureToken(init.signal || undefined)
-    const send = () => fetch(`${this.endpoint}${route}`, { ...init, ...(bodyFactory ? { body: bodyFactory() } : {}), headers: { ...init.headers, ...this.authHeader() } })
-    const response = await send()
-    const data: any = await response.clone().json().catch(() => ({}))
-    if (!this.directToken && (response.status === 401 || data.code === 401)) {
+    const usedToken = await this.ensureToken(init.signal || undefined)
+    const send = (tok: string) => fetch(`${this.endpoint}${route}`, { ...init, ...(bodyFactory ? { body: bodyFactory() } : {}), headers: { ...init.headers, Authorization: tok } })
+    const response = await send(usedToken)
+    if (!this.directToken && response.status === 401) {
       await response.body?.cancel()
-      this.token = null
-      await this.ensureToken(init.signal || undefined)
-      return send()
+      if (this.token === usedToken) this.token = null
+      const freshToken = await this.ensureToken(init.signal || undefined)
+      return send(freshToken)
+    }
+    const contentType = response.headers.get('content-type') || ''
+    if (!this.directToken && contentType.includes('application/json')) {
+      const data: any = await response.clone().json().catch(() => ({}))
+      if (data?.code === 401) {
+        await response.body?.cancel()
+        if (this.token === usedToken) this.token = null
+        const freshToken = await this.ensureToken(init.signal || undefined)
+        return send(freshToken)
+      }
     }
     return response
   }
@@ -226,6 +253,29 @@ export class OpenListClient {
     }
   }
 
+  /**
+   * 云端重命名（元数据操作，不重传字节）。
+   * 走 OpenList/AList v3 的 /api/fs/rename：只把同一路径下的文件改成新名字，
+   * 文件内容与 hash 均不变，避免为改名重新上传整个音频库。
+   * 目标名已存在时会直接失败（overwrite=false），由调用方按冲突处理。
+   */
+  async rename(remotePath: string, newName: string): Promise<void> {
+    await this.ensureToken()
+    const resp = await this.request('/api/fs/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.authHeader() },
+      body: JSON.stringify({ path: remotePath, name: newName, overwrite: false }),
+      signal: AbortSignal.timeout(META_TIMEOUT_MS),
+    })
+    const data: any = await resp.json().catch(() => ({}))
+    if (resp.status === 404 || data?.code === 404 || (data?.code !== 200 && /object not found|no such file/i.test(data?.message || ''))) {
+      throw new OpenListNotFoundError('OpenList 文件不存在：' + remotePath)
+    }
+    if (!resp.ok || data?.code !== 200) {
+      throw new Error('OpenList 重命名失败：' + (data?.message || data?.code || resp.status))
+    }
+  }
+
   async remove(remotePath: string): Promise<void> {
     await this.ensureToken()
     const dir = path.posix.dirname(remotePath)
@@ -310,8 +360,8 @@ export class OpenListClient {
    * 下载远端文件到本地路径（经由 getInfo 拿到的直链 raw_url 流式写入）。
    */
   async download(remotePath: string, localPath: string, signal?: AbortSignal, beforeReplace?: () => void, expectedHash?: string): Promise<void> {
-    await this.ensureToken()
-    const info = await this.getFileInfo(remotePath)
+    await this.ensureToken(signal)
+    const info = await this.getFileInfo(remotePath, signal)
     const url = info.rawUrl
     if (!url) throw new Error('OpenList 无法获取下载直链：' + remotePath)
     // 先写入临时文件，全部落盘成功后再 rename，避免半截文件覆盖/残留

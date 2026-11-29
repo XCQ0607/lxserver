@@ -86,8 +86,7 @@ Back up these files with the account's user data:
 
 | File | Contents |
 | --- | --- |
-| `subsonic-local-registry.json` | File identities and metadata; not disposable cache |
-| `subsonic-local-state.json` | Local favorites, purely local playlists and mixed-playlist supplemental state |
+| `subsonic.json` | Unified store for local file identities and metadata (`localRegistry`), local favorites and playlist state (`localState`), ratings (`meta`), play queues, and preferences; not disposable cache |
 
 For a missing library, check account storage selection, custom-directory enablement and server filesystem permissions, then scan and inspect `getScanStatus`. For missing cache tracks in the local playlist, check `subsonic.cachePlaylist`.
 

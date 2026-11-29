@@ -289,6 +289,7 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 | `POST /api/music/cache/mkdir`、`POST /api/music/cache/categorize` | 创建子目录、分类移动 |
 | `POST /api/music/cache/subdirs/rename`、`POST /api/music/cache/subdirs/delete` | 子目录重命名、删除 |
 | `POST /api/music/cache/rename`、`POST /api/music/cache/move`、`POST /api/music/cache/switch-base` | 文件重命名、移动与存储位置切换 |
+| `POST /api/music/cache/select` | 在当前认证用户范围内查找完整的本地音频，不访问音源或 OpenList。请求体最多 24 KiB，包含 1–8 个歌曲标识（`id`、`source`、`name`、`singer`、`interval`）。命中返回文件地址、实际音质、目录及从零开始的 `memberIndex`。 |
 | `GET /api/music/cache/check`、`GET /api/music/cache/cover` | 检查缓存、读取封面 |
 | `GET /api/music/cache/queue` | 获取服务端持久下载队列 |
 | `POST /api/music/cache/queue` | 入队：`tasks` 数组，可选 `concurrency,namingPattern`；全局命名修改需要管理员权限 |
@@ -344,6 +345,8 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 | `POST /api/music/ratings` | 用户认证 | 默认写入 `song` 与整数 `rating`（0–5，0 清除）；返回保存结果，可带 `warning`，警告不代表评分未保存 |
 | `GET /api/music/rating-preferences` | 用户认证 | 返回 `dislikeAutoRating`，默认 false |
 | `POST /api/music/rating-preferences` | 用户认证 | JSON `dislikeAutoRating` 必须是布尔值；保存后返回设置 |
+| `GET /api/music/subsonic-preferences` | 用户认证 | 返回当前账号的 `addToDefaultList`（默认 false）与后端权限 `permissionEnabled` |
+| `POST /api/music/subsonic-preferences` | 用户认证 | JSON `addToDefaultList` 必须是布尔值；后台未开启 `subsonic.addToDefaultList` 时返回 403 |
 | `GET /api/data/rating-sync?user=<账号>` | 管理员认证 | 返回该账号的 `pending,version` |
 | `POST /api/data/rating-sync?user=<账号>` | 管理员认证 | 重试该账号待处理的评分同步任务 |
 | `POST /api/subsonic/sync-link` | 管理员认证 | JSON `user,direction,preview,reconcile`，执行或预览评分与不喜欢规则同步 |
@@ -461,3 +464,76 @@ OpenList 恢复的 `mode` 是 `missing` 或 `overwrite`（默认），与 WebDAV
 ### 备份概览状态
 
 `GET /api/backup/status` 使用 `x-frontend-auth` 鉴权。返回 `success,maintenance,webdav,openlist`，未启用的服务返回 null。WebDAV 包含 `running,restoring,nextSyncAt,nextZipAt,lastActivity,lastError`；OpenList 包含 `running,checking,nextSyncAt,nextCheckAt,counts,lastRun,lastRecordAt,lastError`。时间为毫秒时间戳，0 表示未安排。下一次时间是调度检查时间，不保证届时一定传输文件。运行结果摘要在进程重启后重新记录，持久化文件记录与整轮执行结果分开呈现。此接口不读取云端文件正文；未启用的服务在界面隐藏详情与执行按钮。
+
+`POST /api/openlist/cache/rename`（管理员鉴权）用于按当前 `cache.namingPattern` 预览或执行存量缓存与下载文件改名（同步更新本地音频/歌词/封面、索引、备份库与云端文件）。支持 `mode`（`preview` 默认 | `apply`）、`user`、`folder`（`cache` | `music`）、`limit`、`cloud`（默认同步云端，`false` 仅改本地）。与同步或校验任务互斥。
+
+---
+
+## 13. 发现音乐、MV 与汽水音乐 API
+
+### 13.1 发现音乐与衍生雷达 (`/api/music/discover/*`)
+
+| 方法 / 路径 | 说明与主要参数 |
+| --- | --- |
+| `GET /api/music/discover` | 一次性返回发现页聚合数据；支持 `songSources`、`playlistSources`、`albumSources`、`sceneSources`、`toplistSources`、`mvSources`、`podcastSources`、`convertOrder`、`autoConvert`（`0` 关闭）、`appleCountry`、`refresh=1` |
+| `GET /api/music/discover/stream` | NDJSON 流式接口（`application/x-ndjson`），按板块逐块推送 `{ key, data }`，结束时推送 `_done`；额外支持 `sections` 逗号分隔指定板块 |
+| `GET /api/music/discover/scene` | 场景电台与漫游曲目；支持 `sceneId`、`preference`（`familiar` / `fresh`）、`count`、`playedIds`、`page`、`convertOrder`、`autoConvert` |
+| `GET /api/music/discover/playlist` | 发现页歌单详情（含无内置 SDK 源自动转源）；必填 `source`、`id`，可选 `page`、`convertOrder`、`autoConvert` |
+| `GET /api/music/discover/explore` | 各平台分类探索（语种新歌、精品标签、新碟地区、歌手广场等）；必填 `kind`，按分类传入 `type`、`cat`、`cateId`、`area`、`source`、`page`、`limit`、`offset`、`id`、`initial`、`appleCountry` |
+| `POST /api/music/discover/recommend` | 衍生雷达推荐；JSON `seeds`（歌单或歌曲种子数组），可选 `sources`、`convertOrder`、`limit`、`excludeIds` |
+| `POST /api/music/discover/convert` | 单曲跨平台转换；JSON `song`（需含 `name`）、可选 `convertOrder`、`skipCache` |
+| `POST /api/music/discover/toplist-previews` | 批量补全榜单卡片前 3 首预览曲目；JSON `items` |
+
+### 13.2 全平台 MV 解析与代理 (`/api/music/mv/*`)
+
+| 方法 / 路径 | 说明与主要参数 |
+| --- | --- |
+| `GET /api/music/mv/list` | 查询歌曲关联的 MV 列表；必填 `source`，可选 `songmid`、`name`、`singer`、`mvId`、`mvList`（JSON 字符串） |
+| `GET /api/music/mv/url` | 获取指定 MV 播放详情（含最高画质与全清晰度档位）；必填 `source`、`id` |
+| `GET /api/music/mv/proxy` | MV HLS / 媒体流同源代理，支持 `Range` 头；必填 `url` |
+| `POST /api/music/mv/check` | 批量探测歌曲是否存在 MV；JSON `songs` 数组 |
+
+### 13.3 汽水音乐用户画像与扩展 (`/api/music/qishui/*`)
+
+用户画像与登录绑定接口需要用户认证（`x-user-token` / 会话）；搜索、歌单详情等公共浏览接口按需透传认证。
+
+| 方法 / 路径 | 说明 |
+| --- | --- |
+| `GET / POST /api/music/qishui/profile` | 读取或更新当前用户的汽水用户画像开关、设备状态与账号信息 |
+| `POST /api/music/qishui/device/regenerate` | 重新生成匿名设备凭证 |
+| `POST /api/music/qishui/device/custom` | 设置自定义设备参数 |
+| `POST /api/music/qishui/auth/qr/start` | 发起汽水音乐扫码登录 |
+| `GET /api/music/qishui/auth/qr/check` | 轮询扫码状态 |
+| `POST /api/music/qishui/auth/qr/cancel` | 取消扫码登录 |
+| `POST /api/music/qishui/auth/logout` | 退出汽水账号绑定 |
+| `POST /api/music/qishui/feedback` | 上报歌曲喜好（收藏 / 不喜欢）到汽水音乐 |
+| `GET /api/music/qishui/playlists` | 获取绑定账号的汽水歌单列表 |
+| `GET /api/music/qishui/liked` | 获取绑定账号的红心收藏歌曲 |
+| `GET /api/music/qishui/recent` | 获取近期播放记录 |
+| `GET /api/music/qishui/playlist/detail` | 获取汽水歌单详情 |
+| `GET /api/music/qishui/search` | 汽水音乐搜索 |
+| `GET /api/music/qishui/artist` | 获取汽水歌手信息 |
+| `POST /api/music/qishui/share/resolve` | 解析汽水分享链接 |
+| `POST /api/music/qishui/playlist/edit` | 编辑汽水歌单 |
+| `POST /api/music/qishui/match` | 将汽水曲目匹配至本地/可播放平台 |
+
+### 13.4 排行榜固定 (`/api/music/leaderboard/pin*`)
+
+需要用户认证（`x-user-token` / 会话）。
+
+- `GET /api/music/leaderboard/pins`：获取当前用户的固定榜单列表。
+- `POST /api/music/leaderboard/pin`：置顶或取消置顶榜单；JSON 必填 `source`、`bangid`，可选 `name`、`pinned`（省略时自动切换）。
+
+---
+
+## 14. 服务端自更新 API (管理员权限)
+
+以下接口均要求 `x-frontend-auth: <管理员密码>`：
+
+| 方法 / 路径 | 说明 |
+| --- | --- |
+| `GET /api/update/check` | 检查 GitHub Release 新版本；支持 `force=1` 强制刷新缓存 |
+| `GET /api/update/status` | 查询当前更新下载/应用状态 |
+| `POST /api/update/download` | 启动对应平台更新包后台下载 |
+| `POST /api/update/apply` | 应用已下载的服务端 ZIP 更新包 |
+| `POST /api/update/open-installer` | 桌面端打开安装包或所在目录；JSON `action`（`launch` / `folder`） |

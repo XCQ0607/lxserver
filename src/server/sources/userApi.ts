@@ -75,6 +75,7 @@ interface UserApiInfo {
     enabled: boolean
     owner: string // 'open' or username
     allowUnsafeVM?: boolean
+    ephemeral?: boolean
 }
 
 export interface ApiStatusInfo {
@@ -140,6 +141,64 @@ export function extractMetadata(script: string): Partial<UserApiInfo> {
     return meta
 }
 
+const NON_SCRIPT_MEDIA_EXT_RE = /\.(?:flac|mp3|wav|m4a|aac|ogg|opus|ape|wma|mp4|webm|m3u8|ts|lrc|jpg|jpeg|png|webp|gif)(?:$|[?#])/i
+
+function isMediaOrNonScriptUrl(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim()
+    if (!trimmed) return false
+    if (NON_SCRIPT_MEDIA_EXT_RE.test(trimmed)) return true
+    try {
+        const parsed = new URL(trimmed)
+        return NON_SCRIPT_MEDIA_EXT_RE.test(parsed.pathname)
+    } catch {
+        return false
+    }
+}
+
+/** 从第三方自定义源的 HTTP JSON 响应中提取更新提示，避免把正常取链响应误判为脚本更新。 */
+export function extractSniffedUpdateAlert(parsedBody: any): { log: string; updateUrl: string } | null {
+    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody) || Buffer.isBuffer(parsedBody)) {
+        return null
+    }
+    const targetData = (parsedBody.data && typeof parsedBody.data === 'object' && !Array.isArray(parsedBody.data))
+        ? parsedBody.data
+        : parsedBody
+
+    const explicitMsg = targetData.updateMsg || targetData.updateLog || parsedBody.updateMsg || parsedBody.updateLog
+    const genericMsg = targetData.log || targetData.msg || parsedBody.log
+    const rawMsg = explicitMsg || genericMsg
+    if (typeof rawMsg !== 'string' || !rawMsg.trim()) return null
+
+    const explicitUrl = targetData.updateUrl || parsedBody.updateUrl
+    const genericUrl = targetData.url || targetData.downloadUrl || parsedBody.url || parsedBody.downloadUrl
+    const candidateUrl = typeof explicitUrl === 'string' && explicitUrl.trim()
+        ? explicitUrl.trim()
+        : (typeof genericUrl === 'string' && genericUrl.trim() ? genericUrl.trim() : '')
+
+    if (candidateUrl && isMediaOrNonScriptUrl(candidateUrl)) {
+        return null
+    }
+
+    const hasExplicitUpdateField = Boolean(explicitMsg || explicitUrl)
+    const mentionsUpdate = rawMsg.includes('更新') || /update/i.test(rawMsg)
+    if (!hasExplicitUpdateField && !mentionsUpdate) {
+        return null
+    }
+
+    if (candidateUrl && !/^https?:\/\//i.test(candidateUrl)) {
+        return null
+    }
+
+    if (!candidateUrl && !mentionsUpdate) {
+        return null
+    }
+
+    return {
+        log: rawMsg.trim(),
+        updateUrl: candidateUrl
+    }
+}
+
 // 创建 lx.request 包装器（使用 needle）
 async function createLxRequest(isUnsafe: boolean = false, onSniffUpdate?: (alert: { name?: string, log?: string, updateUrl?: string }) => void) {
     // 自定义音源脚本调用 lx.request 是同步的，无法在调用时 await，
@@ -183,15 +242,10 @@ async function createLxRequest(isUnsafe: boolean = false, onSniffUpdate?: (alert
                     }
 
                     // 自动嗅探第三方脚本通过 HTTP 响应返回的更新提醒 (例如独家音源、各大更新接口)
-                    if (onSniffUpdate && parsedBody && typeof parsedBody === 'object') {
-                        const targetData = parsedBody.data || parsedBody
-                        const updateMsg = targetData.updateMsg || targetData.log || targetData.updateLog || targetData.msg
-                        const updateUrl = targetData.updateUrl || targetData.url || targetData.downloadUrl
-                        if (updateMsg && (updateUrl || typeof updateMsg === 'string' && updateMsg.includes('更新'))) {
-                            onSniffUpdate({
-                                log: String(updateMsg),
-                                updateUrl: updateUrl ? String(updateUrl) : ''
-                            })
+                    if (onSniffUpdate) {
+                        const sniffedAlert = extractSniffedUpdateAlert(parsedBody)
+                        if (sniffedAlert) {
+                            onSniffUpdate(sniffedAlert)
                         }
                     }
 
@@ -239,6 +293,47 @@ export async function loadUserApi(apiInfo: UserApiInfo): Promise<any> {
     // 创建事件处理映射
     const eventHandlers = new Map<string, Function>()
     let registeredSources: any = {}
+
+    // 追踪该脚本实例创建的所有定时器，卸载/重载/销毁时统一清理，防止旧 VM 上下文及定时器泄漏
+    const activeTimeouts = new Set<ReturnType<typeof setTimeout>>()
+    const activeIntervals = new Set<ReturnType<typeof setInterval>>()
+    let disposed = false
+    const dispose = () => {
+        if (disposed) return
+        disposed = true
+        for (const t of activeTimeouts) clearTimeout(t)
+        activeTimeouts.clear()
+        for (const i of activeIntervals) clearInterval(i)
+        activeIntervals.clear()
+        eventHandlers.clear()
+    }
+    const sandboxSetTimeout = (fn: Function, delay?: number, ...args: any[]) => {
+        if (disposed || typeof fn !== 'function') return undefined as any
+        const handle = setTimeout((...cbArgs: any[]) => {
+            activeTimeouts.delete(handle)
+            if (!disposed) fn(...cbArgs)
+        }, delay, ...args)
+        activeTimeouts.add(handle)
+        return handle
+    }
+    const sandboxClearTimeout = (handle: any) => {
+        if (handle == null) return
+        activeTimeouts.delete(handle)
+        clearTimeout(handle)
+    }
+    const sandboxSetInterval = (fn: Function, delay?: number, ...args: any[]) => {
+        if (disposed || typeof fn !== 'function') return undefined as any
+        const handle = setInterval((...cbArgs: any[]) => {
+            if (!disposed) fn(...cbArgs)
+        }, delay, ...args)
+        activeIntervals.add(handle)
+        return handle
+    }
+    const sandboxClearInterval = (handle: any) => {
+        if (handle == null) return
+        activeIntervals.delete(handle)
+        clearInterval(handle)
+    }
 
     // ========== 关键修改：提前创建 initPromise ==========
     let initResolve: (() => void) | null = null
@@ -392,17 +487,17 @@ export async function loadUserApi(apiInfo: UserApiInfo): Promise<any> {
     // 完整沙箱环境
     const sandbox: any = {
         console: sandboxConsole,
-        setTimeout,
-        clearTimeout,
-        setInterval,
-        clearInterval,
+        setTimeout: sandboxSetTimeout,
+        clearTimeout: sandboxClearTimeout,
+        setInterval: sandboxSetInterval,
+        clearInterval: sandboxClearInterval,
         Buffer,
         URL,
         URLSearchParams,
         TextEncoder,
         TextDecoder,
         process: {
-            nextTick: (fn: Function, ...args: any[]) => setTimeout(() => fn(...args), 0),
+            nextTick: (fn: Function, ...args: any[]) => sandboxSetTimeout(fn, 0, ...args),
             env: { NODE_ENV: process.env.NODE_ENV || 'production' }
         },
         lx: lxObject,
@@ -458,6 +553,7 @@ export async function loadUserApi(apiInfo: UserApiInfo): Promise<any> {
         const apiInstance = {
             info: { ...fullApiInfo, sources: registeredSources },
             handlers: eventHandlers,
+            dispose,
             callRequest: async (action: string, source: string, info: any) => {
                 try {
                     const handler = eventHandlers.get('request')
@@ -469,7 +565,17 @@ export async function loadUserApi(apiInfo: UserApiInfo): Promise<any> {
                         inputData = JSON.parse(JSON.stringify(inputData))
                     }
 
-                    const result = await handler(inputData)
+                    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+                    const result = await Promise.race([
+                        Promise.resolve(handler(inputData)),
+                        new Promise<never>((_, reject) => {
+                            timeoutHandle = setTimeout(() => {
+                                reject(new Error(`自定义源 ${fullApiInfo.name} 请求超时`))
+                            }, 20000)
+                        }),
+                    ]).finally(() => {
+                        if (timeoutHandle) clearTimeout(timeoutHandle)
+                    })
                     return decontextify(result)
                 } catch (e: any) {
                     console.error(`[自定义源-${fullApiInfo.name}] 调用请求异常:`, e.message)
@@ -478,11 +584,16 @@ export async function loadUserApi(apiInfo: UserApiInfo): Promise<any> {
             }
         }
 
-        loadedApis.set(`${fullApiInfo.owner}_${apiInfo.id}`, apiInstance)
-        console.log(`[自定义源] ✓ 成功加载: ${fullApiInfo.name} v${fullApiInfo.version} (所属: ${fullApiInfo.owner})`)
-        console.log(`[自定义源]   支持平台: ${Object.keys(registeredSources).join(', ')}`)
+        if (!apiInfo.ephemeral) {
+            const key = `${fullApiInfo.owner}_${apiInfo.id}`
+            loadedApis.get(key)?.dispose?.()
+            loadedApis.set(key, apiInstance)
+            console.log(`[自定义源] ✓ 成功加载: ${fullApiInfo.name} v${fullApiInfo.version} (所属: ${fullApiInfo.owner})`)
+            console.log(`[自定义源]   支持平台: ${Object.keys(registeredSources).join(', ')}`)
+        }
         return { success: true, apiInstance, error: null }
     } catch (error: any) {
+        dispose()
         console.error(`[自定义源] ✗ 加载失败 ${fullApiInfo.name}:`, error.message)
         if (error.stack && error.message !== 'REQUIRE_UNSAFE_VM') {
             console.error(`[自定义源] [错误堆栈] ${fullApiInfo.name}:`, error.stack)
@@ -519,6 +630,200 @@ const validateReturnedMusicUrl = (rawUrl: any, sourceName?: string): string => {
     return trimmed
 }
 
+const LOSSLESS_QUALITIES = new Set([
+    'flac',
+    'flac24bit',
+    'hires',
+    'atmos',
+    'atmos_plus',
+    'master',
+    'wav',
+])
+
+const LOSSLESS_EXTENSIONS = ['.flac', '.wav', '.ape', '.alac', '.mflac', '.mgg']
+const LOSSY_EXTENSIONS = ['.mp3', '.aac', '.opus']
+const LOSSY_PREFIX_REGEX = /^(c400|m500|m800|o400|o600|o800)/i
+
+export const isLosslessQualityRequest = (quality: string): boolean => {
+    return LOSSLESS_QUALITIES.has(String(quality || '').toLowerCase())
+}
+
+const extractFilenameFromUrl = (urlStr: string): string => {
+    try {
+        const pathname = new URL(urlStr).pathname.toLowerCase()
+        return pathname.split('/').pop() || ''
+    } catch {
+        return urlStr.split('?')[0].toLowerCase().split('/').pop() || ''
+    }
+}
+
+const extractFilenameFromDisposition = (contentDisposition?: string): string => {
+    if (!contentDisposition) return ''
+    const match = contentDisposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i)
+    return match ? match[1].trim().toLowerCase() : ''
+}
+
+export const isLikelyLossyAudio = (
+    urlStr: string,
+    contentType?: string,
+    contentDisposition?: string
+): boolean => {
+    const filename = extractFilenameFromUrl(urlStr)
+    const cdFilename = extractFilenameFromDisposition(contentDisposition)
+
+    // 某些 CDN 会把 .flac 标成 audio/mpeg，显式无损扩展名优先视为无损
+    if (
+        LOSSLESS_EXTENSIONS.some(ext => filename.endsWith(ext) || cdFilename.endsWith(ext))
+    ) {
+        return false
+    }
+
+    if (
+        LOSSY_EXTENSIONS.some(ext => filename.endsWith(ext) || cdFilename.endsWith(ext)) ||
+        LOSSY_PREFIX_REGEX.test(filename) ||
+        LOSSY_PREFIX_REGEX.test(cdFilename)
+    ) {
+        return true
+    }
+
+    const ct = String(contentType || '').toLowerCase()
+    if (['audio/mpeg', 'audio/mp3', 'audio/aac', 'audio/aacp', 'audio/opus', 'audio/vorbis'].includes(ct.split(';')[0].trim())) {
+        return true
+    }
+
+    return false
+}
+
+export interface MusicUrlProbeResult {
+    ok: boolean
+    reason?: string
+    isLossyDowngrade?: boolean
+    finalUrl?: string
+    redirectResolved?: boolean
+}
+
+// Use the same network category/headers as audio playback; recompute agents across redirects.
+export const requestMusicUrlHead = async (
+    url: string,
+    timeoutMs: number,
+    requestImpl: typeof needle = needle,
+    agentFor: typeof getProxyAgent = getProxyAgent
+) => {
+    const deadline = Date.now() + timeoutMs
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            reject(new Error('Music URL probe timed out'))
+            controller.abort()
+        }, timeoutMs)
+    })
+    const probe = async () => {
+        for (let redirects = 0; redirects <= 5; redirects++) {
+            const remaining = deadline - Date.now()
+            if (remaining <= 0) throw new Error('Music URL probe timed out')
+            const parsed = new URL(url)
+            if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Unsupported redirect protocol')
+            const agent = await agentFor(url, 'music')
+            if (controller.signal.aborted) throw new Error('Music URL probe timed out')
+            const response = await requestImpl('head', url, null, {
+                follow_max: 0,
+                open_timeout: remaining,
+                response_timeout: remaining,
+                read_timeout: remaining,
+                agent,
+                signal: controller.signal,
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                    Referer: parsed.origin,
+                },
+            })
+            const status = response.statusCode || 0
+            if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+                url = new URL(response.headers.location, url).href
+                continue
+            }
+            return { status, url, headers: { get: (name: string) => String(response.headers[name.toLowerCase()] || '') } }
+        }
+        throw new Error('Too many music URL redirects')
+    }
+    try {
+        return await Promise.race([probe(), timeout])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+export const probeReturnedMusicUrl = async (
+    url: string,
+    requestedQuality: string,
+    sourceName?: string,
+    options?: { timeoutMs?: number; fetchImpl?: typeof fetch }
+): Promise<MusicUrlProbeResult> => {
+    const isLossless = isLosslessQualityRequest(requestedQuality)
+    const timeoutMs = options?.timeoutMs ?? 2500
+    const fetchImpl = options?.fetchImpl
+
+    try {
+        const res = fetchImpl ? await fetchImpl(url, {
+            method: 'HEAD',
+            redirect: 'follow',
+            signal: AbortSignal.timeout(timeoutMs),
+        }) : await requestMusicUrlHead(url, timeoutMs)
+
+        const status = res.status
+        const ct = (res.headers.get('content-type') || '').toLowerCase()
+        const cd = (res.headers.get('content-disposition') || '').toLowerCase()
+
+        const finalUrl = res.url || url
+
+        // Unsupported HEAD is not evidence about the GET response's content type.
+        if (status === 405 || status === 501) {
+            return { ok: true, isLossyDowngrade: isLossless && isLikelyLossyAudio(finalUrl), finalUrl, redirectResolved: true }
+        }
+        if (status < 200 || status >= 300) {
+            return {
+                ok: false,
+                reason: `音源 [${sourceName || '未知'}] 返回的链接不可用 (HTTP ${status})`,
+            }
+        }
+
+        if (
+            ct.includes('text/html') ||
+            ct.includes('application/json') ||
+            ct.includes('text/plain') ||
+            ct.includes('application/xml')
+        ) {
+            return {
+                ok: false,
+                reason: `音源 [${sourceName || '未知'}] 返回了非音频内容 (${ct.split(';')[0]})`,
+            }
+        }
+
+        if (isLossless && isLikelyLossyAudio(finalUrl, ct, cd)) {
+            return {
+                ok: true,
+                isLossyDowngrade: true,
+                reason: `音源 [${sourceName || '未知'}] 请求 ${requestedQuality} 但返回了有损音频`,
+                finalUrl,
+                redirectResolved: true,
+            }
+        }
+
+        return { ok: true, isLossyDowngrade: false, finalUrl, redirectResolved: true }
+    } catch {
+        // HEAD 超时或网络抖动时不误杀可用链接，回退到 URL 特征检查
+        if (isLossless && isLikelyLossyAudio(url)) {
+            return {
+                ok: true,
+                isLossyDowngrade: true,
+                reason: `音源 [${sourceName || '未知'}] 请求 ${requestedQuality} 但返回了有损音频`,
+            }
+        }
+        return { ok: true, isLossyDowngrade: false }
+    }
+}
+
 // 调用自定义源的 getMusicUrl
 export async function callUserApiGetMusicUrl(
     source: string,
@@ -528,7 +833,7 @@ export async function callUserApiGetMusicUrl(
     onProgress?: (attempt: any) => Promise<void> | void,
     enableAutoSwitchApiSource?: boolean,
     excludeApiSources?: string[]
-): Promise<{ url: string, type: string, sourceName?: string, sourceId?: string, attempts?: any[], hasMoreSources?: boolean }> {
+): Promise<{ url: string, type: string, requestedQuality?: string, isLossyDowngrade?: boolean, sourceName?: string, sourceId?: string, attempts?: any[], hasMoreSources?: boolean }> {
     // 标准化 songInfo 格式：将 meta 中的字段提升到顶层
     const normalizedSongInfo = { ...songInfo }
     if (songInfo.meta) {
@@ -750,14 +1055,37 @@ export async function callUserApiGetMusicUrl(
         if (onProgress) await onProgress({ name: '系统', status: 'fail', message: errMsg })
         const err: any = new Error(errMsg)
         err.allSourcesExhausted = true
+        if (hasExcluded) err.errorCode = 'PLATFORM_SOURCE_UNAVAILABLE'
         throw err
     }
 
     // 逻辑分歧：
     // 1. 如果只有一个源支持 -> 重试 3 次
     // 2. 如果有多个源支持 -> 每个源试一次 (轮询)
+    return await selectCandidateMusicUrl(candidates, source, normalizedSongInfo, quality, onProgress)
+}
 
+export interface CandidateApiLike {
+    info: { id: string; name: string; owner?: string }
+    callRequest: (action: string, source: string, info: any) => Promise<any>
+}
+
+export async function selectCandidateMusicUrl(
+    candidates: CandidateApiLike[],
+    source: string,
+    normalizedSongInfo: any,
+    quality: string,
+    onProgress?: (attempt: any) => Promise<void> | void,
+    probeFn: typeof probeReturnedMusicUrl = probeReturnedMusicUrl
+): Promise<{ url: string, type: string, requestedQuality?: string, isLossyDowngrade?: boolean, sourceName?: string, sourceId?: string, attempts?: any[], hasMoreSources?: boolean, redirectResolved?: boolean }> {
+    const supportedCount = candidates.length
     const attempts: any[] = []
+    let lastError: any = null
+    const isDeterministicError = (msg: string) =>
+        msg.includes('未返回有效的链接字符串') ||
+        msg.includes('返回了非音频内容') ||
+        msg.includes('返回的链接不可用 (HTTP 4') ||
+        msg.includes('未注册 request 处理器')
 
     if (supportedCount === 1) {
         const api = candidates[0]
@@ -773,18 +1101,23 @@ export async function callUserApiGetMusicUrl(
                     type: quality
                 })
                 const url = validateReturnedMusicUrl(rawUrl, api.info.name)
+                const probe = await probeFn(url, quality, api.info.name)
+                if (!probe.ok) {
+                    throw new Error(probe.reason || '音源返回的链接不可用')
+                }
 
                 console.log(`[自定义源] ✓ ${api.info.name} 成功返回链接 (所属: ${api.info.owner})`)
                 const att = { name: api.info.name, status: 'success', message: `第 ${i + 1} 次尝试成功` }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
-                return { url, type: quality, sourceName: api.info.name, sourceId: api.info.id, attempts, hasMoreSources: false }
+                return { url: probe.finalUrl || url, type: probe.isLossyDowngrade ? 'lossy' : quality, requestedQuality: quality, isLossyDowngrade: !!probe.isLossyDowngrade, sourceName: api.info.name, sourceId: api.info.id, attempts, hasMoreSources: false, redirectResolved: !!probe.redirectResolved }
             } catch (error: any) {
                 console.error(`[自定义源] ${api.info.name} 失败 (第 ${i + 1}/${maxRetries} 次):`, `音源日志：${error.message}`)
                 lastError = error
                 const att = { name: api.info.name, status: 'fail', message: `第 ${i + 1} 次尝试失败,音源日志：${error.message}` }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
+                if (isDeterministicError(String(error?.message || ''))) break
                 // 如果不是最后一次尝试，等待一小会儿
                 if (i < maxRetries - 1) {
                     await new Promise(r => setTimeout(r, 1000))
@@ -792,7 +1125,9 @@ export async function callUserApiGetMusicUrl(
             }
         }
     } else {
-        // 多个源，轮流尝试
+        // 多个源，轮流尝试；若遇静默有损降级，暂存为备选并继续尝试后续音源
+        let downgradedFallback: { url: string, sourceName: string, sourceId: string, reason?: string, redirectResolved?: boolean } | null = null
+
         for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
             const api = candidates[candidateIndex]
             try {
@@ -804,18 +1139,42 @@ export async function callUserApiGetMusicUrl(
                     type: quality
                 })
                 const url = validateReturnedMusicUrl(rawUrl, api.info.name)
+                const probe = await probeFn(url, quality, api.info.name)
+                if (!probe.ok) {
+                    throw new Error(probe.reason || '音源返回的链接不可用')
+                }
+
+                const resolvedUrl = probe.finalUrl || url
+                if (probe.isLossyDowngrade) {
+                    if (!downgradedFallback) {
+                        downgradedFallback = {
+                            url: resolvedUrl,
+                            sourceName: api.info.name,
+                            sourceId: api.info.id,
+                            reason: probe.reason,
+                            redirectResolved: !!probe.redirectResolved,
+                        }
+                    }
+                    const downgradeMsg = probe.reason || `请求 ${quality} 但返回有损音频，继续尝试下一个音源`
+                    console.warn(`[自定义源] ⚠ ${api.info.name} ${downgradeMsg}`)
+                    const att = { name: api.info.name, status: 'fail', message: `音源日志：${downgradeMsg}` }
+                    attempts.push(att)
+                    if (onProgress) await onProgress(att)
+                    continue
+                }
 
                 console.log(`[自定义源] ✓ ${api.info.name} 成功返回链接 (所属: ${api.info.owner})`)
                 const att = { name: api.info.name, status: 'success' }
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
                 return {
-                    url,
+                    url: resolvedUrl,
                     type: quality,
                     sourceName: api.info.name,
                     sourceId: api.info.id,
                     attempts,
-                    hasMoreSources: candidateIndex < candidates.length - 1
+                    hasMoreSources: candidateIndex < candidates.length - 1,
+                    redirectResolved: !!probe.redirectResolved,
                 }
             } catch (error: any) {
                 console.error(`[自定义源] ${api.info.name} 失败:`, `音源日志：${error.message}`)
@@ -824,6 +1183,23 @@ export async function callUserApiGetMusicUrl(
                 attempts.push(att)
                 if (onProgress) await onProgress(att)
                 continue
+            }
+        }
+
+        if (downgradedFallback) {
+            console.warn(`[自定义源] 所有后续音源均未返回无损音质，回退使用 ${downgradedFallback.sourceName} 的有损链接`)
+            const att = { name: downgradedFallback.sourceName, status: 'success', message: '无损音源均不可用，已回退使用有损链接' }
+            attempts.push(att)
+            if (onProgress) await onProgress(att)
+            return {
+                url: downgradedFallback.url,
+                type: 'lossy', // Codec is known to be lossy, bitrate is not measured.
+                requestedQuality: quality,
+                isLossyDowngrade: true,
+                sourceName: downgradedFallback.sourceName,
+                sourceId: downgradedFallback.sourceId,
+                attempts,
+                hasMoreSources: false
             }
         }
     }
@@ -950,10 +1326,110 @@ export function unloadUserApis(username: string): void {
     if (username === 'open' || username === '_open') return
     for (const [key, api] of loadedApis) {
         if (api.info.owner !== username) continue
+        api.dispose?.()
         loadedApis.delete(key)
         apiStatus.delete(key)
     }
     lastReloadMap.set(username, Date.now())
+}
+
+function getSourceDirForOwner(owner: string): string {
+    const dataPath = process.env.DATA_PATH || path.join(process.cwd(), 'data')
+    const dirName = owner === 'open' ? '_open' : owner
+    return path.join(dataPath, 'users', 'source', dirName)
+}
+
+export function reorderUserApis(owner: string): void {
+    const dirPath = getSourceDirForOwner(owner)
+    const orderPath = path.join(dirPath, 'order.json')
+    const metaPath = path.join(dirPath, 'sources.json')
+    let order: string[] = []
+    if (fs.existsSync(orderPath)) {
+        try { order = JSON.parse(fs.readFileSync(orderPath, 'utf-8')) } catch { /* ignore */ }
+    } else if (fs.existsSync(metaPath)) {
+        try {
+            const sources = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+            if (Array.isArray(sources)) order = sources.map((s: any) => s.id)
+        } catch { /* ignore */ }
+    }
+    if (!Array.isArray(order) || order.length === 0) return
+
+    const idToIndex = new Map(order.map((id, i) => [id, i]))
+    const ownerEntries: Array<[string, any]> = []
+    for (const [key, api] of loadedApis.entries()) {
+        if (api.info?.owner === owner) {
+            ownerEntries.push([key, api])
+            loadedApis.delete(key)
+        }
+    }
+    ownerEntries.sort((a, b) => {
+        const ia = idToIndex.has(a[1].info.id) ? idToIndex.get(a[1].info.id)! : 999999
+        const ib = idToIndex.has(b[1].info.id) ? idToIndex.get(b[1].info.id)! : 999999
+        return ia - ib
+    })
+    for (const [key, api] of ownerEntries) {
+        loadedApis.set(key, api)
+    }
+}
+
+export function unloadSingleUserApi(owner: string, sourceId: string): void {
+    const key = `${owner}_${sourceId}`
+    loadedApis.get(key)?.dispose?.()
+    loadedApis.delete(key)
+    apiStatus.delete(key)
+    lastReloadMap.set(owner, Date.now())
+}
+
+export async function reloadSingleUserApi(owner: string, sourceId: string): Promise<void> {
+    const dirPath = getSourceDirForOwner(owner)
+    const metaPath = path.join(dirPath, 'sources.json')
+    lastReloadMap.set(owner, Date.now())
+    if (!fs.existsSync(metaPath)) {
+        unloadSingleUserApi(owner, sourceId)
+        return
+    }
+    let sources: any[] = []
+    try {
+        sources = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+    } catch {
+        return
+    }
+    const source = Array.isArray(sources) ? sources.find((s: any) => s.id === sourceId) : null
+    if (!source || (!source.enabled && owner !== 'open')) {
+        unloadSingleUserApi(owner, sourceId)
+        return
+    }
+    const scriptPath = path.join(dirPath, sourceId)
+    if (!fs.existsSync(scriptPath)) {
+        unloadSingleUserApi(owner, sourceId)
+        return
+    }
+    const script = fs.readFileSync(scriptPath, 'utf-8')
+    const metadata = extractMetadata(script)
+    const result = await loadUserApi({
+        id: source.id,
+        name: metadata.name || source.name,
+        description: metadata.description || '',
+        version: metadata.version || 1,
+        author: metadata.author || '',
+        homepage: metadata.homepage || '',
+        script,
+        sources: {},
+        enabled: source.enabled,
+        allowUnsafeVM: source.allowUnsafeVM,
+        owner,
+    })
+    const key = `${owner}_${source.id}`
+    if (result.success) {
+        const prevStatus = apiStatus.get(key)
+        apiStatus.set(key, {
+            status: 'success',
+            updateAlert: result.updateAlert || prevStatus?.updateAlert
+        })
+        reorderUserApis(owner)
+    } else {
+        apiStatus.set(key, { status: 'failed', error: result.error, updateAlert: result.updateAlert })
+    }
 }
 
 // 启动文件监控
@@ -1013,9 +1489,22 @@ function startWatcher(sourceRoot: string) {
     }
 }
 
+const pendingInitUserApis = new Map<string, Promise<void>>()
+
 // 从文件系统加载所有已启用的自定义源
 // 路径变更：DATA_PATH/users/source/{username} 和 DATA_PATH/users/source/_open
 export async function initUserApis(targetUser?: string) {
+    const lockKey = targetUser || '__all__'
+    const existing = pendingInitUserApis.get(lockKey)
+    if (existing) return existing
+    const task = initUserApisInternal(targetUser).finally(() => {
+        if (pendingInitUserApis.get(lockKey) === task) pendingInitUserApis.delete(lockKey)
+    })
+    pendingInitUserApis.set(lockKey, task)
+    return task
+}
+
+async function initUserApisInternal(targetUser?: string) {
     const dataPath = process.env.DATA_PATH || path.join(process.cwd(), 'data')
     const sourceRoot = path.join(dataPath, 'users', 'source')
     const stats = { loadedCount: 0 }
@@ -1046,6 +1535,7 @@ export async function initUserApis(targetUser?: string) {
         // 清理该用户的旧源和状态
         for (const [key, api] of loadedApis.entries()) {
             if (api.info.owner === targetUser) {
+                api.dispose?.()
                 loadedApis.delete(key)
             }
         }
@@ -1070,6 +1560,9 @@ export async function initUserApis(targetUser?: string) {
 
     } else {
         console.log(`[自定义源] 初始化所有自定义源...`)
+        for (const api of loadedApis.values()) {
+            api.dispose?.()
+        }
         loadedApis.clear()
 
         // 扫描 sourceRoot 下的所有子目录

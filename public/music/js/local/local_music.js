@@ -56,6 +56,7 @@ window.LocalMusicManager = {
     remasterSource: 'local', // 'local' | 'custom' — 洗版模态框内部数据源，与外部 toggle 解耦
     authExpired: false,
     authExpiredNotified: false,
+    fetchError: false,
     coverRenderTimer: null,
     isCustomDirMode: false,
 
@@ -589,6 +590,9 @@ window.LocalMusicManager = {
                 case 'login':
                     this.openSyncLogin();
                     break;
+                case 'retry':
+                    this.fetchList();
+                    break;
             }
         });
         container.addEventListener('change', (event) => {
@@ -1005,6 +1009,8 @@ window.LocalMusicManager = {
             return;
         }
 
+        this.fetchError = false;
+
         if (!silent) {
             const container = document.getElementById('lm-list-container');
             if (container) {
@@ -1044,6 +1050,7 @@ window.LocalMusicManager = {
             if (result.success) {
                 this.authExpired = false;
                 this.authExpiredNotified = false;
+                this.fetchError = false;
                 this.originalData = result.data || [];
                 // Sort by mtime initially descending
                 this.originalData.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
@@ -1060,6 +1067,10 @@ window.LocalMusicManager = {
             }
         } catch (err) {
             if (requestId !== this._listRequestId) return;
+            this.fetchError = true;
+            if (!silent || this.originalData.length === 0) {
+                this.render();
+            }
             if (typeof showError === 'function') showError('拉取本地列表失败');
             console.error('LocalMusic Fetch Error:', err);
         }
@@ -1322,6 +1333,29 @@ window.LocalMusicManager = {
             return;
         }
 
+        if (this.fetchError) {
+            this.updatePagination();
+            if (typeof window.unobserveLazyImages === 'function') {
+                window.unobserveLazyImages(container);
+            }
+            container.innerHTML = typeof window.renderErrorState === 'function'
+                ? window.renderErrorState({
+                    title: '获取本地音乐失败',
+                    subtitle: '请检查网络连接或稍后重试',
+                    retryAttr: 'data-lm-action="retry"',
+                    wrapperClass: 'py-16'
+                })
+                : `<div class="text-center py-20 text-gray-500">
+                    <i class="fas fa-exclamation-circle text-4xl text-amber-500/80 mb-3"></i>
+                    <p class="font-bold t-text-main mb-2">获取本地音乐失败</p>
+                    <p class="text-xs mb-5">请检查网络连接或稍后重试</p>
+                    <button data-lm-action="retry" class="h-9 px-4 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 transition-colors">
+                        <i class="fas fa-sync-alt mr-1.5"></i>重试获取
+                    </button>
+                </div>`;
+            return;
+        }
+
         if (this.displayData.length === 0) {
             this.updatePagination();
             if (typeof window.unobserveLazyImages === 'function') {
@@ -1403,9 +1437,9 @@ window.LocalMusicManager = {
             const folderIcon = item.folder === 'music' ? '<i class="fas fa-download text-blue-500 mr-1" title="下载目录"></i>' : '<i class="fas fa-hdd text-emerald-500 mr-1" title="缓存目录"></i>';
 
             html += `
-            <div class="grid grid-cols-12 gap-2 md:gap-4 p-3 md:p-2 items-center rounded-xl hover:t-bg-item-hover transition-all t-border-main border-b last:border-b-0 group relative ${isSelected ? 't-bg-item-hover ring-1 ring-emerald-500/30' : ''}" data-lm-row-index="${index}">
+            <div class="flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 py-2 sm:p-2 rounded-xl hover:t-bg-item-hover transition-all t-border-main border-b last:border-b-0 group relative ${isSelected ? 't-bg-item-hover ring-1 ring-emerald-500/30' : ''}" data-lm-row-index="${index}">
                 <!-- # / Batch -->
-                <div class="col-span-1 text-center text-xs font-mono t-text-muted flex-shrink-0 flex items-center justify-center">
+                <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center text-[11px] sm:text-xs font-mono t-text-muted flex items-center justify-center">
                     <div class="${this.batchMode ? 'hidden' : 'block'}">${index + 1}</div>
                     <div class="${this.batchMode ? 'block' : 'hidden'}">
                         <label class="flex items-center justify-center w-full h-full cursor-pointer">
@@ -1416,17 +1450,21 @@ window.LocalMusicManager = {
                 </div>
 
                 <!-- Song & Cover -->
-                <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center min-w-0 pr-2">
+                <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center pr-1 sm:pr-2 cursor-pointer" data-lm-action="play" data-lm-index="${index}">
                     ${coverHtml}
                     <div class="min-w-0 flex-1">
                         <!-- Song Name -->
-                        <div class="font-bold text-sm md:text-base t-text-main truncate group-hover:text-emerald-500 transition-colors cursor-pointer" data-lm-action="play" data-lm-index="${index}">
+                        <div class="font-bold text-sm md:text-base t-text-main truncate group-hover:text-emerald-500 transition-colors">
                             ${safeName}
                         </div>
                         
-                        <!-- Row 2: Singer (mobile only) + Quality badge + Audio specs (desktop only) + Lyric/Cover badges (desktop only) -->
-                        <div data-rating-badges class="text-[11px] md:text-xs t-text-muted mt-0.5 flex items-center gap-1.5 min-w-0 flex-nowrap">
-                            <span class="sm:hidden font-medium text-emerald-600/80 truncate max-w-[105px] xs:max-w-[140px] shrink min-w-0" title="${safeSinger}">${safeSinger}</span>
+                        <!-- Mobile Singer Line -->
+                        <div class="sm:hidden text-[11px] font-medium text-emerald-600/80 truncate mt-0.5 leading-tight" title="${safeSinger}">
+                            ${safeSinger}
+                        </div>
+
+                        <!-- Row 2: Quality badge + Audio specs (desktop only) + Lyric/Cover badges (desktop only) -->
+                        <div data-rating-badges class="text-[11px] md:text-xs t-text-muted mt-0.5 flex items-center gap-1.5 min-w-0 flex-nowrap overflow-hidden">
                             <span class="px-1.5 py-0.5 rounded text-[9px] border t-border-main ${qualityClass} shrink-0 leading-none font-medium">${this.escapeHtml(qualityName || '标准')}</span>
                             ${item.bitrate ? `<span class="text-[10px] opacity-60 font-mono hidden sm:inline-block shrink-0">${Math.round(item.bitrate)}kbps</span>` : ''}
                             ${item.sampleRate ? `<span class="text-[10px] opacity-60 font-mono hidden sm:inline-block shrink-0">${(item.sampleRate / 1000).toFixed(1)}kHz</span>` : ''}
@@ -1499,7 +1537,7 @@ window.LocalMusicManager = {
                 </div>
 
                 <!-- Action Button -->
-                <div class="col-span-4 sm:col-span-2 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 md:gap-2">
+                <div class="flex-shrink-0 sm:col-span-2 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 md:gap-2">
                     <div class="hidden lg:block text-xs text-right pr-2 font-mono t-text-muted shrink-0 mr-1">
                         ${formatSize(item.size)}
                     </div>
@@ -1510,22 +1548,22 @@ window.LocalMusicManager = {
                         </button>
                     ` : ''}
                     <button data-lm-action="play" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-emerald-500 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="播放">
+                            class="hidden sm:flex w-7 h-7 items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-emerald-500 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="播放">
                         <i class="fas fa-play text-[10px] ml-0.5"></i>
                     </button>
                     <!-- Download -->
                     <button data-lm-action="download" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-blue-500 hover:border-blue-300 transition-all shadow-sm shrink-0" title="下载 / 保存到设备">
+                            class="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-main hover:text-blue-500 hover:border-blue-300 transition-all shadow-sm shrink-0" title="下载 / 保存到设备">
                         <i class="fas fa-download text-[10px]"></i>
                     </button>
                     <button data-lm-action="playlist" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main text-emerald-500 hover:bg-emerald-50 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="添加到歌单">
+                            class="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main text-emerald-500 hover:bg-emerald-50 hover:border-emerald-300 transition-all shadow-sm shrink-0" title="添加到歌单">
                         <i class="fas fa-plus text-[10px]"></i>
                     </button>
                     <!-- Deletion from single operations -->
                     ${(!this.isCustomDirMode || !!window.userAllowOperateCustomDir) ? `
                     <button data-lm-action="delete" data-lm-index="${index}"
-                            class="w-7 h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-muted hover:text-red-500 hover:border-red-300 transition-all shadow-sm shrink-0" title="删除">
+                            class="w-6 h-6 sm:w-7 sm:h-7 flex items-center justify-center rounded-full t-bg-main border t-border-main t-text-muted hover:text-red-500 hover:border-red-300 transition-all shadow-sm shrink-0" title="删除">
                         <i class="far fa-trash-alt text-[10px]"></i>
                     </button>
                     ` : ''}
@@ -1820,6 +1858,7 @@ window.LocalMusicManager = {
             url: localMusicBrowseUrl(`/api/music/cache/file/${encodeURIComponent(username)}/${encodeURIComponent(d.filename)}?folder=${d.folder}`),
             pic: localMusicBrowseUrl(`/api/music/cache/cover?filename=${encodeURIComponent(d.filename)}&user=${encodeURIComponent(username)}`),
             isLocal: true,
+            folder: d.folder,
             // 附加本地文件定位信息，供 fetchLyric 读取内嵌歌词（未关联歌曲时优先使用）
             _localFilename: d.filename,
             _localFolder: d.folder || 'cache',
@@ -1956,7 +1995,8 @@ window.LocalMusicManager = {
             try {
                 // If single_song_ops exposes requestServerLyricCache
                 if (typeof window.requestServerLyricCache === 'function') {
-                    const synced = await window.requestServerLyricCache(item.songInfo, item.quality, true);
+                    const songPayload = item.folder ? { ...item.songInfo, folder: item.folder } : item.songInfo;
+                    const synced = await window.requestServerLyricCache(songPayload, item.quality, true);
                     if (!synced) {
                         fail++;
                         continue;

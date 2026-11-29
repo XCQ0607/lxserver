@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { getUserDirname } from '@/user'
 import { getUserConfig } from '@/user/data'
+import { readSubsonicData, subsonicFilePath, withSubsonicLock } from '../music/subsonicStore'
 
 /**
  * 「我的评分」快照（第三种备份类型）。
@@ -34,29 +35,18 @@ interface RatingSnapshotInfo {
   imported: string[]
 }
 
-const metaLocks = new Map<string, Promise<unknown>>()
-
 /**
- * 同一用户 subsonic-meta.json 的「读-改-写」串行化锁。
+ * 同一用户 subsonic.json 的「读-改-写」串行化锁。
  * 避免 handleSetRating / handleStar / syncDislikeToRating 并发写同一文件互相覆盖。
  */
 export function withMetaLock<T>(username: string, task: () => Promise<T>): Promise<T> {
-    const prev = metaLocks.get(username) ?? Promise.resolve()
-    const run = (): Promise<T> => task()
-    // 前一个任务无论成功还是失败都要继续，避免一次异常卡死整条队列
-    const next = prev.then(run, run)
-    const tail = next.then(() => undefined, () => undefined)
-    metaLocks.set(username, tail)
-    tail.then(() => {
-        if (metaLocks.get(username) === tail) metaLocks.delete(username)
-    })
-    return next
+    return withSubsonicLock(username, task)
 }
 
 const emptyMeta = (): RatingMeta => ({ starredAlbums: [], starredArtists: [], starredArtistNames: [], ratings: {} })
 
 const userDir = (username: string) => path.join(global.lx.userPath, getUserDirname(username))
-const metaPath = (username: string) => path.join(userDir(username), 'subsonic-meta.json')
+const metaPath = (username: string) => subsonicFilePath(username)
 const ratingDir = (username: string) => path.join(userDir(username), 'rating')
 const snapshotDir = (username: string) => path.join(ratingDir(username), 'snapshot')
 const infoPath = (username: string) => path.join(ratingDir(username), 'snapshotInfo.json')
@@ -98,11 +88,9 @@ export function exportRatingBackup(username: string): RatingMeta & { type: strin
   recoverRatingTransaction(userDir(username))
   const meta = readMeta(username)
   let catalog = {}
-  let tracks: any[] = []
   const catalogFile = path.join(ratingDir(username), 'songs.json')
   if (fs.existsSync(catalogFile)) catalog = JSON.parse(fs.readFileSync(catalogFile, 'utf8'))
-  const registryFile = path.join(userDir(username), 'subsonic-local-registry.json')
-  if (fs.existsSync(registryFile)) tracks = Object.values(JSON.parse(fs.readFileSync(registryFile, 'utf8')).tracks || {})
+  const tracks: any[] = Object.values(readSubsonicData(username).localRegistry?.tracks || {})
   return { ...meta, type: 'lxRating_v1', restorePolicy: 'ratings-and-descriptions-current-links', ratingCatalog: sanitizeRatingCatalog(catalog),
     localLinks: [...new Map(tracks.map(t => [t.id, { id: t.id, filename: t.filename, platformId: t.platformId }])).values()] }
 }
@@ -126,12 +114,14 @@ const readMeta = (username: string): RatingMeta => {
   const file = metaPath(username)
   if (!fs.existsSync(file)) return emptyMeta()
   try {
-    const data = validateRatingStorage(JSON.parse(fs.readFileSync(file, 'utf8')))
+    const full = readSubsonicData(username)
+    if (!full.meta) return emptyMeta()
+    const data = validateRatingStorage(full.meta)
     const catalogFile = path.join(ratingDir(username), 'songs.json')
     const catalog = fs.existsSync(catalogFile) ? JSON.parse(fs.readFileSync(catalogFile, 'utf8')) : {}
     const before = JSON.stringify(data), beforeCatalog = JSON.stringify(catalog)
     const changes = planRatingMigration(userDir(username), data, catalog)
-    if (JSON.stringify(data) !== before) changes.set(file, JSON.stringify(data))
+    if (JSON.stringify(data) !== before) changes.set(file, JSON.stringify({ ...full, meta: data }))
     if (JSON.stringify(catalog) !== beforeCatalog) changes.set(catalogFile, JSON.stringify(catalog))
     commitRatingFiles(userDir(username), changes)
     return normalizeMeta(data)
@@ -261,10 +251,11 @@ export const restoreRatingSnapshot = async (username: string, id: string): Promi
       const from = current.ratings[key] || 0, to = meta.ratings[key] || 0
       if (from !== to) history[key] = [...(history[key] || []), { from, to, channel: 'snapshot-restore', at: Date.now(), snapshotId: id }].slice(-30)
     }
+    const full = readSubsonicData(username)
     const restored = { ...current, ratings: { ...meta.ratings }, ratingOrigins: { ...(meta.ratingOrigins || {}) }, ratingHistory: history }
     const changes = planRatingMigration(dir, restored, catalog)
     changes.set(catalogFile, JSON.stringify(catalog))
-    changes.set(metaPath(username), JSON.stringify(restored))
+    changes.set(metaPath(username), JSON.stringify({ ...full, meta: restored }))
     commitRatingFiles(dir, changes)
 
   }))

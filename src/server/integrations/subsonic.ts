@@ -10,7 +10,7 @@ import { getUserSpace, getUserDirname, getUserConfig } from '@/user'
 import { createRatingSnapshot, withMetaLock } from '../rating/ratingSnapshot'
 import { callUserApiGetMusicUrl } from '@/server/sources/userApi'
 import { downloadAndCache, checkCache, serveCacheFile, getFileName, getCacheDir } from '@/server/music/fileCache'
-import { resolveOpenlistCacheEntry } from '@/server/openlist/openlistBackup'
+import { resolveOpenlistCacheEntry, onSongPlayed, onExplicitDownload } from '@/server/openlist/openlistBackup'
 import {
     getSingerPic, getSingerDetail, getSingerMid, nameSimilarity,
     resolveSingerSources, getOrderedSingerSources, normalizeName as normalizeSingerName,
@@ -28,6 +28,8 @@ import { fetchGenres, fetchRadios, fetchPlaylistsByGenre, fetchRadioSongs, fetch
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
 import { getCustomMusicDir } from '@/server/music/customMusicManager'
+import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
+import { readSubsonicData, subsonicFilePath, updateSubsonicField } from '@/server/music/subsonicStore'
 import { checkLyricCache } from '@/server/music/fileCache'
 import { parseLyrics } from '@/utils/lrcTool'
 import type { LocalTrack } from '@/server/music/subsonicLocal'
@@ -236,13 +238,15 @@ const ICY_META_INTERVAL = 16000 // 标准 ICY 元数据间隔 16KB
 
 function safeRedirect(res: http.ServerResponse, targetUrl: string, extraHeaders?: Record<string, string | number>) {
     let loc = String(targetUrl || '').trim()
-    try {
-        if (/^https?:\/\//i.test(loc)) {
-            // 避免 encodeURI 对已编码的 URL 进行二次转义（如 %20 -> %2520）破坏上游签名参数
-            loc = encodeURI(decodeURI(loc))
+    // 纯 ASCII 的 URL 必须原样透传：直链 query 里通常已带签名(AWS4 X-Amz-Signature、云盘 token 等)，
+    // 任何 encodeURI/decodeURI 往返都会改写已转义序列(%3B -> %253B、%2B -> %252B)，导致上游签名校验失败(403)。
+    // 只有含非 ASCII 字符时才需要编码，否则 Node 的 writeHead 会因 header 非 latin1 报错。
+    if (/[^\x20-\x7E]/.test(loc)) {
+        try {
+            loc = encodeURI(loc)
+        } catch {
+            // fallback to raw
         }
-    } catch {
-        // fallback to raw
     }
     res.writeHead(302, {
         Location: loc,
@@ -476,7 +480,7 @@ function normalizeSubsonicName(name: string): string {
 }
 
 export function getSubsonicMetaFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-meta.json')
+    return subsonicFilePath(username)
 }
 
 export function readSubsonicMeta(username: string): SubsonicMeta {
@@ -487,13 +491,9 @@ export function readSubsonicMeta(username: string): SubsonicMeta {
 
 export function writeSubsonicMeta(username: string, meta: SubsonicMeta) {
     try {
-        const filePath = getSubsonicMetaFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
-        fs.writeFileSync(filePath + '.meta.tmp', JSON.stringify(meta), 'utf8')
-        fs.renameSync(filePath + '.meta.tmp', filePath)
+        updateSubsonicField(username, 'meta', meta)
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-meta.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (meta):', e)
         throw e
     }
 }
@@ -506,6 +506,12 @@ export function writeSubsonicMeta(username: string, meta: SubsonicMeta) {
 export interface ScrobbleEntry {
     id: string
     time: number
+    /**
+     * 是否是「完成播放」上报（submission=true）。
+     * 起播上报（submission=false）不写该字段，因此旧记录天然表现为「未完成」。
+     * 备份侧可据此区分「听了一下」和「听完」，见 openlist.onlyPlayedCompleted。
+     */
+    completed?: boolean
 }
 
 /** 播放队列状态（savePlayQueue / getPlayQueue 跨设备续播用） */
@@ -531,98 +537,68 @@ export interface BookmarkEntry {
 const MAX_SCROBBLES = 2000
 const MAX_QUEUE_IDS = 1000
 
-function getScrobbleFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-scrobbles.json')
-}
-
-function getPlayQueueFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-playqueue.json')
-}
-
 export function readScrobbles(username: string): ScrobbleEntry[] {
     try {
-        const filePath = getScrobbleFilePath(username)
-        if (fs.existsSync(filePath)) {
-            const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-            if (Array.isArray(data)) return data.filter(it => it && typeof it.id === 'string')
-        }
+        const data = readSubsonicData(username).scrobbles
+        if (Array.isArray(data)) return data.filter(it => it && typeof it.id === 'string')
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to read subsonic-scrobbles.json:', e)
+        subsonicLog.error('[Subsonic] Failed to read subsonic.json (scrobbles):', e)
     }
     return []
 }
 
 export function writeScrobbles(username: string, list: ScrobbleEntry[]) {
     try {
-        const filePath = getScrobbleFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
         // 只保留最近若干条，避免长期运行后文件无限增长
         const trimmed = list.length > MAX_SCROBBLES ? list.slice(list.length - MAX_SCROBBLES) : list
-        fs.writeFileSync(filePath, JSON.stringify(trimmed), 'utf8')
+        updateSubsonicField(username, 'scrobbles', trimmed)
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-scrobbles.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (scrobbles):', e)
     }
 }
 
 export function readPlayQueue(username: string): PlayQueueState | null {
     try {
-        const filePath = getPlayQueueFilePath(username)
-        if (fs.existsSync(filePath)) {
-            const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-            if (data && Array.isArray(data.ids)) return data as PlayQueueState
-        }
+        const data = readSubsonicData(username).playqueue
+        if (data && Array.isArray(data.ids)) return data as PlayQueueState
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to read subsonic-playqueue.json:', e)
+        subsonicLog.error('[Subsonic] Failed to read subsonic.json (playqueue):', e)
     }
     return null
 }
 
 export function writePlayQueue(username: string, state: PlayQueueState) {
     try {
-        const filePath = getPlayQueueFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
-        fs.writeFileSync(filePath, JSON.stringify({ ...state, ids: state.ids.slice(0, MAX_QUEUE_IDS) }), 'utf8')
+        updateSubsonicField(username, 'playqueue', { ...state, ids: state.ids.slice(0, MAX_QUEUE_IDS) })
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-playqueue.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (playqueue):', e)
     }
-}
-
-function getBookmarkFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-bookmarks.json')
 }
 
 export function readBookmarks(username: string): BookmarkEntry[] {
     try {
-        const filePath = getBookmarkFilePath(username)
-        if (fs.existsSync(filePath)) {
-            const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-            if (Array.isArray(data)) {
-                return data
-                    .filter(it => it && typeof it.id === 'string')
-                    .map(it => ({
-                        id: it.id,
-                        position: Math.max(0, Math.floor(Number(it.position) || 0)),
-                        comment: typeof it.comment === 'string' ? it.comment : '',
-                        created: Number(it.created) || Date.now(),
-                    }))
-            }
+        const data = readSubsonicData(username).bookmarks
+        if (Array.isArray(data)) {
+            return data
+                .filter(it => it && typeof it.id === 'string')
+                .map(it => ({
+                    id: it.id,
+                    position: Math.max(0, Math.floor(Number(it.position) || 0)),
+                    comment: typeof it.comment === 'string' ? it.comment : '',
+                    created: Number(it.created) || Date.now(),
+                }))
         }
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to read subsonic-bookmarks.json:', e)
+        subsonicLog.error('[Subsonic] Failed to read subsonic.json (bookmarks):', e)
     }
     return []
 }
 
 export function writeBookmarks(username: string, list: BookmarkEntry[]) {
     try {
-        const filePath = getBookmarkFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
-        fs.writeFileSync(filePath, JSON.stringify(list), 'utf8')
+        updateSubsonicField(username, 'bookmarks', list)
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-bookmarks.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (bookmarks):', e)
     }
 }
 
@@ -6366,6 +6342,21 @@ class SubsonicHandler {
         const id = params.get('id')
         if (!id) return this.sendError(res, 10, 'Required parameter is missing: id', format)
 
+        // [下载识别] 部分客户端（如 Substreamer）的「下载」不调用 /rest/download，而是用裸 OkHttp
+        // 直接拉 stream：UA=okhttp/x.y.z + Accept-Encoding: gzip；播放则走应用自身 HTTP 栈
+        // （UA 带应用名，音流是空 UA + gzip/br），因此不会被误判。识别是内建能力，不设开关；
+        // 是否把文件保存到服务器由 subsonic.saveDownload 决定（默认否）。
+        const downloadUa = String(req.headers['user-agent'] || '')
+        const downloadEnc = String(req.headers['accept-encoding'] || '')
+        const downloadLike = method === 'download' || (
+            /^okhttp\//i.test(downloadUa) &&
+            /\bgzip\b/i.test(downloadEnc)
+        )
+        const saveDownload = global.lx.config['subsonic.saveDownload'] === true
+        if (downloadLike && method !== 'download') {
+            subsonicLog.info(`[Subsonic] 识别为下载请求(stream): ${id} (ua=${downloadUa || '-'}, save=${saveDownload})`)
+        }
+
         // 解析 source 和 songmid
         let source = ''
         let songmid = ''
@@ -6511,6 +6502,10 @@ class SubsonicHandler {
                 const dlName = `${id}.${dlExt}`
                 res.setHeader('Content-Disposition', `attachment; filename="${dlName}"; filename*=UTF-8''${encodeURIComponent(dlName)}`)
             }
+            if (downloadLike && saveDownload) {
+                // 显式下载视为明确留档：即使没有播放记录，也补传该曲已落盘的缓存（openlist.onlyPlayed 下同样生效）
+                try { onExplicitDownload(username, [String(id).replace(/^(al-|ar-|tr-|sg-|mg-)/, '')]) } catch { /* ignore */ }
+            }
 
             // 本地缓存优先播放：受 subsonic.playCacheFirst 开关控制(默认开启)。
             // 按确定性规则探测缓存(精确优先 + cap 内降序, 见 getCacheProbeOrder)，命中即直接回传本地文件；
@@ -6572,9 +6567,21 @@ class SubsonicHandler {
                   return
                 }
                 const delivery = (global.lx.config['subsonic.openlistDelivery'] as string) || 'direct'
-                if (delivery === 'proxy') {
+                // sign：把网盘直链 / 带签名的 OpenList /d/ 地址交给客户端直连（省服务器出向带宽）。
+                // 部分客户端不跟随 302，故先做 Range 0-0 预检，明确不可读(401/403/404/HTML)才降级服务端代理，
+                // 避免出现「客户端拿到死链后每秒重试」的情况。预检超时按既有策略视为不可判定，仍交客户端尝试。
+                let deliveryProxy = delivery === 'proxy'
+                if (delivery === 'sign') {
+                    const probe = await probeAudioUrl(directUrl)
+                    deliveryProxy = probe === 'invalid'
+                    if (deliveryProxy) subsonicLog.warn(`[Subsonic] ${method} OpenList 直链预检失败，降级服务端代理: ${id}`)
+                    else subsonicLog.debug(`[Subsonic] ${method} OpenList sign delivery probe=${probe} for ${id}`)
+                }
+                if (deliveryProxy) {
                   try {
-                    const fwd: Record<string, string> = {}
+                    const fwd: Record<string, string> = {
+                      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                    }
                     if (req.headers.range) fwd['Range'] = String(req.headers.range)
                     // 超时只限制建立响应，不能在播放 30 秒后截断整首音频。
                     const controller = new AbortController()
@@ -6772,20 +6779,28 @@ class SubsonicHandler {
                 //   回源可能把 320k 降级成 192k；若按 result.quality 落盘，本地探测候选(由全局
                 //   subsonic.quality.priority 与请求音质组成)永远不含该实际音质，后续播放无法命中缓存。
                 //   改用请求音质作缓存键后，它天然落在探测候选内，「下载即缓存」才真正成立。
-                // - 下载(download)无论 cacheOnPlay 是否开启都强制落盘；但与可取消的「播放预缓存」分开管理：
-                //   播放预缓存进 subsonicActiveTasks 单用户可取消槽(切歌自动 abort 上一首)，避免连切刷歌堆积带宽；
-                //   下载缓存进独立任务(不进该槽、不被后续下载 abort)，否则连续下载第二首会中断第一首的落盘。
-                if (method === 'download') {
-                    // 下载即缓存：独立任务，强制落盘；不设 abort 槽位，确保批量连续下载每首都能完整写入
-                    void downloadAndCache(musicInfo, result.url, quality, username, undefined, false, true, true, {
-                        requestedSource: source,
-                        downloadSource: source,
-                        sourceName: source,
-                    }).catch((err: any) => {
-                        if (err?.message !== 'Aborted') {
-                            subsonicLog.error('[Subsonic] download cache failed:', err?.message || err)
-                        }
-                    })
+                // - 下载(download)与 cacheOnPlay 相互独立；是否保存到服务器由 subsonic.saveDownload 控制，
+                //   关闭时仍把音频投递给客户端，但既不落 music、也不退回播放预缓存（避免「关了还写 cache」）。
+                // - 落盘的下载与可取消的「播放预缓存」分开管理：播放预缓存进 subsonicActiveTasks
+                //   单用户可取消槽(切歌自动 abort 上一首)，避免连切刷歌堆积带宽；下载缓存进独立任务，
+                //   否则连续下载第二首会中断第一首的落盘。
+                if (downloadLike) {
+                    if (saveDownload) {
+                        // 显式下载与播放缓存分开存放：按 Web 端下载语义写入 music 下载目录，
+                        // 而不是 cache 播放缓存目录，避免被缓存滚动清理误删、也便于备份侧区分。
+                        // 独立任务，强制落盘；不设 abort 槽位，确保批量连续下载每首都能完整写入
+                        void downloadAndCache(musicInfo, result.url, quality, username, undefined, true, true, true, {
+                            requestedSource: source,
+                            downloadSource: source,
+                            sourceName: source,
+                            // 用户显式下载视为明确留档：开启 openlist.onlyPlayed 时不受播放记录限制
+                            explicitDownload: true,
+                        }).catch((err: any) => {
+                            if (err?.message !== 'Aborted') {
+                                subsonicLog.error('[Subsonic] download cache failed:', err?.message || err)
+                            }
+                        })
+                    }
                 } else if (global.lx.config['subsonic.cacheOnPlay'] && username) {
                     // 播放预缓存：可随切歌取消(避免连切刷歌堆积带宽)
                     if (global.lx.config['subsonic.enableDebug']) {
@@ -6942,8 +6957,14 @@ class SubsonicHandler {
             return
         }
 
+        if (req.destroyed || res.destroyed || res.writableEnded) return
+
         const sem = getTranscodeSemaphore(maxConcurrent)
         await sem.acquire()
+        if (req.destroyed || res.destroyed || res.writableEnded) {
+            sem.release()
+            return
+        }
         subsonicLog.info(`[Subsonic] transcode start: target=${maxBitrate}k format=${targetFormat} url=${String(url).slice(0, 60)}`)
 
         // [transcodeOffset] 从指定秒数开始转码（-ss 放在 -i 前做快速定位），用于客户端在转码流里跳转
@@ -7320,6 +7341,11 @@ class SubsonicHandler {
             const list = readScrobbles(username)
             list.push({ id: mediaId, time: Date.now() })
             writeScrobbles(username, list)
+            try {
+                await this.addPlayedSongsToDefaultList(username, [mediaId])
+            } catch (e: any) {
+                subsonicLog.warn('[Subsonic] reportPlayback 自动加入默认列表失败:', e?.message || e)
+            }
         }
 
         subsonicLog.debug(`[Subsonic] reportPlayback: state=${state} mediaId=${mediaId} pos=${positionMs}ms rate=${playbackRate} ignore=${ignoreScrobble} (user=${username})`)
@@ -7393,12 +7419,89 @@ class SubsonicHandler {
             ? (String(Math.floor(parsed)).length >= 13 ? parsed : parsed * 1000)
             : Date.now()
 
+        // [onlyPlayedCompleted] submission=true 表示「完成播放」，写进历史供备份侧区分
+        // 「听了一下就切走」和「完整播完」；起播(false)不写该字段
+        const submissionParam = params.get('submission')
+        const completed = submissionParam != null && /^(true|1)$/i.test(submissionParam)
+
         const list = readScrobbles(username)
-        for (const id of ids) list.push({ id, time: eventTime })
+        for (const id of ids) list.push(completed ? { id, time: eventTime, completed: true } : { id, time: eventTime })
         writeScrobbles(username, list)
+
+        // [onlyPlayed] 播放缓存落盘时可能因未播放被跳过，这里在收到播放上报后补传
+        try { onSongPlayed(username, ids) } catch (e: any) {
+            subsonicLog.warn('[Subsonic] 播放后触发 OpenList 补传失败:', e?.message || e)
+        }
+
+        // [addToDefaultList] 收到有效播放上报后，将歌曲资料加入当前用户的默认列表（与 Web 端逻辑一致）
+        try {
+            await this.addPlayedSongsToDefaultList(username, ids)
+        } catch (e: any) {
+            subsonicLog.warn('[Subsonic] scrobble 自动加入默认列表失败:', e?.message || e)
+        }
 
         subsonicLog.debug(`[Subsonic] scrobble: ${ids.length} 首 (${ids.slice(0, 3).join(', ')}) time=${new Date(eventTime).toISOString()} (user=${username})`)
         return this.sendResponse(res, {}, format)
+    }
+
+    /**
+     * 将 Subsonic 有效播放上报的歌曲资料自动加入当前用户的默认列表（与 Web 端 addToDefaultList 逻辑一致）：
+     * - 仅保存歌曲元数据，不下载/缓存音频文件（不依赖 cacheOnPlay）
+     * - 跳过本地曲库歌曲（local_*）
+     * - 同一歌曲不重复添加；若已存在但不在目标插入端，则移至 top/bottom（遵循 list.addMusicLocationType）
+     * - 默认列表最多保留 200 首
+     */
+    private async addPlayedSongsToDefaultList(username: string, ids: string[]): Promise<void> {
+        if (global.lx.config['subsonic.addToDefaultList'] === false || !username || !ids.length) return
+        if (!readSubsonicPreferences(username).addToDefaultList) return
+        const userSpace = getUserSpace(username)
+        const addMusicLocationType: LX.AddMusicLocationType =
+            getUserConfig(username)['list.addMusicLocationType'] === 'bottom' ? 'bottom' : 'top'
+        const DEFAULT_LIST_MAX_SIZE = 200
+        let changed = false
+
+        for (const rawId of ids) {
+            const id = String(rawId || '').trim()
+            if (!id || isLocalSong(id)) continue
+
+            const currentList = await userSpace.listManage.listDataManage.getListMusics('default')
+            const existingIdx = currentList.findIndex(m => m.id === id)
+            if (existingIdx !== -1) {
+                const alreadyAtTarget =
+                    (addMusicLocationType === 'top' && existingIdx === 0) ||
+                    (addMusicLocationType === 'bottom' && existingIdx === currentList.length - 1)
+                if (alreadyAtTarget) continue
+                const existingMusic = currentList[existingIdx]
+                await userSpace.listManage.listDataManage.listMusicRemove('default', [id])
+                await userSpace.listManage.listDataManage.listMusicAdd('default', [existingMusic], addMusicLocationType)
+                changed = true
+                continue
+            }
+
+            const hit = await this.resolveSongMeta(username, id)
+            if (!hit?.music) {
+                subsonicLog.debug(`[Subsonic] addToDefaultList skipped: metadata not found for ${id} (user=${username})`)
+                continue
+            }
+            await userSpace.listManage.listDataManage.listMusicAdd('default', [hit.music], addMusicLocationType)
+            changed = true
+        }
+
+        if (!changed) return
+
+        const updatedList = await userSpace.listManage.listDataManage.getListMusics('default')
+        if (updatedList.length > DEFAULT_LIST_MAX_SIZE) {
+            const overflow = updatedList.length - DEFAULT_LIST_MAX_SIZE
+            const removeIds = addMusicLocationType === 'bottom'
+                ? updatedList.slice(0, overflow).map(m => m.id)
+                : updatedList.slice(DEFAULT_LIST_MAX_SIZE).map(m => m.id)
+            if (removeIds.length) {
+                await userSpace.listManage.listDataManage.listMusicRemove('default', removeIds)
+            }
+        }
+
+        await userSpace.listManage.createSnapshot()
+        subsonicLog.debug(`[Subsonic] addToDefaultList: updated default list for ${username} (location=${addMusicLocationType})`)
     }
 
     /**

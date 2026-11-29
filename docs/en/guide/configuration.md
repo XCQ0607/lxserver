@@ -69,6 +69,7 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `SUBSONIC_LEADERBOARD_SOURCE` | `subsonic.leaderboardSource` | Subsonic public leaderboard default platform (single platform, e.g., `tx`, `wy`) | `tx` |
 | `SUBSONIC_LYRIC_TRANSLATION` | `subsonic.lyricTranslation` | Include translations in Subsonic lyrics | `true` |
 | `SUBSONIC_CACHE_ON_PLAY` | `subsonic.cacheOnPlay` | Trigger server caching on Subsonic playback (cached to user dir) | `false` |
+| `SUBSONIC_ADD_TO_DEFAULT_LIST` | `subsonic.addToDefaultList` | Allow users to enable "Subsonic playback auto-add to default list" in Web UI (hides setting and disables auto-add when off) | `true` |
 | `SUBSONIC_PLAY_CACHE_FIRST` | `subsonic.playCacheFirst` | Prefer streaming local cached/downloaded files on Subsonic playback (default off, to avoid server egress) | `false` |
 | `SUBSONIC_QUALITY_ENABLED` | `subsonic.quality.enabled` | Enable Subsonic audio quality selection | `true` |
 | `SUBSONIC_QUALITY_PRIORITY` | `subsonic.quality.priority` | Subsonic audio quality priority order (e.g. `flac,320k,128k`) | `flac,320k,128k` |
@@ -78,16 +79,23 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `ARTIST_MAX_FETCH_PAGES` | `artist.maxFetchPages` | Maximum fetch pages for artist tracks | `20` |
 | `CACHE_NAMING_PATTERN` | `cache.namingPattern` | simple, standard, singer_name_quality_album, singer_name, name_singer | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM` | `system.allowUnsafeVM` | Allow VM mode custom source scripts (note security risks) | `false` |
+| `LX_READ_THROUGH_CACHE` | — | Enable server streaming read-through cache; set `0` to disable | `1` (enabled) |
+| `STATIC_PATH` | — | Custom static frontend assets directory | `./public` |
 | `LX_USER_<username>` | `users` | Create account using a password string | — |
 
 Cache cleanup applies only to `cache/` (including subdirectories), never to `music/`. Each user at each location (working directory and data directory) has an independent size quota. Cleanup runs after downloads, on startup, after changing cleanup settings, and every 12 hours. Oldest access/modification time is used; same-name audio and lyrics are grouped, active backups are protected, and indexes/partial files are excluded. Set `cache.maxAgeDays` in config.js or the admin UI (default 14); 0 disables expiration only, not size-based cleanup.
 
+`cache.unplayedMaxAgeDays` (default 7) applies a shorter retention to playback cache that was never played at all — preloaded, probed or streamed-but-never-played files — and evicts them first under size pressure. Any Subsonic scrobble (started or completed) marks the track as played and exempts it, so half-listened songs are not swept early. Users without playback history are unaffected. 0 disables it.
 
 Boolean values are case-insensitive: `true/1/yes/y/on` and `false/0/no/n/off`.
 
 `LX_USER_<username>` accepts a password string. Use user management for advanced account settings; JSON in that environment variable is not an advanced-account configuration format.
 
-Options without environment mappings include `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist` and category proxies `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`. Category proxy `enabled` inherits the global setting when unset, forces direct connection when false and enables that category's proxy when true; an empty category address falls back to the global address.
+Options without environment mappings (configured in the admin UI or `config.js`) include:
+- `proxy.all.auto` (default `true`): smart auto proxy—tries direct connection first and falls back to the configured proxy on timeout/failure.
+- `proxy.cover.auto` (default `true`): smart cover proxy—automatically routes overseas/restricted covers through `/api/music/cover` with caching.
+- `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`: per-category outbound proxy overrides (`enabled` inherits the global switch when unset, forces direct when false, and enables when true; an empty category address falls back to `proxy.all.address`).
+- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), and `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`).
 
 See the [code defaults](https://github.com/XCQ0607/lxserver/blob/main/src/defaultConfig.ts).
 
@@ -104,7 +112,7 @@ See the [code defaults](https://github.com/XCQ0607/lxserver/blob/main/src/defaul
 
 Audio folders are further scoped by account. A temporary browse switch neither moves files nor changes the saved account location.
 
-Keep `subsonic-local-registry.json` and `subsonic-local-state.json` with user data: they preserve local identities, favorites and playlist relationships. They are not disposable audio caches.
+Keep `subsonic.json` with user data: it unifies local identities, favorites, playlist relationships, ratings, and play queues. It is not a disposable audio cache.
 
 Playlist snapshots restore playlists; configuration backups restore configuration. Neither substitutes for audio backups. Configuration backups default to a seven-day retention period under the data directory's `backups/` folder.
 
@@ -205,11 +213,14 @@ These are configuration keys, **not automatically supported uppercase environmen
 | `openlist.username`, `openlist.password` | `''` | Login credentials when not using a token |
 | `openlist.root` | `'/lx_music'` | Path within an existing OpenList mount, not a physical disk path |
 | `openlist.externalUrl` | `''` | External address; empty uses endpoint |
-| `openlist.syncInterval` | `60` | Backup/cache-rule check interval, minutes |
-| `openlist.verifyInterval` | `5` | Background status check interval, minutes; not scheduled full-body SHA-256 verification |
+| `openlist.signExpireHours` | `6` | Signed OpenList `/d/` link expiration in hours; 0 disables expiration, max 720 (requires `openlist.token`) |
+| `openlist.syncInterval` | `60` | Backup/cache-rule check interval, minutes. Event-driven sync additionally has a 5-minute minimum interval |
+| `openlist.verifyInterval` | `5` | Background status check interval, minutes; not scheduled full-body SHA-256 verification. Verified rows are not probed individually on every round |
 | `openlist.historyRetentionDays` | `7` | Cloud history retention, days |
 | `openlist.userBackups` | `'[]'` | Advanced user cache rules as a JSON-array string; edit through the UI |
 | `openlist.includeNonAudio` | `false` | Include existing cache lyrics/artwork; does not change ordinary music scope |
+| `openlist.onlyPlayed` | `false` | Upload only cache files the server saw a playback report for (Subsonic scrobble), excluding preloaded/probed files; explicit client downloads are never filtered; applies to user cache only, not the downloaded music folder |
+| `openlist.onlyPlayedCompleted` | `false` | Strict mode for `onlyPlayed`: only count completed playback (`submission=true`); brief previews do not qualify; legacy history without the flag counts as incomplete |
 | `openlist.playback.enable` | `false` | Allow registered OpenList files as playback fallback; player/Subsonic options also apply |
 
 ```js

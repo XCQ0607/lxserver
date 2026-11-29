@@ -238,13 +238,28 @@ Version and build fingerprint identify the running build, for example `v2.1.4 ·
 <p align="center"><img src="md/player.png" width="800" alt="Web player"></p>
 <p align="center"><img src="md/controller.png" width="800" alt="Playback controls"></p>
 
-### Search and discovery
+### Discover, Radar and MV playback
 
-Search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`) and Migu (`mg`). Choose a platform or use aggregation where supported. Artist, album and playlist search availability varies by platform.
+The web player includes a **Discover** page that streams multi-platform recommendations and charts via SSE (`/api/music/discover/stream`):
 
-Single-source song search fetches results serially on the server and paginates the received list locally. Upstream depth limits and server budgets mean the received count may differ from a platform's reported total.
+- **Platforms and sections**: Aggregates `tx`, `wy`, `kg`, `kw`, `mg` alongside Qishui Music (`qishui`), YouTube Music (`ytm`), Apple Music, Deezer, and ListenBrainz across Featured Banners, New Songs, Playlists, Scene Radio, New Albums & Podcasts, Artists, MV Featured, and Toplist Overview.
+- **Cross-platform conversion and Radar**: Tracks from platforms without a built-in playback SDK (such as Qishui or YouTube Music) are automatically matched to playable sources on playback or collection; Personalized Radar generates recommendations from playlist or track seeds.
+- **Qishui Music profile**: Enable in player settings to switch between an anonymous device and a bound Qishui account (QR login), toggle Scene Radio roaming preferences (`familiar` / `explore`), and sync likes or dislikes back to Qishui.
+- **Multi-platform MV playback**: Resolves and plays music videos across `wy`, `tx`, `kg`, `kw`, and `mg`. Tracks with available MVs display an `MV` badge; the built-in player supports resolution switching (up to 4K), multi-version selection, and HLS proxying.
 
-Metadata search and audio resolution are separate: platforms provide search data, while custom source scripts resolve playback links. Finding a track does not guarantee a playable URL at every quality.
+<p align="center"><img src="md/discover.png" width="800" alt="Discover Music"></p>
+<p align="center">
+  <img src="md/discover-radar.png" width="400" alt="Personalized Radar and Scene Radio">
+  <img src="md/qishui-column.png" width="400" alt="Qishui Music Column">
+</p>
+<p align="center"><img src="md/mv-player.png" width="800" alt="Multi-platform MV Player"></p>
+
+### Search and aggregation
+
+Search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`), and Migu (`mg`). **Songs, artists, and albums** all support single-platform search and aggregate mode across all five platforms.
+
+- **Aggregate display and smart source selection**: Enabled by default to merge identical songs, artists, and albums across platforms with draggable primary-platform priority. Click a platform tag or `+N` badge on merged items to inspect all platform versions. Playback and downloads check local/cross-platform caches first, then select a source by target quality, source support, historical success rate, and latency.
+- **Pagination and resolution**: Single-source song search fetches results serially on the server and paginates the received list locally; upstream depth limits and server budgets mean the received count may differ from a platform's reported total. Metadata search and audio resolution are separate—if a track appears in search but fails to play, check custom sources, quality, smart proxy, and network logs.
 
 <p align="center"><img src="md/search.png" width="800" alt="Music search"></p>
 <p align="center">
@@ -252,9 +267,15 @@ Metadata search and audio resolution are separate: platforms provide search data
   <img src="md/singer.png" width="400" alt="Artist details">
 </p>
 
-### Playlists, favorites and queue
+### Playlists, favorites, leaderboards and queue
 
-Manage personal playlists, favorite artists/albums, online playlists, leaderboards and queue order. Personal data belongs to the signed-in account; public favorites have separate visibility and access settings. Editing a personal sync playlist changes synchronized data. Browsing a platform leaderboard does not automatically import it into your playlists.
+Manage personal playlists, favorite artists/albums, online playlists, leaderboards, track ratings, and queue order. Personal data belongs to the signed-in account; public favorites have separate visibility and access settings.
+
+- **Pinned leaderboards**: Pin frequently used charts to the top of a platform's leaderboard list, or pin directly from **Discover → Toplist Overview**.
+- **Subsonic playback sync**: When enabled by the admin and toggled on in **Settings → Logic**, valid Subsonic play reports automatically append track metadata to your personal default playlist without downloading audio.
+- **Direct playback from Download / Cache drawers**: Play completed items directly from the download or cache management panels, or configure desktop external players (PotPlayer / VLC / IINA).
+
+Editing a personal sync playlist changes synchronized data. Browsing a platform leaderboard does not automatically import it into your playlists.
 
 <p align="center">
   <img src="md/musiclist.png" width="400" alt="Playlist discovery">
@@ -336,7 +357,7 @@ For scripts, use the personal Token management UI to create, name, expire, disab
 
 Audio folders are further scoped by account. A temporary browse switch neither moves files nor changes the saved account location.
 
-Keep `subsonic-local-registry.json` and `subsonic-local-state.json` with user data: they preserve local identities, favorites and playlist relationships. They are not disposable audio caches.
+Keep `subsonic.json` with user data: it unifies local identities, favorites, playlist relationships, ratings, and play queues. It is not a disposable audio cache.
 
 Playlist snapshots restore playlists; configuration backups restore configuration. Neither substitutes for audio backups. Configuration backups default to a seven-day retention period under the data directory's `backups/` folder.
 
@@ -450,6 +471,7 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `SUBSONIC_LEADERBOARD_SOURCE` | `subsonic.leaderboardSource` | Subsonic public leaderboard default platform (single platform, e.g., `tx`, `wy`) | `tx` |
 | `SUBSONIC_LYRIC_TRANSLATION` | `subsonic.lyricTranslation` | Include translations in Subsonic lyrics | `true` |
 | `SUBSONIC_CACHE_ON_PLAY` | `subsonic.cacheOnPlay` | Trigger server caching on Subsonic playback (cached to user dir) | `false` |
+| `SUBSONIC_ADD_TO_DEFAULT_LIST` | `subsonic.addToDefaultList` | Allow users to enable "Subsonic playback auto-add to default list" in Web UI (hides setting and disables auto-add when off) | `true` |
 | `SUBSONIC_PLAY_CACHE_FIRST` | `subsonic.playCacheFirst` | Prefer streaming local cached/downloaded files on Subsonic playback (default off, to avoid server egress) | `false` |
 | `SUBSONIC_QUALITY_ENABLED` | `subsonic.quality.enabled` | Enable Subsonic audio quality selection | `true` |
 | `SUBSONIC_QUALITY_PRIORITY` | `subsonic.quality.priority` | Subsonic audio quality priority order (e.g. `flac,320k,128k`) | `flac,320k,128k` |
@@ -459,13 +481,20 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `ARTIST_MAX_FETCH_PAGES` | `artist.maxFetchPages` | Maximum fetch pages for artist tracks | `20` |
 | `CACHE_NAMING_PATTERN` | `cache.namingPattern` | simple, standard, singer_name_quality_album, singer_name, name_singer | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM` | `system.allowUnsafeVM` | Allow VM mode custom source scripts (note security risks) | `false` |
+| `LX_READ_THROUGH_CACHE` | — | Enable server streaming read-through cache; set `0` to disable | `1` (enabled) |
+| `STATIC_PATH` | — | Custom static frontend assets directory | `./public` |
 | `LX_USER_<username>` | `users` | Create account using a password string | — |
 
 Boolean values are case-insensitive: `true/1/yes/y/on` and `false/0/no/n/off`.
 
 `LX_USER_<username>` accepts a password string. Use user management for advanced account settings; JSON in that environment variable is not an advanced-account configuration format.
 
-Options without environment mappings include `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist` and category proxies `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`. Category proxy `enabled` inherits the global setting when unset, forces direct connection when false and enables that category's proxy when true; an empty category address falls back to the global address.
+Options without environment mappings (configured in the admin UI or `config.js`) include:
+- `proxy.all.auto` (default `true`): smart auto proxy—tries direct connection first and falls back to the configured proxy on timeout/failure.
+- `proxy.cover.auto` (default `true`): smart cover proxy—automatically routes overseas/restricted covers through `/api/music/cover` with caching.
+- `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`: per-category outbound proxy overrides (`enabled` inherits the global switch when unset; empty address falls back to `proxy.all.address`).
+- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), and `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`).
+- `openlist.onlyPlayed`, `openlist.onlyPlayedCompleted`, `openlist.signExpireHours` (default `6`), and `cache.unplayedMaxAgeDays` (default `7`).
 
 See the [configuration guide](docs/en/guide/configuration.md) and [code defaults](src/defaultConfig.ts).
 

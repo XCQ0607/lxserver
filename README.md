@@ -256,13 +256,29 @@ Subsonic 本地曲库按当前账号的持久化存储设置读取音乐和缓�
 <p align="center"><img src="md/player.png" width="800" alt="Web 播放器主界面"></p>
 <p align="center"><img src="md/controller.png" width="800" alt="播放控制栏"></p>
 
+### 发现音乐、衍生雷达与 MV 播放
+
+Web 播放器提供「发现」页面，聚合多平台推荐与榜单内容，支持通过 SSE 流式加载（`/api/music/discover/stream`）分块渲染：
+
+- **覆盖平台与内容**：整合 `tx`、`wy`、`kg`、`kw`、`mg` 与汽水音乐（`qishui`）、YouTube Music（`ytm`）、Apple Music、Deezer、ListenBrainz，提供精选海报、新歌速递、精选歌单、场景电台、新碟播客、歌手广场、MV 精选与榜单速览。
+- **跨平台转源与衍生雷达**：对于无内置音源 SDK 的平台（如汽水音乐、YouTube Music 等），点击播放或收藏时自动按优先级在可播放平台匹配同曲目；支持以歌单或单曲为种子生成个性化推荐。
+- **汽水音乐用户画像**：在播放器设置中开启后，可在「匿名设备」与「汽水账号」（扫码绑定）间切换，在场景电台中使用「汽水私人漫游」（熟悉 / 尝鲜模式），并支持将收藏或不喜欢操作同步回传至汽水音乐。
+- **全平台 MV 播放**：支持 `wy`、`tx`、`kg`、`kw`、`mg` 歌曲 MV 解析与播放。列表与播放栏在存在 MV 时显示 `MV` 徽章，内置播放器支持多清晰度切换（最高 4K）、同曲多版本切换及 HLS 代理播放。
+
+<p align="center"><img src="md/discover.png" width="800" alt="发现音乐"></p>
+<p align="center">
+  <img src="md/discover-radar.png" width="400" alt="衍生雷达与场景电台">
+  <img src="md/qishui-column.png" width="400" alt="汽水音乐专栏">
+</p>
+<p align="center"><img src="md/mv-player.png" width="800" alt="全平台 MV 播放"></p>
+
 ### 搜索、歌手与专辑
 
-在线搜索使用酷我（`kw`）、酷狗（`kg`）、QQ 音乐（`tx`）、网易云（`wy`）和咪咕（`mg`）等平台数据。可以按单个平台搜索，也可以在支持的搜索类型中使用聚合模式。
+在线搜索使用酷我（`kw`）、酷狗（`kg`）、QQ 音乐（`tx`）、网易云（`wy`）和咪咕（`mg`）等平台数据，**歌曲、歌手、专辑**均已支持上述全平台单源检索与聚合模式。
 
-单源歌曲搜索由服务端连续获取结果，前端在收到的列表中分页。平台可能限制结果深度，服务端也设有页数和耗时预算，因此页面显示的结果数不一定等于平台自报总数。歌手、专辑和歌单等搜索类型的支持情况随平台而异。
-
-搜索到歌曲信息与取得可播放链接是两个步骤：前者来自音乐平台检索，后者由自定义音源解析。因此，能搜到歌曲但无法播放时，应先检查自定义源、音质和网络请求，而不是反复清空搜索结果。
+- **聚合显示与智能选源**：默认开启聚合显示，自动合并不同平台上的同一首歌曲、歌手或专辑，并支持拖动调整主平台展示优先级；点击合并条目的平台标签或 `+N` 徽章可打开多平台版本弹窗。播放或下载时优先命中本地/跨平台同名缓存，再按音质、解析源支持、历史成功率与耗时自动选源。
+- **分页与检索边界**：单源歌曲搜索由服务端连续获取结果，前端在收到的列表中分页。平台可能限制结果深度，服务端也设有页数和耗时预算，因此页面显示的结果数不一定等于平台自报总数。
+- **检索与解析分离**：搜索到歌曲信息与取得可播放链接是两个步骤：前者来自音乐平台检索，后者由自定义音源解析。能搜到歌曲但无法播放时，应先检查自定义源、音质、智能代理和网络请求，而不是反复清空搜索结果。
 
 <p align="center"><img src="md/search.png" width="800" alt="多源搜索"></p>
 <p align="center">
@@ -270,9 +286,13 @@ Subsonic 本地曲库按当前账号的持久化存储设置读取音乐和缓�
   <img src="md/singer.png" width="400" alt="歌手详情">
 </p>
 
-### 歌单、收藏与播放队列
+### 歌单、收藏、排行榜与播放队列
 
-播放器支持个人歌单、收藏歌手与专辑、平台歌单、排行榜，以及播放队列调整。个人数据归属于登录账号；公开收藏是否显示和允许访问，由后台公共权限控制。
+播放器支持个人歌单、收藏歌手与专辑、平台歌单、排行榜、歌曲评分，以及播放队列调整。个人数据归属于登录账号；公开收藏是否显示和允许访问，由后台公共权限控制。
+
+- **固定排行榜**：可将常用平台榜单固定到排行榜列表顶部，也可从「发现 → 榜单速览」直达并固定。
+- **Subsonic 播放同步**：在后台开启权限且用户在播放器「设置 → 逻辑」中启用后，Subsonic 的有效播放上报会自动将歌曲元数据加入个人「默认列表」（不下载音频）。
+- **下载与缓存面板直接播放**：在下载管理与缓存管理抽屉中可直接将已完成条目加入队列播放，桌面端也可配置调用 PotPlayer / VLC / IINA 播放。
 
 平台歌单与用户自己的同步歌单用途不同。对个人歌单的增删会影响同步数据；浏览平台榜单不会把整个榜单自动写入个人歌单。
 
@@ -375,7 +395,7 @@ Chromecast 支持具备 Cast 能力的桌面/Android Chromium 浏览器，需要
 
 音频目录内还会按账号隔离文件，实际路径可在界面或目录接口中查看。网页临时浏览其他位置不会自动迁移文件，也不会更改账号持久化的存储选择。
 
-Subsonic 用户目录中的 `subsonic-local-registry.json` 和 `subsonic-local-state.json` 保存本地歌曲身份、收藏及歌单关系，迁移时应保留，不能当作可随意删除的临时缓存。
+Subsonic 用户目录中的 `subsonic.json` 统一保存本地歌曲身份、收藏、歌单关系、评分及播放队列等状态，迁移时应保留，不能当作可随意删除的临时缓存。
 
 ### 快照、配置备份与云端备份
 
@@ -495,6 +515,7 @@ docker compose logs --tail=100
 | `SUBSONIC_LEADERBOARD_SOURCE`              | `subsonic.leaderboardSource`               | Subsonic 公开排行榜默认音源平台 (仅支持单选, 如 `tx`, `wy` 等)                                 | `tx`               |
 | `SUBSONIC_LYRIC_TRANSLATION`               | `subsonic.lyricTranslation`                | Subsonic 歌词中是否包含翻译                                                                        | `true`             |
 | `SUBSONIC_CACHE_ON_PLAY`                   | `subsonic.cacheOnPlay`                     | Subsonic 播放时是否触发服务器自动缓存保存 (落盘到用户目录)                                         | `false`            |
+| `SUBSONIC_ADD_TO_DEFAULT_LIST`             | `subsonic.addToDefaultList`                | 是否开启 Subsonic 播放加入默认列表权限（关闭后用户前端隐藏该设置且不再自动收录）                  | `true`             |
 | `SUBSONIC_PLAY_CACHE_FIRST`                | `subsonic.playCacheFirst`                  | Subsonic 播放时是否优先使用服务器已有的本地缓存/下载文件直接传输(默认关闭,避免服务器自担出向流量) | `false`            |
 | `SUBSONIC_QUALITY_ENABLED`                 | `subsonic.quality.enabled`                 | Subsonic 是否开启音质优选                                                                          | `true`             |
 | `SUBSONIC_QUALITY_PRIORITY`                | `subsonic.quality.priority`                | Subsonic 音质优选优先级列表 (如 `flac,320k,128k`)                                                | `flac,320k,128k`   |
@@ -504,6 +525,8 @@ docker compose logs --tail=100
 | `ARTIST_MAX_FETCH_PAGES`                   | `artist.maxFetchPages`                     | 歌手歌曲最大抓取页数                                                                               | `20`               |
 | `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM`                   | `system.allowUnsafeVM`                     | 是否允许运行 VM 模式自定义源脚本 (需注意安全风险)                                                  | `false`            |
+| `LX_READ_THROUGH_CACHE`                    | -                                          | 服务端流式读穿缓存开关，设为 `0` 关闭                                                              | `1` (开启)         |
+| `STATIC_PATH`                              | -                                          | 自定义静态前端资源目录路径                                                                         | `./public`         |
 | `LX_USER_<用户名>`                         | `users` 数组                               | 快速添加用户，值为该用户的密码 (如 `LX_USER_test=123`)                                           | -                    |
 
 布尔值不区分大小写，开启可用 `true/1/yes/y/on`，关闭可用 `false/0/no/n/off`。
@@ -516,12 +539,16 @@ docker compose logs --tail=100
 
 | 配置项 | 说明 |
 | --- | --- |
-| `subsonic.standalone` | 是否启用 Subsonic 独立监听，默认 false |
-| `subsonic.localPlaylist` | 是否返回本地歌曲只读歌单，默认 true |
-| `subsonic.customPlaylist` | 是否单独返回自定义目录歌单，默认 true，依赖本地歌单开关及账号目录权限 |
-| `proxy.music.*` | 音乐平台请求代理 |
-| `proxy.customSource.*` | 自定义源请求代理 |
-| `proxy.app.*` | 应用功能请求代理 |
+| `proxy.all.auto` | 智能自动代理，直连优先并在超时/失败时自动切代理重试，默认 `true` |
+| `proxy.cover.auto` | 智能代理封面，海外/受限封面自动走服务端 `/api/music/cover` 缓存代理，默认 `true` |
+| `proxy.music.*`、`proxy.customSource.*`、`proxy.app.*` | 分类出站代理开关与独立地址 |
+| `subsonic.standalone` | 是否启用 Subsonic 独立监听，默认 `false` |
+| `subsonic.localPlaylist`、`subsonic.customPlaylist` | 是否返回本地歌曲只读歌单与自定义目录歌单，默认 `true` |
+| `subsonic.saveDownload` | Subsonic 下载请求是否同时落盘到服务器 `music` 目录，默认 `false` |
+| `subsonic.openlistDelivery` | OpenList 命中后的交付方式（`direct` / `proxy` / `sign`），默认 `direct` |
+| `openlist.onlyPlayed`、`openlist.onlyPlayedCompleted` | 仅上传收到 Subsonic 播放上报（或完整播完）的缓存，默认 `false` |
+| `openlist.signExpireHours` | OpenList `/d/` 签名直链有效期（小时），默认 `6` |
+| `cache.unplayedMaxAgeDays` | 未播放缓存优先滚动清理天数，默认 `7` |
 
 分类代理的 `enabled` 未设置时沿用统一代理开关，显式设为 false 时该类请求直连，设为 true 时启用代理；独立地址留空时沿用统一地址。完整配置项还可参考 [配置说明](docs/guide/configuration.md) 和 [默认配置](src/defaultConfig.ts)。
 

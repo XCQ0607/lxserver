@@ -147,6 +147,8 @@ export default {
         albumName: decodeName(item.album),
         albumId: item.albumId,
         songmid: item.id,
+        mvId: (item.hasmv == '1' || item.MVFLAG == '1' || item.mvflag == '1') ? String(item.id) : undefined,
+        hasMv: item.hasmv == '1' || item.MVFLAG == '1' || item.mvflag == '1' ? true : undefined,
         source: 'kw',
         interval: formatPlayTime(parseInt(item.duration)),
         img: formatPic(item.pic),

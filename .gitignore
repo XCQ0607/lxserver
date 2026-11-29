@@ -98,3 +98,5 @@ dist-electron/
 /docs/.vitepress
 
 /scrollcraft
+
+/.taste-skill

@@ -1000,21 +1000,26 @@ class LXStudioBarsAnimation {
 
         const isBlocks = this.globalStyle === 'blocks';
         // Size dots in CSS pixels so high-DPI screens keep the same visual weight.
-        const cssWidth = ctx.canvas.getBoundingClientRect().width || width;
+        const rect = ctx.canvas.getBoundingClientRect();
+        const cssWidth = rect.width || width;
         const scale = width / cssWidth;
+        const cssHeight = rect.height || (height / scale);
+        const isCompact = cssHeight <= 52;
         const numBars = isBlocks
-            ? Math.max(1, Math.floor(cssWidth / 12))
-            : Math.min(54, Math.max(20, Math.floor(width / 8)));
+            ? Math.max(1, Math.floor(cssWidth / (isCompact ? 7 : 12)))
+            : (isCompact
+                ? Math.min(72, Math.max(24, Math.floor(cssWidth / 6)))
+                : Math.min(54, Math.max(20, Math.floor(width / 8))));
         const colWidth = width / numBars;
-        const barWidth = Math.max(3, Math.floor(colWidth - (isBlocks ? 3.5 : 2.5)));
+        const barWidth = Math.max(isCompact ? 2 : 3, Math.floor(colWidth - (isBlocks ? (isCompact ? 2 * scale : 3.5) : (isCompact ? 1.5 * scale : 2.5))));
 
         if (!this.prevRatios || this.prevRatios.length !== numBars) {
             this.prevRatios = new Float32Array(numBars);
         }
 
         ctx.fillStyle = this.themeColor;
-        const blockSize = 6 * scale;
-        const blockGap = 3 * scale;
+        const blockSize = (isCompact ? 3.5 : 6) * scale;
+        const blockGap = (isCompact ? 2 : 3) * scale;
         const blockPitch = blockSize + blockGap;
 
         for (let i = 0; i < numBars; i++) {
@@ -1198,12 +1203,16 @@ const musicVisualizer = (function () {
 
         if (standaloneRafId) return;
 
+        let cachedThemeColor = getComputedStyle(document.documentElement).getPropertyValue('--c-500').trim() || '#10b981';
+        let cachedFreqBuf = null;
+        let frameCount = 0;
+
         function renderLoop() {
             const currentSettings = window.settings || {};
             const needFooter = currentSettings.showFooterVisualizer && !isVisualizerSuppressedByIOS() && footerCanvas;
             const needDetail = currentSettings.showDetailVisualizer && !isVisualizerSuppressedByIOS() && detailCanvas && isDetailVisible();
 
-            if (isInitialized || (!needFooter && !needDetail)) {
+            if (isInitialized || (!needFooter && !needDetail) || (audio && audio.paused)) {
                 standaloneRafId = null;
                 return;
             }
@@ -1222,10 +1231,16 @@ const musicVisualizer = (function () {
                 return;
             }
 
-            const themeColor = getComputedStyle(document.documentElement).getPropertyValue('--c-500').trim() || '#10b981';
+            if ((frameCount++ % 60) === 0) {
+                cachedThemeColor = getComputedStyle(document.documentElement).getPropertyValue('--c-500').trim() || '#10b981';
+            }
+            const themeColor = cachedThemeColor;
             const globalStyle = currentSettings.visualizerGlobalStyle || 'blocks';
 
-            const realData = new Uint8Array(audioAnalyser.frequencyBinCount);
+            if (!cachedFreqBuf || cachedFreqBuf.length !== audioAnalyser.frequencyBinCount) {
+                cachedFreqBuf = new Uint8Array(audioAnalyser.frequencyBinCount);
+            }
+            const realData = cachedFreqBuf;
             audioAnalyser.getByteFrequencyData(realData);
 
             if (needFooter) {
@@ -1409,8 +1424,8 @@ const musicVisualizer = (function () {
             container.style.maxWidth = '';
             container.style.left = '0';
             container.style.transform = 'none';
-            // 双表头模式下需要较大空间，其他模式（条形/波浪）也保持充分展示高度，不人为压扁
-            container.style.height = shouldShow ? (isVumeter ? (window.innerWidth < 380 ? '46px' : '56px') : (window.innerWidth < 380 ? '42px' : '52px')) : '';
+            // 双表头模式下需要较大空间，其他模式（条形/波浪）保持紧凑而充裕的纵向展示高度
+            container.style.height = shouldShow ? (isVumeter ? (window.innerWidth < 380 ? '46px' : '56px') : (window.innerWidth < 380 ? '36px' : '42px')) : '';
             playerFooter.style.height = '';
             playerFooter.style.justifyContent = '';
         } else {
@@ -1509,7 +1524,7 @@ const musicVisualizer = (function () {
                 if (isMobile) visualizerContainer.style.bottom = '';
                 visualizerContainer.style.marginBottom = '';
                 const isShort = window.innerHeight <= 845;
-                visualizerContainer.style.height = isMobile ? (window.innerWidth < 380 ? '42px' : '52px') : (isShort ? '50px' : '70px');
+                visualizerContainer.style.height = isMobile ? (window.innerWidth < 380 ? '36px' : '42px') : (isShort ? '50px' : '70px');
                 visualizerContainer.style.zIndex = '1';
                 footerCanvas.style.width = '100%';
                 footerCanvas.style.height = '100%';
@@ -1550,7 +1565,7 @@ const musicVisualizer = (function () {
                 audioContext.resume();
             }
 
-            const mainViews = document.querySelectorAll('#view-search, #view-favorites, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
+            const mainViews = document.querySelectorAll('#view-search, #view-discover, #view-favorites, #view-localmusic, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
             let targetPb = footerIsHidden ? '' : (isShortWindow ? '120px' : '180px');
 
             mainViews.forEach(view => {
@@ -1587,7 +1602,7 @@ const musicVisualizer = (function () {
                 playerFooter.style.height = '';
                 playerFooter.style.justifyContent = '';
             }
-            const mainViews = document.querySelectorAll('#view-search, #view-favorites, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
+            const mainViews = document.querySelectorAll('#view-search, #view-discover, #view-favorites, #view-localmusic, #view-settings, #view-about, #view-player-detail, #view-songlist, #songlist-detail-view, #view-leaderboard');
             mainViews.forEach(view => {
                 view.style.paddingBottom = '';
                 const container = view.querySelector('#player-detail-container');
@@ -1672,12 +1687,14 @@ const musicVisualizer = (function () {
             } else {
                 resumeAudioContext();
             }
+            if (window.soundEffects?.isNativePlaybackPreferred?.()) triggerStandaloneLoop();
         });
         audio.addEventListener('playing', () => {
             if (!isInitialized) {
                 init();
             }
             resumeAudioContext();
+            if (window.soundEffects?.isNativePlaybackPreferred?.()) triggerStandaloneLoop();
         });
         audio.addEventListener('timeupdate', () => {
             if (!isInitialized && audio && !audio.paused) {

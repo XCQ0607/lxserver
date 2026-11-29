@@ -29,6 +29,7 @@
 | POST | `/api/subsonic/sync-link` | `user`, `direction`, `preview`, `reconcile` |
 | GET / POST | `/api/data/rating-sync` | 查询参数 `user` |
 | GET / POST | `/api/music/rating-preferences` | `dislikeAutoRating` |
+| GET / POST | `/api/music/subsonic-preferences` | `addToDefaultList` |
 | GET / POST | `/api/music/ratings` | `operation`, `songs`, `includeDetails`, `song`, `rating` |
 
 ## openlist/connection
@@ -218,7 +219,8 @@
 | POST | `/api/music/cache/subdirs/rename` | — |
 | POST | `/api/music/cache/subdirs/delete` | — |
 | POST | `/api/music/cache/rename` | — |
-| GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality` |
+| GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality`, `includeOpenlist`, `openlistOnly` |
+| POST | `/api/music/cache/select` | `songs`（1–8 个歌曲标识）、`quality`、`exactQuality`、`allowCrossSource`、`excludeFiles`（最多 8 个）；只查已完成的本地文件 |
 | GET | `/api/music/cache/queue` | — |
 | POST | `/api/music/cache/queue` | — |
 | POST | `/api/music/cache/queue/concurrency` | — |
@@ -367,7 +369,7 @@
 
 | 方法 | 路径 | 直接读取字段（部分） |
 | --- | --- | --- |
-| POST | `/api/music/url` | — |
+| POST | `/api/music/url` | `songInfo`, `quality`, `requestReadThrough` |
 
 ## music/quality
 
@@ -638,3 +640,50 @@
 | POST | `/api/openlist/integrity/cancel` | `—` |
 
 | GET | `/api/backup/status` | `success,maintenance,webdav,openlist` |
+| POST | `/api/openlist/cache/rename` | `mode,user,folder,limit,cloud` |
+
+## 发现音乐、MV 与汽水音乐
+
+| 方法 | 路径 | 主要字段 / 用途 |
+| --- | --- | --- |
+| GET | `/api/music/discover` | `songSources,playlistSources,albumSources,sceneSources,toplistSources,mvSources,podcastSources,convertOrder,autoConvert,appleCountry,refresh` |
+| GET | `/api/music/discover/stream` | 同上，另支持 `sections`（NDJSON 流） |
+| GET | `/api/music/discover/scene` | `sceneId,preference,count,playedIds,page,convertOrder,autoConvert` |
+| GET | `/api/music/discover/playlist` | `source,id,page,convertOrder,autoConvert` |
+| GET | `/api/music/discover/explore` | `kind,type,cat,cateId,area,source,page,limit,offset,id,initial,appleCountry,autoConvert` |
+| POST | `/api/music/discover/recommend` | `seeds,sources,convertOrder,limit,excludeIds` |
+| POST | `/api/music/discover/convert` | `song,convertOrder,skipCache` |
+| POST | `/api/music/discover/toplist-previews` | `items` |
+| GET | `/api/music/mv/list` | `source,songmid,name,singer,mvId,mvList` |
+| GET | `/api/music/mv/url` | `source,id` |
+| GET | `/api/music/mv/proxy` | `url` |
+| POST | `/api/music/mv/check` | `songs` |
+| GET / POST | `/api/music/qishui/profile` | 汽水用户画像开关与状态 |
+| POST | `/api/music/qishui/device/regenerate` | 重新生成匿名设备 |
+| POST | `/api/music/qishui/device/custom` | 自定义设备参数 |
+| POST | `/api/music/qishui/auth/qr/start` | 发起扫码登录 |
+| GET | `/api/music/qishui/auth/qr/check` | 检查扫码状态 |
+| POST | `/api/music/qishui/auth/qr/cancel` | 取消扫码登录 |
+| POST | `/api/music/qishui/auth/logout` | 退出汽水账号 |
+| POST | `/api/music/qishui/feedback` | 上报喜好反馈 |
+| GET | `/api/music/qishui/playlists` | 汽水歌单列表 |
+| GET | `/api/music/qishui/liked` | 汽水收藏歌曲 |
+| GET | `/api/music/qishui/recent` | 汽水近期播放 |
+| GET | `/api/music/qishui/playlist/detail` | 汽水歌单详情 |
+| GET | `/api/music/qishui/search` | 汽水搜索 |
+| GET | `/api/music/qishui/artist` | 汽水歌手 |
+| POST | `/api/music/qishui/share/resolve` | 解析汽水分享链接 |
+| POST | `/api/music/qishui/playlist/edit` | 编辑汽水歌单 |
+| POST | `/api/music/qishui/match` | 匹配可播放音源 |
+| GET | `/api/music/leaderboard/pins` | 获取固定榜单列表 |
+| POST | `/api/music/leaderboard/pin` | `source,bangid,name,pinned` |
+
+## 服务端自更新
+
+| 方法 | 路径 | 主要字段 / 用途 |
+| --- | --- | --- |
+| GET | `/api/update/check` | `force` |
+| GET | `/api/update/status` | 查询更新状态 |
+| POST | `/api/update/download` | 下载更新包 |
+| POST | `/api/update/apply` | 应用服务端 ZIP 更新 |
+| POST | `/api/update/open-installer` | `action`（`launch` / `folder`） |

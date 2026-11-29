@@ -122,6 +122,8 @@ export default {
         albumMid: item.album.mid,
         strMediaMid: item.file.media_mid,
         songmid: item.mid,
+        mvId: item.mv?.vid ? String(item.mv.vid) : undefined,
+        hasMv: Boolean(item.mv?.vid),
         img: (item.album.name === '' || item.album.name === '空')
           ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R800x800M000${item.singer[0].mid}.jpg` : ''
           : `https://y.gtimg.cn/music/photo_new/T002R800x800M000${item.album.mid}.jpg`,
@@ -135,19 +137,49 @@ export default {
   },
   getPeriods(bangid) {
     return this.getData(this.periodUrl).then(({ body: html }) => {
-      let result = html.match(this.regExps.periodList)
-      if (!result) return Promise.reject(new Error('get data failed'))
-      result.forEach(item => {
-        let result = item.match(this.regExps.period)
-        if (!result) return
-        this.periods[result[2]] = {
-          name: result[1],
-          bangid: result[2],
-          period: result[3],
-        }
-      })
+      let result = typeof html === 'string' ? html.match(this.regExps.periodList) : null
+      if (result) {
+        result.forEach(item => {
+          let m = item.match(this.regExps.period)
+          if (!m) return
+          this.periods[m[2]] = {
+            name: m[1],
+            bangid: m[2],
+            period: m[3],
+          }
+        })
+      }
       const info = this.periods[bangid]
-      return info && info.period
+      if (info && info.period) return info.period
+      return this.getPeriodsFromGetAll(bangid)
+    }).catch(() => this.getPeriodsFromGetAll(bangid))
+  },
+  getPeriodsFromGetAll(bangid) {
+    return httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+      method: 'post',
+      headers: {
+        Referer: 'https://y.qq.com/',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      },
+      body: {
+        comm: { ct: 24 },
+        toplist: { module: 'musicToplist.ToplistInfoServer', method: 'GetAll', param: {} },
+      },
+    }).promise.then(({ statusCode, body }) => {
+      if (statusCode === 200 && body?.toplist?.code === 0) {
+        for (const g of body.toplist?.data?.group || []) {
+          for (const item of g?.toplist || []) {
+            if (!item?.topId) continue
+            this.periods[item.topId] = {
+              name: item.title || '',
+              bangid: String(item.topId),
+              period: item.period || '',
+            }
+          }
+        }
+      }
+      const info = this.periods[bangid]
+      return info ? info.period : ''
     })
   },
   filterBoardsData(rawList) {

@@ -257,3 +257,56 @@ function sortSearchResults(list, keyword, isSong = true) {
 window.calcSimilar = calcSimilar;
 window.sortSearchResults = sortSearchResults;
 
+/**
+ * 渲染统一的居中加载失败/重试状态（参考热门搜索失败样式）
+ * @param {Object} [options]
+ * @param {string} [options.title='加载失败'] 主标题
+ * @param {string} [options.subtitle='请检查网络连接或稍后重试'] 副标题提示
+ * @param {string} [options.retryOnClick=''] 点击重试按钮的内联 onclick 代码
+ * @param {string} [options.retryAttr=''] 重试按钮附加属性（如 data-lm-action="retry"）
+ * @param {string} [options.retryText='重试获取'] 重试按钮文案
+ * @param {string} [options.wrapperClass='py-12'] 外层容器附加类名（如 col-span-full）
+ * @param {string} [options.iconClass='fas fa-exclamation-circle text-4xl text-amber-500/80 mb-2'] 图标类名
+ * @returns {string} HTML 字符串
+ */
+function renderErrorState(options = {}) {
+    const {
+        title = '加载失败',
+        subtitle = '请检查网络连接或稍后重试',
+        retryOnClick = '',
+        retryAttr = '',
+        retryText = '重试获取',
+        wrapperClass = 'py-12',
+        iconClass = 'fas fa-exclamation-circle text-4xl text-amber-500/80 mb-2'
+    } = options;
+
+    const esc = (str) => String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const hasRetry = Boolean(retryOnClick || retryAttr);
+    const onclickPart = retryOnClick ? ` onclick="${esc(retryOnClick)}"` : '';
+    const attrPart = retryAttr ? ` ${retryAttr}` : '';
+    const retryBtn = hasRetry
+        ? `
+            <button type="button"${onclickPart}${attrPart}
+                    class="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-500 hover:bg-emerald-600 text-white shadow-sm transition-all active:scale-95">
+                <i class="fas fa-sync-alt"></i>
+                <span>${esc(retryText)}</span>
+            </button>`
+        : '';
+
+    return `
+        <div class="dislike-empty-state ${wrapperClass}">
+            <i class="${iconClass}" aria-hidden="true"></i>
+            <p>${esc(title)}</p>
+            ${subtitle ? `<small class="t-text-muted">${esc(subtitle)}</small>` : ''}
+            ${retryBtn}
+        </div>
+    `;
+}
+window.renderErrorState = renderErrorState;
+

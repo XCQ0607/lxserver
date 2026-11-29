@@ -29,6 +29,7 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/subsonic/sync-link` | `user`, `direction`, `preview`, `reconcile` |
 | GET / POST | `/api/data/rating-sync` | Query parameter `user` |
 | GET / POST | `/api/music/rating-preferences` | `dislikeAutoRating` |
+| GET / POST | `/api/music/subsonic-preferences` | `addToDefaultList` |
 | GET / POST | `/api/music/ratings` | `operation`, `songs`, `includeDetails`, `song`, `rating` |
 
 ## openlist/connection
@@ -218,7 +219,8 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/music/cache/subdirs/rename` | — |
 | POST | `/api/music/cache/subdirs/delete` | — |
 | POST | `/api/music/cache/rename` | — |
-| GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality` |
+| GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality`, `includeOpenlist`, `openlistOnly` |
+| POST | `/api/music/cache/select` | `songs` (1–8 playback identities), `quality`, `exactQuality`, `allowCrossSource`, `excludeFiles` (up to 8); completed local files only |
 | GET | `/api/music/cache/queue` | — |
 | POST | `/api/music/cache/queue` | — |
 | POST | `/api/music/cache/queue/concurrency` | — |
@@ -367,7 +369,7 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 
 | Method | Path | Direct fields (partial) |
 | --- | --- | --- |
-| POST | `/api/music/url` | — |
+| POST | `/api/music/url` | `songInfo`, `quality`, `requestReadThrough` |
 
 ## music/quality
 
@@ -638,3 +640,50 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/openlist/integrity/cancel` | `—` |
 
 | GET | `/api/backup/status` | `success,maintenance,webdav,openlist` |
+| POST | `/api/openlist/cache/rename` | `mode,user,folder,limit,cloud` |
+
+## Discover, MV and Qishui
+
+| Method | Path | Main fields / purpose |
+| --- | --- | --- |
+| GET | `/api/music/discover` | `songSources,playlistSources,albumSources,sceneSources,toplistSources,mvSources,podcastSources,convertOrder,autoConvert,appleCountry,refresh` |
+| GET | `/api/music/discover/stream` | Same as above, plus `sections` (NDJSON stream) |
+| GET | `/api/music/discover/scene` | `sceneId,preference,count,playedIds,page,convertOrder,autoConvert` |
+| GET | `/api/music/discover/playlist` | `source,id,page,convertOrder,autoConvert` |
+| GET | `/api/music/discover/explore` | `kind,type,cat,cateId,area,source,page,limit,offset,id,initial,appleCountry,autoConvert` |
+| POST | `/api/music/discover/recommend` | `seeds,sources,convertOrder,limit,excludeIds` |
+| POST | `/api/music/discover/convert` | `song,convertOrder,skipCache` |
+| POST | `/api/music/discover/toplist-previews` | `items` |
+| GET | `/api/music/mv/list` | `source,songmid,name,singer,mvId,mvList` |
+| GET | `/api/music/mv/url` | `source,id` |
+| GET | `/api/music/mv/proxy` | `url` |
+| POST | `/api/music/mv/check` | `songs` |
+| GET / POST | `/api/music/qishui/profile` | Qishui profile toggle & state |
+| POST | `/api/music/qishui/device/regenerate` | Regenerate anonymous device |
+| POST | `/api/music/qishui/device/custom` | Set custom device parameters |
+| POST | `/api/music/qishui/auth/qr/start` | Start QR login |
+| GET | `/api/music/qishui/auth/qr/check` | Poll QR login status |
+| POST | `/api/music/qishui/auth/qr/cancel` | Cancel QR login |
+| POST | `/api/music/qishui/auth/logout` | Unbind Qishui account |
+| POST | `/api/music/qishui/feedback` | Report like/dislike feedback |
+| GET | `/api/music/qishui/playlists` | Qishui playlists |
+| GET | `/api/music/qishui/liked` | Qishui liked tracks |
+| GET | `/api/music/qishui/recent` | Qishui recent tracks |
+| GET | `/api/music/qishui/playlist/detail` | Qishui playlist detail |
+| GET | `/api/music/qishui/search` | Qishui search |
+| GET | `/api/music/qishui/artist` | Qishui artist |
+| POST | `/api/music/qishui/share/resolve` | Resolve share link |
+| POST | `/api/music/qishui/playlist/edit` | Edit Qishui playlist |
+| POST | `/api/music/qishui/match` | Match tracks to playable sources |
+| GET | `/api/music/leaderboard/pins` | List pinned leaderboards |
+| POST | `/api/music/leaderboard/pin` | `source,bangid,name,pinned` |
+
+## Self-Update
+
+| Method | Path | Main fields / purpose |
+| --- | --- | --- |
+| GET | `/api/update/check` | `force` |
+| GET | `/api/update/status` | Query update state |
+| POST | `/api/update/download` | Download release package |
+| POST | `/api/update/apply` | Apply server ZIP update |
+| POST | `/api/update/open-installer` | `action` (`launch` / `folder`) |

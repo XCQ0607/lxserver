@@ -7,15 +7,81 @@ import path from 'node:path'
 import { getUserDirname } from '@/user'
 import { createRatingSnapshot, withMetaLock } from './ratingSnapshot'
 import { getLocalTracks, localFile, localRatingId } from '../music/subsonicLocal'
+import { readSubsonicData, subsonicFilePath, writeSubsonicData } from '../music/subsonicStore'
 import { getCacheDir } from '../music/fileCache'
 import { getCustomMusicDir } from '../music/customMusicManager'
 
-const metaFile = (user: string) => path.join(global.lx.userPath, getUserDirname(user), 'subsonic-meta.json')
+const metaFile = (user: string) => subsonicFilePath(user)
+/**
+ * 评分解析是批量接口（一次最多 100 首），逐首遍历整个本地曲库并 realpath 会让复杂度退化成
+ * O(歌曲数 × 曲库)，曲库上万首时单次请求可阻塞事件循环数秒，进而拖垮同进程的其它接口。
+ * getLocalTracks 在缓存期内返回同一数组引用，因此按引用缓存三张索引，整库 realpath 只做一次。
+ */
+const fileIndexCache = new WeakMap<object, Map<string, any>>()
+function localFileIndex(tracks: any[]): Map<string, any> {
+  const cached = fileIndexCache.get(tracks)
+  if (cached) return cached
+  const index = new Map<string, any>()
+  for (const track of tracks) {
+    try {
+      const resolved = localFile(track)
+      if (resolved && !index.has(resolved)) index.set(resolved, track)
+    } catch { /* 单个曲目不可读不影响整库索引 */ }
+  }
+  fileIndexCache.set(tracks, index)
+  return index
+}
+const idIndexCache = new WeakMap<object, Map<string, any>>()
+function localIdIndex(tracks: any[]): Map<string, any> {
+  const cached = idIndexCache.get(tracks)
+  if (cached) return cached
+  const index = new Map<string, any>()
+  for (const track of tracks) if (track && typeof track.id === 'string' && !index.has(track.id)) index.set(track.id, track)
+  idIndexCache.set(tracks, index)
+  return index
+}
+/** 只收录文件仍可解析的曲目，保持原先 `t.id === id && localFile(t)` 的语义。 */
+const resolvedIdIndexCache = new WeakMap<object, Map<string, any>>()
+function localResolvedIdIndex(tracks: any[]): Map<string, any> {
+  const cached = resolvedIdIndexCache.get(tracks)
+  if (cached) return cached
+  const index = new Map<string, any>()
+  for (const track of localFileIndex(tracks).values()) {
+    if (track && typeof track.id === 'string' && !index.has(track.id)) index.set(track.id, track)
+  }
+  resolvedIdIndexCache.set(tracks, index)
+  return index
+}
+const ratingIdCountCache = new WeakMap<object, Map<string, number>>()
+function localRatingIdCount(tracks: any[], ratingId: string): number {
+  let index = ratingIdCountCache.get(tracks)
+  if (!index) {
+    index = new Map<string, number>()
+    for (const track of tracks) {
+      const key = localRatingId(track)
+      if (key) index.set(key, (index.get(key) || 0) + 1)
+    }
+    ratingIdCountCache.set(tracks, index)
+  }
+  return index.get(ratingId) || 0
+}
+/** 批量解析时同一请求内会反复汇总评分，短 TTL 缓存避免重复同步读取多个 JSON。 */
+const listItemsCache = new Map<string, { at: number, rows: any[] }>()
+const LIST_ITEMS_TTL = 2000
+function listRatingItemsCached(user: string): any[] {
+  const hit = listItemsCache.get(user)
+  if (hit && Date.now() - hit.at < LIST_ITEMS_TTL) return hit.rows
+  const rows = listRatingItems(user)
+  listItemsCache.set(user, { at: Date.now(), rows })
+  return rows
+}
+function invalidateRatingItemsCache(user: string) { listItemsCache.delete(user) }
 export const readRatings = (user: string): any => {
   const file = metaFile(user)
   recoverRatingTransaction(path.dirname(file))
-  if (!fs.existsSync(file)) return { starredAlbums: [], starredArtists: [], starredArtistNames: [], ratings: {} }
-  const data = validateRatingStorage(JSON.parse(fs.readFileSync(file, 'utf8')))
+  const full = readSubsonicData(user)
+  if (!full.meta) return { starredAlbums: [], starredArtists: [], starredArtistNames: [], ratings: {} }
+  const data = validateRatingStorage(full.meta)
   if (data.ratingHistory) data.ratingHistory = normalizeRatingHistory(data.ratingHistory)
   migrateLinkedRatings(user, data)
   return { ...data, ratings: data.ratings || {} }
@@ -24,17 +90,17 @@ export const readRatings = (user: string): any => {
 export function migrateLinkedRatings(user: string, supplied?: any, tracks?: any[]) {
   const file = metaFile(user)
   recoverRatingTransaction(path.dirname(file))
-  if (!fs.existsSync(file)) return
-  const data = supplied || validateRatingStorage(JSON.parse(fs.readFileSync(file, 'utf8')))
+  const full = readSubsonicData(user)
+  if (!supplied && !full.meta) return
+  const data = supplied || validateRatingStorage(full.meta)
   const dir = path.dirname(file)
-  const registryFile = path.join(dir, 'subsonic-local-registry.json')
-  const linked: any[] = tracks || (fs.existsSync(registryFile) ? Object.values(JSON.parse(fs.readFileSync(registryFile, 'utf8')).tracks || {}) : [])
+  const linked: any[] = tracks || Object.values(full.localRegistry?.tracks || {})
   const catalogFile = path.join(dir, 'rating', 'songs.json')
   const catalog = fs.existsSync(catalogFile) ? JSON.parse(fs.readFileSync(catalogFile, 'utf8')) : {}
   const before = JSON.stringify(data), beforeCatalog = JSON.stringify(catalog)
   const changes = planRatingMigration(dir, data, catalog, linked)
   if (JSON.stringify(catalog) !== beforeCatalog) changes.set(catalogFile, JSON.stringify(catalog))
-  if (JSON.stringify(data) !== before) changes.set(file, JSON.stringify(data))
+  if (JSON.stringify(data) !== before) changes.set(file, JSON.stringify({ ...full, meta: data }))
   commitRatingFiles(dir, changes)
 }
 /** 未关联使用本地ID，关联后读写在线ID；本地评分迁移到在线ID，在线已有评分优先。 */
@@ -52,16 +118,15 @@ export async function resolveRatingId(user: string, song: any): Promise<string> 
     if (!root) throw new Error('Local storage unavailable')
     const file = localFile({ root, filename })
     const tracks = await getLocalTracks(user, false, folder === 'custom' ? undefined : location)
-    let track = file ? tracks.find(t => localFile(t) === file) : undefined
+    let track = file ? localFileIndex(tracks).get(file) : undefined
     if (!file) {
       // 仅接受由本地文件注册表记录的改名别名，不按歌名或在线ID猜测文件。
       const actualRoot = fs.realpathSync(root)
       const key = path.resolve(actualRoot, filename)
       if (!key.startsWith(actualRoot + path.sep)) throw new Error('Invalid local path')
-      const registryFile = path.join(path.dirname(metaFile(user)), 'subsonic-local-registry.json')
-      const registry = fs.existsSync(registryFile) ? JSON.parse(fs.readFileSync(registryFile, 'utf8')) : { tracks: {} }
+      const registry = readSubsonicData(user).localRegistry ?? { tracks: {} }
       const prior = registry.tracks?.[key]
-      if (prior) track = tracks.find(t => t.id === prior.id && localFile(t))
+      if (prior) track = localResolvedIdIndex(tracks).get(prior.id)
     }
     if (!track) throw new Error('该文件不在当前用户本地曲库中，请刷新本地列表')
     return localRatingId(track)
@@ -77,7 +142,7 @@ export async function resolveRatingId(user: string, song: any): Promise<string> 
 }
 export async function resolveStoredRatingId(user: string, id: string): Promise<string> {
   if (!id.startsWith('local_')) return id
-  const track = (await getLocalTracks(user)).find(t => t.id === id)
+  const track = localIdIndex(await getLocalTracks(user)).get(id)
   if (track) return localRatingId(track)
   if (Object.hasOwn(readRatings(user).ratings, id)) return id
   throw new Error('Unknown local song')
@@ -113,9 +178,9 @@ export async function writeRatingUnlocked(user: string, id: string, rating: numb
     data.ratingHistory[id] = [...(data.ratingHistory[id] || []), event].slice(-30)
     if (rating === 0) { delete data.ratings[id]; delete data.ratingOrigins[id] }
     else { data.ratings[id] = rating; data.ratingOrigins[id] = { channel, at: Date.now() } }
-    fs.mkdirSync(path.dirname(metaFile(user)), { recursive: true })
-    const temporary = metaFile(user) + '.rating.tmp'
-    fs.writeFileSync(temporary, JSON.stringify(data), 'utf8'); fs.renameSync(temporary, metaFile(user))
+    const full = readSubsonicData(user)
+    full.meta = data
+    writeSubsonicData(user, full)
     }
     if (!song && rating > 0) song = knownRatingSong(user, id)
     if (!song && rating > 0) setRatingTask(user, 'metadata:' + id, {id,kind:'metadata',message:'歌曲资料尚未解析',at:Date.now()})
@@ -147,6 +212,7 @@ export async function writeRatingUnlocked(user: string, id: string, rating: numb
     const result = await flushRatingSnapshot(user); snapshotWarning = result || snapshotWarning
   }
   if (options.onlyMissing) setRatingTask(user, 'backfill:' + id, null)
+  invalidateRatingItemsCache(user)
   return { id, meta, snapshotWarning, unchanged }
 }
 
@@ -166,7 +232,7 @@ export function listRatingItems(user: string): any[] {
   const readJson = (file: string, fallback: any) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return fallback } }
   const catalog = readJson(path.join(dir, 'rating', 'songs.json'), {})
   const online = readJson(path.join(global.lx.dataPath, 'runtime', 'subsonic-online-cache.json'), [])
-  const localRegistry = readJson(path.join(dir, 'subsonic-local-registry.json'), { tracks: {} })
+  const localRegistry = readJson(metaFile(user), {}).localRegistry ?? { tracks: {} }
   const onlineMap = new Map((Array.isArray(online) ? online : []).map((x: any) => [x.id, x]))
   const localMap = new Map(Object.values(localRegistry.tracks || {}).map((x: any) => [x.id, x]))
   const library = new Map<string, any>()
@@ -197,22 +263,22 @@ export async function ratingIdentityDetails(user: string, song: any, details = f
   const identity = local ? (id.startsWith('local_') ? 'local' : 'linked-online') : 'online'
   if (!details) return { id, identity }
   const tracks = await getLocalTracks(user)
-  const related = tracks.filter(t => localRatingId(t) === id)
-  const rows = listRatingItems(user)
+  const related = localRatingIdCount(tracks, id)
+  const rows = listRatingItemsCached(user)
   return { id, identity,
     target: rows.find(x => x.id === id) || { id },
-    linkedCopies: related.length }
+    linkedCopies: related }
 }
 
 function ratingDescriptor(id: string, song: any) {
  return {id,source:id.replace(/^(alb_|art_|artist_)/,'').split('_')[0],name:String(song?.name||song?.title||'').slice(0,500),singer:String(song?.singer||song?.artist||'').slice(0,500),albumName:String(song?.albumName||song?.meta?.albumName||song?.album||'').slice(0,500),albumId:String(song?.albumId||song?.meta?.albumId||'').slice(0,200),img:safeCover(song?.img||song?.meta?.picUrl),interval: typeof song?.interval === 'string' || typeof song?.interval === 'number' ? song.interval : undefined}
 }
 function knownRatingSong(user: string, id: string): any {
- const files = [path.join(path.dirname(metaFile(user)),'rating','songs.json'),path.join(global.lx.dataPath,'runtime','subsonic-online-cache.json'),path.join(path.dirname(metaFile(user)),'subsonic-local-registry.json')]
+ const files = [path.join(path.dirname(metaFile(user)),'rating','songs.json'),path.join(global.lx.dataPath,'runtime','subsonic-online-cache.json'),metaFile(user)]
  for (const file of files) {
   if (!fs.existsSync(file)) continue
   try {
-   const data=JSON.parse(fs.readFileSync(file,'utf8'));const rows=Array.isArray(data)?data:Object.values(data.tracks||data)
+   const data=JSON.parse(fs.readFileSync(file,'utf8'));const rows=Array.isArray(data)?data:Object.values(data.localRegistry?.tracks||data.tracks||data)
    const song:any=rows.find((row:any)=>row.id===id||row.platformId===id)
    if(song)return ratingDescriptor(id,song)
   } catch { /* 缓存损坏不阻止分数写入；主评分文件严格校验。 */ }
@@ -252,7 +318,7 @@ export async function retryRatingTasks(user:string) {
  return {pending:readRatingTasks(user),version:ratingVersion(user)}
 }
 export function ratingVersion(user:string):string {
- const dir=path.dirname(metaFile(user));const files=['subsonic-meta.json','subsonic-local-registry.json','rating/songs.json','rating/sync-status.json']
+ const dir=path.dirname(metaFile(user));const files=['subsonic.json','rating/songs.json','rating/sync-status.json']
  return createHash('sha256').update(files.map(name=>{try{const stat=fs.statSync(path.join(dir,name),{bigint:true});return `${name}:${stat.mtimeNs}:${stat.size}`}catch{return name+':missing'}}).join('|')).digest('hex').slice(0,24)
 }
 

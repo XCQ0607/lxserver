@@ -18,12 +18,14 @@ The persistent per-user serverCacheLocation selects the base. A temporary local-
 
 Local-library entries directly use their file URL for music, cache or custom directories. Online songs resolve in this order:
 
-1. With prefer-existing-server-audio enabled, probe the user's music/cache. Exact-quality downloads precede cache; other qualities may be fallback candidates.
+1. With prefer-existing-server-audio enabled, one local selection checks the user's completed music/cache files before fetching an online audio URL. Exact-quality downloads precede cache; lower eligible tiers may be reused when automatic quality fallback is allowed. A local hit does not trigger an automatic quality upgrade.
 2. On a local miss, use registered OpenList user cache/download files if the backend playback-source master switch permits it.
 3. Reuse a browser-cached URL when enabled. URLs can expire and are not offline audio copies.
 4. Resolve an online source-script URL and deliver directly or through the configured proxy.
 
 Cache-song-files controls background writes; prefer-existing-server-audio controls existing-file reads. Disabling writes does not disable reads. Background writes pass the only-download-mode setting: enabled writes to music, otherwise cache, under the selected base. Foreground playback does not wait for the full background download.
+
+**Relay read-through cache:** Enabled by default (set `LX_READ_THROUGH_CACHE=0` to disable). When a signed-in user enables automatic server caching and plays eligible audio through the built-in inline proxy, the server can tee the forwarded bytes and atomically publish verified complete MP3, FLAC, or Hi-Res files (up to 96 MiB) across Windows, Linux, and macOS. An unready spool is prepared asynchronously while returning ordinary playback; short probes, seeks, direct playback, and Cast do not qualify. When `user.enableCacheSizeLimit` is enabled, publication checks the configured cache size limit (eviction remains handled by the unified cache cleanup task); otherwise it checks available disk free space (at least 128 MiB free). Playback never waits for saving, and manual downloads or existing files are untouched.
 
 ### Web lyrics
 
@@ -70,20 +72,30 @@ Version and build fingerprint identify the running build, for example `v2.1.4 ·
 
 
 
-## Search and discovery
+## Discover, Radar and MV playback
 
-Search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`) and Migu (`mg`). Choose a platform or use aggregation where supported. Artist, album and playlist search availability varies by platform.
+The web player includes a **Discover** module that streams multi-platform recommendations and charts via SSE (`/api/music/discover/stream`):
 
-Single-source song search fetches results serially on the server and paginates the received list locally. Upstream depth limits and server budgets mean the received count may differ from a platform's reported total.
+- **Platforms and sections**: Aggregates `tx`, `wy`, `kg`, `kw`, `mg` alongside Qishui Music (`qishui`), YouTube Music (`ytm`), Apple Music, Deezer, and ListenBrainz across Featured Banners, Personalized Radar, New Songs, Playlists, Scene Radio, New Albums & Podcasts, Artists, MV Featured, Toplist Overview, and the Qishui Column.
+- **Cross-platform conversion and Radar**: Tracks from platforms without a built-in playback SDK (`qishui`, `ytm`, `apple`, `deezer`, `listenbrainz`) are automatically matched to playable sources on playback or collection; Radar generates recommendations from playlist or track seeds.
+- **Qishui Music profile**: Enable in player settings to switch between an anonymous device and a bound Qishui account (QR login), toggle Scene Radio roaming preferences (`familiar` / `explore`), and optionally report likes or dislikes back to Qishui.
+- **Multi-platform MV playback**: Resolves and plays music videos across `wy`, `tx`, `kg`, `kw`, and `mg`. Tracks with available MVs display an `MV` badge; the built-in player supports resolution switching (up to 4K), multi-version selection, and HLS proxying.
 
-Metadata search and audio resolution are separate: platforms provide search data, while custom source scripts resolve playback links. Finding a track does not guarantee a playable URL at every quality.
+## Search and aggregation
 
+Search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`), and Migu (`mg`). **Songs, artists, and albums** all support single-platform search and aggregate mode across all five platforms.
 
+- **Aggregate display and smart source selection**: Enabled by default to merge identical songs, artists, and albums across platforms with draggable primary-platform priority. Click a platform tag or `+N` badge on merged items to inspect all platform versions. Playback and downloads check local/cross-platform caches first, then select a source by target quality, source support, historical success rate, and latency.
+- **Pagination and resolution**: Single-source song search fetches results serially on the server and paginates the received list locally; upstream depth limits and server budgets mean the received count may differ from a platform's reported total. Metadata search and audio resolution are separate—if a track appears in search but fails to play, check custom sources, quality, smart proxy, and network logs.
 
+## Playlists, favorites, leaderboards and queue
 
-## Playlists, favorites and queue
+Manage personal playlists, favorite artists/albums, online playlists, leaderboards, and queue order. Personal data belongs to the signed-in account; public favorites have separate visibility and access settings.
 
-Manage personal playlists, favorite artists/albums, online playlists, leaderboards and queue order. Personal data belongs to the signed-in account; public favorites have separate visibility and access settings. Editing a personal sync playlist changes synchronized data. Browsing a platform leaderboard does not automatically import it into your playlists.
+- **Pinned leaderboards**: Pin frequently used charts to the top of a platform's leaderboard list, or pin directly from **Discover → Toplist Overview**.
+- **Direct playback from Download / Cache drawers**: Play completed items directly from the download or cache management panels, or configure desktop external players (PotPlayer / VLC / IINA).
+
+Editing a personal sync playlist changes synchronized data. Browsing a platform leaderboard does not automatically import it into your playlists.
 
 
 
@@ -164,7 +176,7 @@ See [operations](./operations.md) for diagnosis and [API reference](../api/refer
 
 After signing in to a local account, rate songs from 1 to 5 stars or clear ratings using the player, song menus, artist detail, charts, local music, and custom directories. Favorites → My ratings provides a searchable rating collection.
 
-Web and Subsonic share per-user `ratings` and `ratingOrigins` in `subsonic-meta.json`. Rating snapshots live in `rating/snapshot/`; `rating/songs.json` stores essential Web-submitted song descriptions without playback URLs or authentication parameters. Ratings do not modify playlists or audio tags. Current ratings and song descriptions belong to the user-data backup scope; snapshots belong to the snapshots scope.
+Web and Subsonic share per-user `meta.ratings` and `meta.ratingOrigins` in `subsonic.json`. Rating snapshots live in `rating/snapshot/`; `rating/songs.json` stores essential Web-submitted song descriptions without playback URLs or authentication parameters. Ratings do not modify playlists or audio tags. Current ratings and song descriptions belong to the user-data backup scope; snapshots belong to the snapshots scope.
 
 Online songs use source-specific IDs, preferring QQ song mids. Unlinked local files use stable registry IDs shared by Web and Subsonic. Once linked, the online ID becomes authoritative: reads and writes share the online version and other linked copies. If the online version already has a rating, it wins and the local score record is deleted. Otherwise the local score, origin and history move to the online ID, and the local entry is deleted. Relinking selects the new online ID; titles are never used to merge ratings. Files recognized as new after importing, rebuilding, or moving are not automatically matched to old ratings by name.
 
@@ -197,3 +209,7 @@ Identical scores keep their origin and timestamp while allowing available metada
 My ratings and admin Ratings show pending work with Retry failed items. The user's `rating/sync-status.json` tracks backfill writes, catalog writes, unresolved metadata and snapshot failures. Retries preserve newer scores; metadata resolution still depends on provider availability. Corrupt primary rating files block writes and exports without replacing the original. Corrupt status files request manual inspection instead of being cleared.
 
 Admin previews separate additions, already-rated skips, duplicate linked identities and resolution failures. Saved scores with failed snapshots report partial completion. Version checks avoid unnecessary full refreshes. The Web collection average follows the current selection; the distribution follows the other filters, so users can switch score levels.
+
+### Per-user Subsonic playback auto-add to default list
+
+The admin permission switch (`subsonic.addToDefaultList`, default `true`) controls whether "Subsonic 播放加入默认列表" is shown under Web Settings → Logic → Playback Queue & Lists. When enabled, logged-in users can toggle it per account (stored under `preferences` in `subsonic.json`, default `false`). When both the admin permission and user toggle are enabled, valid Subsonic play reports (`scrobble` or `reportPlayback` with `state=stopped`) add the track metadata to the user's default list without downloading or caching audio, deduplicating existing tracks and capping the list at 200 items.

@@ -144,6 +144,7 @@ class DownloadManager {
     async enqueueServerTasks(tasks) {
         if (!tasks.length) return;
         this.serverQueuePending = true;
+        this.serverQueueSyncGeneration = (this.serverQueueSyncGeneration || 0) + 1;
         try {
             const headers = this.getServerQueueHeaders();
             const payload = {
@@ -185,6 +186,7 @@ class DownloadManager {
     async syncServerQueue(render = false) {
         if (this.serverQueueSyncInFlight) return;
         this.serverQueueSyncInFlight = true;
+        const syncGeneration = ++this.serverQueueSyncGeneration || (this.serverQueueSyncGeneration = 1);
         try {
             const items = await this.requestServerQueue('/api/music/cache/queue');
             if (!Array.isArray(items)) return;
@@ -244,7 +246,7 @@ class DownloadManager {
                 }
                 updatedTasks.push(task);
             });
-            if (!this.serverQueuePending) {
+            if (!this.serverQueuePending && syncGeneration === this.serverQueueSyncGeneration) {
                 const droppedActive = this.tasks.some(t => t.serverManaged && !remoteIds.has(t.serverQueueId || t.id)
                     && ['waiting', 'starting', 'downloading', 'tagging'].includes(t.status));
                 this.tasks = this.tasks.filter(task => !task.serverManaged || remoteIds.has(task.serverQueueId || task.id));
@@ -450,9 +452,9 @@ class DownloadManager {
 
                     const progressInfo = data[rawId];
                     if (progressInfo) {
-                        // [Fix] 如果本地任务已处于暂停状态，则忽略轮询结果中的 downloading 状态覆盖，
+                        // [Fix] 如果本地任务已处于暂停状态，则忽略轮询结果中的 downloading/waiting/tagging 状态覆盖，
                         // 但仍然更新收到的字节数等元数据。
-                        if (task.status === 'paused' && (progressInfo.status === 'downloading' || progressInfo.status === 'waiting')) {
+                        if (task.status === 'paused' && (progressInfo.status === 'downloading' || progressInfo.status === 'waiting' || progressInfo.status === 'tagging')) {
                             task.downloadedBytes = progressInfo.received || 0;
                             task.totalBytes = progressInfo.total || 0;
                             return;
@@ -626,11 +628,20 @@ class DownloadManager {
     // Toggle drawer
     toggleDrawer() {
         if (this.drawer.classList.contains('translate-x-full')) {
+            if (typeof window.closeSideDrawers === 'function') {
+                window.closeSideDrawers('download-drawer');
+            }
             this.drawer.classList.remove('translate-x-full');
+            if (typeof window.updateSideDrawerBackdrop === 'function') {
+                window.updateSideDrawerBackdrop();
+            }
             // Discover tasks started elsewhere without polling an idle queue.
             this.syncServerQueue(true);
         } else {
             this.drawer.classList.add('translate-x-full');
+            if (typeof window.updateSideDrawerBackdrop === 'function') {
+                window.updateSideDrawerBackdrop();
+            }
         }
     }
 
@@ -811,9 +822,15 @@ class DownloadManager {
             if (!nextTask) break;
             if (nextTask.useNativeDownload && this.activeCount > 0) break;
             if (typeof this.getDownloadResolver() !== 'function') {
-                setTimeout(() => this.processQueue(), 100);
+                if ((this.resolverWaitCount || 0) < 50) {
+                    this.resolverWaitCount = (this.resolverWaitCount || 0) + 1;
+                    setTimeout(() => this.processQueue(), 100);
+                } else {
+                    console.warn('[DownloadManager] getDownloadResolver unavailable after 50 retries.');
+                }
                 break;
             }
+            this.resolverWaitCount = 0;
             nextTask.status = 'starting';
             this.activeCount++;
             if (nextTask.isServer) {
@@ -1123,15 +1140,19 @@ class DownloadManager {
                     this.renderTask(task);
 
                     // Add to end of queue after 2 seconds
-                    setTimeout(() => {
-                        // [Critical Fix] 检查任务是否在这 2 秒内被用户手动取消或暂停
-                        if (task.controller?.signal?.aborted || task.status === 'paused' || task.status === 'finished') {
+                    if (task.retryTimer) clearTimeout(task.retryTimer);
+                    task.retryTimer = setTimeout(() => {
+                        task.retryTimer = null;
+                        // [Critical Fix] 检查任务是否仍在队列中且未被用户取消/暂停/完成/重启
+                        const liveTask = this.tasks.find(t => t.id === task.id);
+                        if (!liveTask || task.controller?.signal?.aborted ||
+                            ['paused', 'finished', 'downloading', 'waiting', 'starting', 'tagging', 'exists'].includes(liveTask.status)) {
                             console.log('[DownloadManager] Abort retry for task:', task.id);
                             return;
                         }
 
                         // Create a new task effectively at the end but keeping retry count
-                        const newTask = { ...task, status: 'waiting', errorMsg: '', downloadedBytes: 0, progress: 0, controller: null };
+                        const newTask = { ...task, status: 'waiting', errorMsg: '', downloadedBytes: 0, progress: 0, controller: null, retryTimer: null };
                         this.tasks = this.tasks.filter(t => t.id !== task.id);
                         this.tasks.push(newTask);
                         this.renderList();
@@ -1189,6 +1210,7 @@ class DownloadManager {
     resumeTask(taskId) {
         const task = this.tasks.find(t => t.id === taskId);
         if (!task || (task.status !== 'paused' && task.status !== 'error')) return;
+        if (task.retryTimer) { clearTimeout(task.retryTimer); task.retryTimer = null; }
 
         task.status = 'waiting';
         task.quality = task.requestedQuality || task.quality;
@@ -1220,6 +1242,7 @@ class DownloadManager {
     deleteTask(taskId) {
         const task = this.tasks.find(t => t.id === taskId);
         if (task) {
+            if (task.retryTimer) { clearTimeout(task.retryTimer); task.retryTimer = null; }
             if (task.serverManaged) {
                 this.requestServerQueue('/api/music/cache/queue/remove', { id: task.serverQueueId || task.id })
                     .catch(e => console.warn('[DownloadManager] Failed to remove server queue task:', e));
@@ -1308,6 +1331,7 @@ class DownloadManager {
         const unregisteredServerTasks = failedTasks.filter(t => t.serverManaged && t.serverQueueRegistered === false);
 
         failedTasks.forEach(t => {
+            if (t.retryTimer) { clearTimeout(t.retryTimer); t.retryTimer = null; }
             if (t.serverManaged) {
                 if (t.serverQueueRegistered !== false) this.requestServerQueue('/api/music/cache/queue/resume', { id: t.serverQueueId || t.id })
                     .catch(e => console.warn('[DownloadManager] Failed to retry server queue task:', e));
@@ -1359,6 +1383,7 @@ class DownloadManager {
             }).then(confirmed => {
                 if (!confirmed) return;
                 this.tasks.forEach(t => {
+                    if (t.retryTimer) { clearTimeout(t.retryTimer); t.retryTimer = null; }
                     // 本地任务调用 abort
                     if ((t.status === 'downloading' || t.status === 'waiting' || t.status === 'tagging') && t.controller) {
                         try { t.controller.abort(); } catch (e) { }
@@ -1387,6 +1412,7 @@ class DownloadManager {
         } else {
             // fallback：直接清空
             this.tasks.forEach(t => {
+                if (t.retryTimer) { clearTimeout(t.retryTimer); t.retryTimer = null; }
                 if (t.status === 'downloading' && t.controller) t.controller.abort();
             });
             this.requestServerQueue('/api/music/cache/queue/remove', { all: true })
@@ -1481,7 +1507,16 @@ class DownloadManager {
     }
 
     // Update the UI Global Speed Counter
-    updateGlobalSpeed() {
+    updateGlobalSpeed(force = false) {
+        if (!force && typeof document !== 'undefined' && document.hidden) return;
+        const hasActive = this.tasks.some(t => ['downloading', 'starting', 'waiting', 'tagging'].includes(t.status));
+        if (!force && !hasActive) {
+            if (this._idleSpeedSyncedCount === this.tasks.length) return;
+            this._idleSpeedSyncedCount = this.tasks.length;
+        } else {
+            this._idleSpeedSyncedCount = -1;
+        }
+
         let totalSpeed = 0;
         let active = 0;
         let pctTotal = 0;
@@ -1513,10 +1548,68 @@ class DownloadManager {
     }
 
     updateGlobalProgress() {
-        this.updateGlobalSpeed(); // Calculates and updates
+        this.updateGlobalSpeed(true); // Calculates and updates
     }
 
     // Render a single task row item to HTML
+    isPlayableTask(task) {
+        return Boolean(task?.song && ['finished', 'exists', 'handedoff'].includes(task.status));
+    }
+
+    launchExternalPlayer(mode, streamUrl) {
+        const absoluteUrl = new URL(streamUrl, window.location.origin).href;
+        const schemeMap = {
+            potplayer: `potplayer://${absoluteUrl}`,
+            vlc: `vlc://${absoluteUrl}`,
+            iina: `iina://weblink?url=${encodeURIComponent(absoluteUrl)}`
+        };
+        const targetUrl = schemeMap[mode];
+        if (!targetUrl) return false;
+
+        const link = document.createElement('a');
+        link.href = targetUrl;
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        return true;
+    }
+
+    async playTask(taskId) {
+        const task = this.tasks.find(item => item.id === taskId);
+        if (!this.isPlayableTask(task)) return;
+
+        const externalMode = !task.isServer ? (window.settings?.localDownloadPlaybackMode || 'web') : 'web';
+        if (externalMode !== 'web') {
+            try {
+                const downloadResolver = await this.waitForDownloadResolver();
+                const quality = task.quality || window.settings?.preferredQuality || 'flac';
+                const resolveData = await downloadResolver(task.song, quality, true);
+                if (resolveData?.url && this.launchExternalPlayer(externalMode, resolveData.url)) {
+                    if (typeof window.showInfo === 'function') {
+                        window.showInfo(`已尝试唤起 ${externalMode.toUpperCase()} 播放`);
+                    }
+                    return;
+                }
+            } catch (error) {
+                console.warn('[DownloadManager] Failed to launch external player, falling back to Web player:', error);
+            }
+            if (typeof window.showWarning === 'function') {
+                window.showWarning('外部播放器唤起失败，已回退到 Web 播放器');
+            }
+        }
+
+        const playableTasks = this.tasks.filter(item => this.isPlayableTask(item));
+        const playableSongs = playableTasks.map(item => item.song);
+        const targetIndex = Math.max(0, playableTasks.findIndex(item => item.id === task.id));
+
+        if (typeof window.updatePlaylist === 'function') {
+            window.updatePlaylist(playableSongs, targetIndex, 'download_manager', false);
+        } else if (typeof window.playSong === 'function') {
+            window.playSong(task.song, 0, task.quality || null);
+        }
+    }
+
     addTaskToPlaylist(taskId) {
         const task = this.tasks.find(item => item.id === taskId);
         if (task?.song && typeof window.openPlaylistAddModalForSongObject === 'function') {
@@ -1670,6 +1763,11 @@ class DownloadManager {
 
                 <!-- Actions -->
                 <div class="flex items-center pl-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-all sm:translate-x-2 group-hover:translate-x-0">
+                    ${this.isPlayableTask(task) ? `
+                    <button onclick="event.stopPropagation(); window.SystemDownloadManager.playTask('${task.id}')" class="w-8 h-8 rounded-full border border-blue-100 dark:border-blue-500/30 text-blue-500 hover:bg-blue-50 dark:hover:bg-blue-500/15 flex items-center justify-center transition-colors mr-1 shadow-sm" title="${!isServerTask && window.settings?.localDownloadPlaybackMode && window.settings.localDownloadPlaybackMode !== 'web' ? `唤起 ${window.settings.localDownloadPlaybackMode.toUpperCase()} 播放` : '播放'}">
+                        <i class="fas fa-play text-xs ml-0.5"></i>
+                    </button>
+                    ` : ''}
                     <button onclick="window.SystemDownloadManager.addTaskToPlaylist('${task.id}')" class="w-8 h-8 rounded-full border border-emerald-100 dark:border-emerald-500/30 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 flex items-center justify-center transition-colors mr-1 shadow-sm" title="添加到歌单">
                         <i class="fas fa-plus text-xs"></i>
                     </button>
