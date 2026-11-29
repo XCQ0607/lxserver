@@ -79,6 +79,8 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `ARTIST_MAX_FETCH_PAGES` | `artist.maxFetchPages` | Maximum fetch pages for artist tracks | `20` |
 | `CACHE_NAMING_PATTERN` | `cache.namingPattern` | simple, standard, singer_name_quality_album, singer_name, name_singer | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM` | `system.allowUnsafeVM` | Allow VM mode custom source scripts (note security risks) | `false` |
+| `LX_READ_THROUGH_CACHE` | — | Enable server streaming read-through cache; set `0` to disable | `1` (enabled) |
+| `STATIC_PATH` | — | Custom static frontend assets directory | `./public` |
 | `LX_USER_<username>` | `users` | Create account using a password string | — |
 
 Cache cleanup applies only to `cache/` (including subdirectories), never to `music/`. Each user at each location (working directory and data directory) has an independent size quota. Cleanup runs after downloads, on startup, after changing cleanup settings, and every 12 hours. Oldest access/modification time is used; same-name audio and lyrics are grouped, active backups are protected, and indexes/partial files are excluded. Set `cache.maxAgeDays` in config.js or the admin UI (default 14); 0 disables expiration only, not size-based cleanup.
@@ -89,7 +91,11 @@ Boolean values are case-insensitive: `true/1/yes/y/on` and `false/0/no/n/off`.
 
 `LX_USER_<username>` accepts a password string. Use user management for advanced account settings; JSON in that environment variable is not an advanced-account configuration format.
 
-Options without environment mappings include `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist` and category proxies `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`. Category proxy `enabled` inherits the global setting when unset, forces direct connection when false and enables that category's proxy when true; an empty category address falls back to the global address.
+Options without environment mappings (configured in the admin UI or `config.js`) include:
+- `proxy.all.auto` (default `true`): smart auto proxy—tries direct connection first and falls back to the configured proxy on timeout/failure.
+- `proxy.cover.auto` (default `true`): smart cover proxy—automatically routes overseas/restricted covers through `/api/music/cover` with caching.
+- `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`: per-category outbound proxy overrides (`enabled` inherits the global switch when unset, forces direct when false, and enables when true; an empty category address falls back to `proxy.all.address`).
+- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), and `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`).
 
 See the [code defaults](https://github.com/XCQ0607/lxserver/blob/main/src/defaultConfig.ts).
 
@@ -106,7 +112,7 @@ See the [code defaults](https://github.com/XCQ0607/lxserver/blob/main/src/defaul
 
 Audio folders are further scoped by account. A temporary browse switch neither moves files nor changes the saved account location.
 
-Keep `subsonic-local-registry.json` and `subsonic-local-state.json` with user data: they preserve local identities, favorites and playlist relationships. They are not disposable audio caches.
+Keep `subsonic.json` with user data: it unifies local identities, favorites, playlist relationships, ratings, and play queues. It is not a disposable audio cache.
 
 Playlist snapshots restore playlists; configuration backups restore configuration. Neither substitutes for audio backups. Configuration backups default to a seven-day retention period under the data directory's `backups/` folder.
 

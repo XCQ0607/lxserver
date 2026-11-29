@@ -1378,7 +1378,7 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
 .discover-extra-badges:empty,
 .discover-extra-badges:not(:has(> :not(:empty))) { display: none; }
 .discover-subtabs-sticky {
-    background: color-mix(in srgb, var(--bg-panel, #ffffff) 88%, transparent);
+    background: color-mix(in srgb, var(--bg-panel, #fff) 88%, transparent);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
@@ -3132,4 +3132,9 @@ html.dark .discover-subtabs-sticky {
 
 body.player-panel-collapsed .global-scroll-top-btn {
     bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Ensure hidden state overrides responsive display utilities (e.g. sm:grid) */
+#search-results-header.hidden {
+    display: none;
 }

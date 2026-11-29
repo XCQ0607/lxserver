@@ -72,7 +72,11 @@ export default {
         `https://app.c.nf.migu.cn/pc/bmw/singer/song/v1.0?singerId=${encodeURIComponent(id)}&pageNo=${mgPage}&type=${mgType}`
       ).catch(() => null)
       const contents = body?.data?.contents || []
-      const songSection = contents.find((c) => Array.isArray(c?.contents)) || contents[0]
+      const songSection =
+        contents.find((c) => c?.view === 'ZJ-Singer-Song-Scroll') ||
+        contents.find((c) => Array.isArray(c?.contents) && c.contents.some((item) => item?.songItem?.songId)) ||
+        contents.find((c) => Array.isArray(c?.contents)) ||
+        contents[0]
       const items = Array.isArray(songSection?.contents) ? songSection.contents : []
       if (!items.length) break
       rawItems.push(...items)

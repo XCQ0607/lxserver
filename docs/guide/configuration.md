@@ -79,6 +79,8 @@
 | `ARTIST_MAX_FETCH_PAGES`                   | `artist.maxFetchPages`                     | 歌手歌曲最大抓取页数                                                                               | `20`               |
 | `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM`                   | `system.allowUnsafeVM`                     | 是否允许运行 VM 模式自定义源脚本 (需注意安全风险)                                                  | `false`            |
+| `LX_READ_THROUGH_CACHE`                    | -                                          | 服务端流式读穿缓存开关，设为 `0` 关闭                                                              | `1` (开启)         |
+| `STATIC_PATH`                              | -                                          | 自定义静态前端资源目录路径                                                                         | `./public`         |
 | `LX_USER_<用户名>`                         | `users` 数组                               | 快速添加用户，值为该用户的密码 (如 `LX_USER_test=123`)                                           | -                    |
 
 缓存清理仅处理 `cache/`（含子目录），不处理 `music/`。运行根目录和数据目录中，每个用户、每个位置分别计算空间额度；下载完成后检查空间，启动、修改清理设置后及每 12 小时检查两处缓存。按最近访问或修改时间清理，同名音频与歌词成组处理，跳过活跃备份、索引与临时文件。`cache.maxAgeDays` 可在 config.js 或后台设置，默认 14 天；0 仅关闭过期清理，不关闭空间限制。
@@ -95,12 +97,14 @@
 
 | 配置项 | 说明 |
 | --- | --- |
-| `subsonic.standalone` | 是否启用 Subsonic 独立监听，默认 false |
-| `subsonic.localPlaylist` | 是否返回本地歌曲只读歌单，默认 true |
-| `subsonic.customPlaylist` | 是否单独返回自定义目录歌单，默认 true，依赖本地歌单开关及账号目录权限 |
-| `proxy.music.*` | 音乐平台请求代理 |
-| `proxy.customSource.*` | 自定义源请求代理 |
-| `proxy.app.*` | 应用功能请求代理 |
+| `proxy.all.auto` | 智能自动代理，直连优先并在超时/失败时自动切代理重试，默认 `true` |
+| `proxy.cover.auto` | 智能代理封面，海外/受限封面自动走服务端 `/api/music/cover` 缓存代理，默认 `true` |
+| `proxy.music.*`、`proxy.customSource.*`、`proxy.app.*` | 分类出站代理开关与独立地址 |
+| `subsonic.standalone` | 是否启用 Subsonic 独立监听，默认 `false` |
+| `subsonic.localPlaylist` | 是否返回本地歌曲只读歌单，默认 `true` |
+| `subsonic.customPlaylist` | 是否单独返回自定义目录歌单，默认 `true`，依赖本地歌单开关及账号目录权限 |
+| `subsonic.saveDownload` | Subsonic 下载请求是否同时落盘到服务器 `music` 目录，默认 `false` |
+| `subsonic.openlistDelivery` | OpenList 命中后的交付方式（`direct` / `proxy` / `sign`），默认 `direct` |
 
 分类代理的 `enabled` 未设置时沿用统一代理开关，显式设为 false 时该类请求直连，设为 true 时启用代理；独立地址留空时沿用统一地址。完整配置项还可参考 [默认配置](https://github.com/XCQ0607/lxserver/blob/main/src/defaultConfig.ts)。
 
@@ -119,7 +123,7 @@
 
 音频目录内还会按账号隔离文件，实际路径可在界面或目录接口中查看。网页临时浏览其他位置不会自动迁移文件，也不会更改账号持久化的存储选择。
 
-Subsonic 用户目录中的 `subsonic-local-registry.json` 和 `subsonic-local-state.json` 保存本地歌曲身份、收藏及歌单关系，迁移时应保留，不能当作可随意删除的临时缓存。
+Subsonic 用户目录中的 `subsonic.json` 统一保存本地歌曲身份、收藏、歌单关系、评分及播放队列等状态，迁移时应保留，不能当作可随意删除的临时缓存。
 
 ### 快照、配置备份与 WebDAV
 

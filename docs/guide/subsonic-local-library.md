@@ -86,8 +86,7 @@ Subsonic 客户端可访问当前账号的服务器音乐文件、缓存及自�
 
 | 文件 | 内容 |
 | --- | --- |
-| `subsonic-local-registry.json` | 文件身份和元数据；不是可随意清理的缓存 |
-| `subsonic-local-state.json` | 本地收藏、纯本地歌单及混合歌单附加信息 |
+| `subsonic.json` | 统一保存本地歌曲身份与元数据（`localRegistry`）、本地收藏与歌单状态（`localState`）、评分与来源（`meta`）、播放队列及偏好；不是可随意清理的缓存 |
 
 曲库缺失时，先核对账号存储位置、自定义目录开关和服务进程的文件权限，再发起扫描并查看 `getScanStatus`。本地歌单缺少缓存歌曲时，检查 `subsonic.cachePlaylist`。
 
