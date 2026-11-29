@@ -1,3 +1,4 @@
+import * as OpenCC from 'opencc-js'
 import musicSdkRaw from '@/modules/utils/musicSdk/index.js'
 import { normalizeSongName, VERSION_SUFFIX_RE } from '@/server/utils/songVersion'
 import { PLAYABLE_SOURCES, type DiscoverSong, type PlayableSourceId } from './types'
@@ -37,28 +38,10 @@ function parseDurationSec(interval: unknown): number {
   return parts.reduce((acc, p) => acc * 60 + p, 0)
 }
 
-const TRADITIONAL_TO_SIMPLIFIED: Record<string, string> = {
-  愛: '爱', 倫: '伦', 葉: '叶', 龍: '龙', 捲: '卷', 風: '风', 雲: '云', 紅: '红', 錯: '错', 團: '团',
-  彈: '弹', 傷: '伤', 淚: '泪', 夢: '梦', 聽: '听', 說: '说', 誰: '谁', 為: '为', 這: '这', 個: '个',
-  時: '时', 間: '间', 飛: '飞', 鳥: '鸟', 魚: '鱼', 門: '门', 開: '开', 關: '关', 見: '见', 覺: '觉',
-  發: '发', 現: '现', 過: '过', 還: '还', 遠: '远', 邊: '边', 點: '点', 寫: '写', 詞: '词', 樂: '乐',
-  聲: '声', 響: '响', 動: '动', 靜: '静', 無: '无', 盡: '尽', 頭: '头', 臉: '脸', 戀: '恋', 離: '离',
-  別: '别', 記: '记', 畫: '画', 書: '书', 話: '话', 語: '语', 讓: '让', 給: '给', 對: '对', 總: '总',
-  結: '结', 終: '终', 於: '于', 與: '与', 從: '从', 來: '来', 進: '进', 長: '长', 舊: '旧', 國: '国',
-  華: '华', 粵: '粤', 臺: '台', 韓: '韩', 萬: '万', 億: '亿', 兩: '两', 雙: '双', 單: '单', 獨: '独',
-  歡: '欢', 驚: '惊', 願: '愿', 問: '问', 藍: '蓝', 綠: '绿', 黃: '黄', 銀: '银', 鐵: '铁', 鋼: '钢',
-  鐘: '钟', 鈴: '铃', 號: '号', 燈: '灯', 電: '电', 線: '线', 網: '网', 車: '车', 機: '机', 橋: '桥',
-  樹: '树', 陽: '阳', 歲: '岁', 選: '选', 輯: '辑', 會: '会', 學: '学', 實: '实', 體: '体', 戰: '战',
-  鬥: '斗', 勝: '胜', 敗: '败', 變: '变', 傳: '传', 講: '讲', 讀: '读', 複: '复', 歸: '归', 帶: '带',
-  擁: '拥', 親: '亲', 牽: '牵', 補: '补', 換: '换', 轉: '转', 搖: '摇', 滾: '滚', 滿: '满', 虛: '虚',
-  醜: '丑', 壞: '坏', 惡: '恶', 強: '强', 輕: '轻', 淺: '浅', 熱: '热', 溫: '温', 涼: '凉', 凍: '冻',
-  霧: '雾', 閃: '闪', 燦: '灿', 爛: '烂', 濁: '浊', 純: '纯', 潔: '洁', 髒: '脏', 亂: '乱', 鬧: '闹',
-  靈: '灵', 緣: '缘', 運: '运', 氣: '气', 極: '极', 紀: '纪', 錄: '录', 憶: '忆', 歷: '历', 謎: '谜',
-  題: '题', 碼: '码', 鍵: '键', 盤: '盘', 裡: '里', 後: '后', 傑: '杰', 凱: '凯',
-}
+const t2sConverter = OpenCC.Converter({ from: 't', to: 'cn' })
 
 function toSimplifiedChinese(text: string): string {
-  return text.replace(/[\u4e00-\u9fff]/g, (ch) => TRADITIONAL_TO_SIMPLIFIED[ch] || ch)
+  return text ? t2sConverter(text) : ''
 }
 
 function compactText(value: unknown): string {
@@ -72,7 +55,7 @@ function splitArtists(singer: unknown): string[] {
   return toSimplifiedChinese(String(singer ?? '').normalize('NFKC'))
     .toLowerCase()
     .split(/[、,，/&／|;；]+|\s+(?:feat\.?|ft\.?|和)\s+/i)
-    .map((s) => s.replace(/[\s·・.。'"‘’“”\-_]/g, '').trim())
+    .map((s) => s.replace(/[\s·・.。!！?？'"‘’“”\-_]/g, '').trim())
     .filter(Boolean)
 }
 
@@ -87,9 +70,28 @@ function artistMatchScore(a: unknown, b: unknown): number {
   return -1
 }
 
-function scoreCandidate(candidate: any, target: DiscoverSong): number {
+function buildSearchTitle(rawName: unknown, rawSinger: unknown): string {
+  let title = toSimplifiedChinese(String(rawName || '').normalize('NFKC'))
+    .replace(/[（(\[【].*?[）)\]】]/g, ' ')
+    .replace(/\s+(?:feat\.?|ft\.?|with)\s+.+$/i, '')
+    .replace(/\s+\/\s+(?:THE FIRST TAKE|LIVE|ACOUSTIC|REMIX).*$/i, '')
+    .trim()
+  const lead = splitArtists(rawSinger)[0] || ''
+  if (lead) {
+    const sepIdx = title.indexOf(' - ')
+    if (sepIdx > 0) {
+      const prefix = toSimplifiedChinese(title.slice(0, sepIdx)).toLowerCase().replace(/[\s·・.。!！?？'"‘’“”\-_]/g, '')
+      if (prefix === lead || prefix.includes(lead) || lead.includes(prefix)) {
+        title = title.slice(sepIdx + 3).trim()
+      }
+    }
+  }
+  return title.replace(/\s+/g, ' ').trim()
+}
+
+function scoreCandidate(candidate: any, target: DiscoverSong, allowRelaxedArtist = false): number {
   if (!candidate?.name || !candidate?.source) return -1
-  const targetTitle = compactText(normalizeSongName(target.name))
+  const targetTitle = compactText(normalizeSongName(buildSearchTitle(target.name, target.singer) || target.name))
   const candTitle = compactText(normalizeSongName(candidate.name))
   if (!targetTitle || !candTitle) return -1
 
@@ -103,9 +105,6 @@ function scoreCandidate(candidate: any, target: DiscoverSong): number {
   else if (candTitle.includes(targetTitle) || targetTitle.includes(candTitle)) titleScore = 10
   else return -1
 
-  const singerScore = artistMatchScore(candidate.singer, target.singer)
-  if (singerScore < 0) return -1
-
   const targetSec = parseDurationSec(target.interval)
   const candSec = parseDurationSec(candidate.interval)
   let durationScore = 0
@@ -113,6 +112,16 @@ function scoreCandidate(candidate: any, target: DiscoverSong): number {
     const diff = Math.abs(targetSec - candSec)
     if (diff > 10) return -1
     durationScore = 10 - diff
+  }
+
+  let singerScore = artistMatchScore(candidate.singer, target.singer)
+  if (singerScore < 0) {
+    // Fallback: if title is an exact match and duration matches within 5s, allow cross-language artist differences (e.g. Joey Yung vs 容祖儿)
+    if (allowRelaxedArtist && titleScore === 20 && targetSec > 0 && candSec > 0 && Math.abs(targetSec - candSec) <= 5) {
+      singerScore = 0
+    } else {
+      return -1
+    }
   }
 
   const sameAlbum = target.albumName && candidate.albumName &&
@@ -187,35 +196,39 @@ async function searchPlatform(source: PlayableSourceId, keyword: string): Promis
 export async function convertSongToPlayable(
   song: DiscoverSong,
   order: PlayableSourceId[] = DEFAULT_CONVERT_ORDER,
-  attachAlternates = true
+  attachAlternates = true,
+  skipCache = false
 ): Promise<DiscoverSong | null> {
   if (isPlayableSource(song.source) && !song.needsConvert) {
     return normalizePlayableSong(song, song.source)
   }
   const sources = normalizeConvertOrder(order)
   const cacheKey = `${song.name}||${song.singer}||${song.interval || ''}||${sources.join(',')}`
-  const hit = convertCache.get(cacheKey)
-  if (hit && hit.expires > Date.now()) {
-    return hit.value
+  if (!skipCache) {
+    const hit = convertCache.get(cacheKey)
+    if (hit && hit.expires > Date.now()) {
+      return hit.value
+    }
   }
 
-  const leadSinger = splitArtists(song.singer)[0] || song.singer || ''
-  const keyword = `${String(song.name).replace(/[（(\[【].*?[）)\]】]/g, ' ').trim()} ${leadSinger}`.trim()
+  const leadSinger = splitArtists(song.singer)[0] || toSimplifiedChinese(String(song.singer || '').normalize('NFKC'))
+  const cleanTitle = buildSearchTitle(song.name, song.singer)
+  const keyword = `${cleanTitle} ${leadSinger}`.trim()
   if (!keyword) return null
 
   // Search up to top 3 configured platforms in parallel first, then remaining if needed
   const primaryBatch = sources.slice(0, 3)
   const secondaryBatch = sources.slice(3)
 
-  const collectMatches = async (batch: PlayableSourceId[]) => {
-    const results = await Promise.all(batch.map((src) => searchPlatform(src, keyword)))
+  const collectMatches = async (batch: PlayableSourceId[], query: string, allowRelaxedArtist = false) => {
+    const results = await Promise.all(batch.map((src) => searchPlatform(src, query)))
     const bestPerSource: DiscoverSong[] = []
     for (let i = 0; i < batch.length; i++) {
       const candidates = results[i]
       let best: DiscoverSong | null = null
       let bestScore = -1
       for (const cand of candidates) {
-        const sc = scoreCandidate(cand, song)
+        const sc = scoreCandidate(cand, song, allowRelaxedArtist)
         if (sc > bestScore) {
           bestScore = sc
           best = cand
@@ -226,17 +239,27 @@ export async function convertSongToPlayable(
     return bestPerSource
   }
 
-  let matched = await collectMatches(primaryBatch)
+  let matched = await collectMatches(primaryBatch, keyword)
   if (!matched.length && secondaryBatch.length) {
-    matched = await collectMatches(secondaryBatch)
+    matched = await collectMatches(secondaryBatch, keyword)
   } else if (attachAlternates && matched.length < 2 && secondaryBatch.length) {
-    matched = [...matched, ...(await collectMatches(secondaryBatch))]
+    matched = [...matched, ...(await collectMatches(secondaryBatch, keyword))]
+  }
+
+  // Fallback: title-only search when artist name differs across platforms (e.g. romanized/English vs Chinese)
+  if (!matched.length && cleanTitle.length >= 2 && cleanTitle !== keyword) {
+    matched = await collectMatches(primaryBatch, cleanTitle, true)
+    if (!matched.length && secondaryBatch.length) {
+      matched = await collectMatches(secondaryBatch, cleanTitle, true)
+    }
   }
 
   let converted: DiscoverSong | null = null
   if (matched.length) {
     const primary = { ...matched[0] }
     primary._discoverSource = song._discoverSource || song.source
+    if (song._recommendEngine) primary._recommendEngine = song._recommendEngine
+    if (song.reason) primary.reason = song.reason
     const qishuiTrackId = song.meta?.qishuiTrackId || (song.source === 'qishui' ? String(song.songId || song.id || '').replace(/^qishui_/, '') : '')
     if (qishuiTrackId) {
       primary.meta = { ...(primary.meta || {}), qishuiTrackId }

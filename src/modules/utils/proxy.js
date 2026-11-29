@@ -1,4 +1,6 @@
 import * as tunnel from 'tunnel'
+import net from 'node:net'
+import tls from 'node:tls'
 
 /**
  * 出站代理的「分类」实现。
@@ -77,6 +79,13 @@ export function markHostProxyResult(url, category, mode, ttlMs = HOST_PROXY_CACH
     })
 }
 
+export function isHostMarkedProxy(url, category) {
+    const host = getHostname(url)
+    if (!host) return false
+    const cached = hostProxyCache.get(`${category}:${host}`)
+    return !!(cached && cached.expiresAt > Date.now() && cached.mode === 'proxy')
+}
+
 export async function resolveSmartProxyAgent(url, category) {
     const address = resolveProxyAddress(category) || process.env.HTTPS_PROXY || process.env.https_proxy || ''
     if (!address) {
@@ -118,6 +127,29 @@ export function resolveProxyAddress(category) {
     return allEnabled ? allAddress : ''
 }
 
+function createSafeHttpsOverHttp(tunnelOptions) {
+    const agent = tunnel.httpsOverHttp(tunnelOptions)
+    const rawCreateSocket = agent.createSocket.bind(agent)
+    agent.createSocket = (options, cb) => {
+        const hostHeader = options?.request?.getHeader?.('host')
+        const serverHost = String(hostHeader ? hostHeader.replace(/:.*$/, '') : (options?.host || '')).trim()
+        // Node.js 26+ forbids setting TLS servername (SNI) to an IP literal (including after 302 redirects).
+        if (serverHost && net.isIP(serverHost) !== 0) {
+            const plainAgent = tunnel.httpOverHttp(tunnelOptions)
+            plainAgent.createSocket(options, (socket) => {
+                const secureSocket = tls.connect({
+                    socket,
+                    rejectUnauthorized: tunnelOptions.rejectUnauthorized ?? false,
+                })
+                cb(secureSocket)
+            })
+            return
+        }
+        rawCreateSocket(options, cb)
+    }
+    return agent
+}
+
 async function buildAgent(url, address) {
     if (!address) return undefined
     try {
@@ -130,7 +162,10 @@ async function buildAgent(url, address) {
                     proxyAuth: proxyUrl.username ? `${proxyUrl.username}:${proxyUrl.password}` : undefined,
                 },
             }
-            return (httpsRxp.test(url) ? tunnel.httpsOverHttp : tunnel.httpOverHttp)(tunnelOptions)
+            if (httpsRxp.test(url)) {
+                return createSafeHttpsOverHttp(tunnelOptions)
+            }
+            return tunnel.httpOverHttp(tunnelOptions)
         }
         if (proxyUrl.protocol.startsWith('socks')) {
             const { SocksProxyAgent } = await import('socks-proxy-agent')

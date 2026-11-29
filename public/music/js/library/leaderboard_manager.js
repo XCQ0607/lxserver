@@ -372,7 +372,7 @@ window.LeaderboardManager = (function () {
 
             const isDisliked = Boolean(window.DislikeManager && window.DislikeManager.isDisliked(song));
 
-            let rowClass = 'grid grid-cols-12 gap-2 md:gap-4 px-3 py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer items-center border border-transparent ';
+            let rowClass = 'flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer border border-transparent ';
             if (isDisliked) rowClass += 'opacity-40 grayscale hover:opacity-80 transition-opacity ';
             if (isCurrentMatch) rowClass += 'search-current ';
             else if (isMatched) rowClass += 'search-match ';
@@ -387,7 +387,7 @@ window.LeaderboardManager = (function () {
             <div id="lb-row-${index}" class="${rowClass}" data-song-id="${String(song.id)}"
                  onclick="window.LeaderboardManager.handleRowClick(${index})">
                 <!-- 序号 -->
-                <div class="col-span-1 sm:col-span-1 text-center flex items-center justify-center">
+                <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center flex items-center justify-center">
                     ${window.batchMode ? `
                         <input type="checkbox"
                                class="batch-checkbox w-4 h-4 text-emerald-600 rounded"
@@ -397,8 +397,8 @@ window.LeaderboardManager = (function () {
                     ` : `<span class="${rankClass}">${rank}</span>`}
                 </div>
                 <!-- 封面 + 歌名 -->
-                <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-3 min-w-0 pr-2">
-                    <div class="w-10 h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
+                <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-2.5 sm:gap-3 pr-1 sm:pr-2">
+                    <div class="w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
                         <img data-src="${imgUrl}" src="/music/assets/logo.svg"
                              class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
                              onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
@@ -407,16 +407,17 @@ window.LeaderboardManager = (function () {
                         </div>
                     </div>
                     <div class="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
-                        <div class="font-bold text-sm t-text-main group-hover:text-emerald-500 transition-colors">
-                            ${window.createMarqueeHtml ? window.createMarqueeHtml(song.name) : `<span class="truncate">${song.name}</span>`}
+                        <div class="flex items-center gap-1.5 min-w-0 font-bold text-sm t-text-main group-hover:text-emerald-500 transition-colors leading-tight">
+                            <div class="min-w-0 overflow-hidden">${window.createMarqueeHtml ? window.createMarqueeHtml(song.name) : `<span class="truncate">${song.name}</span>`}</div>
+                            ${window.SongMvManager ? window.SongMvManager.renderBadge(song) : ''}
+                        </div>
+                        <div class="sm:hidden flex items-center gap-1.5 mt-0.5 min-w-0 leading-tight">
+                            ${window.createMarqueeHtml ? window.createMarqueeHtml(song.singer, 'text-[11px] t-text-muted') : `<span class="text-[11px] t-text-muted truncate">${song.singer}</span>`}
                         </div>
                         <div data-rating-badges class="flex items-center gap-1 mt-0.5 overflow-hidden whitespace-nowrap">
                             ${window.getSourceTag ? window.getSourceTag(song.source || state.source) : ''}
                             ${window.getQualityTags ? window.getQualityTags(song) : ''}
                             <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(song) : ''}"></span>
-                            <div class="md:hidden flex-1 min-w-0">
-                                ${window.createMarqueeHtml ? window.createMarqueeHtml(song.singer, 'text-[10px] t-text-muted') : `<span class="text-[10px] t-text-muted truncate">${song.singer}</span>`}
-                            </div>
                         </div>
                     </div>
                 </div>
@@ -436,8 +437,8 @@ window.LeaderboardManager = (function () {
                     ${song.interval || '--:--'}
                 </div>
                 <!-- 操作 -->
-                <div class="song-row-actions col-span-4 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity" data-lb-actions-index="${index}">
-                    <button class="p-0.5 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors inline-flex items-center justify-center"
+                <div class="song-row-actions flex-shrink-0 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity" data-lb-actions-index="${index}">
+                    <button class="hidden sm:inline-flex p-0.5 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors items-center justify-center"
                             title="播放"
                             onclick="event.stopPropagation(); window.LeaderboardManager.playSong(${index})">
                         <i class="fas fa-play w-3.5 h-3.5 text-center leading-[0.875rem]"></i>
@@ -471,6 +472,7 @@ window.LeaderboardManager = (function () {
             }
         });
         window.ServerFileState?.paintBadges(container);
+        window.SongMvManager?.hydrateContainer(container);
     }
 
     function renderPagination() {

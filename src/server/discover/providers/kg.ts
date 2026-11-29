@@ -1,5 +1,5 @@
 import { formatPlayTime } from '@/modules/utils/index.js'
-import type { DiscoverArtist, DiscoverPlaylist, DiscoverSong, DiscoverToplist } from '../types'
+import type { DiscoverAlbum, DiscoverArtist, DiscoverPlaylist, DiscoverPodcast, DiscoverScene, DiscoverSong, DiscoverToplist } from '../types'
 import { normalizePlayableSong } from '../songConverter'
 import { httpFetchAny, md5, safeCoverUrl } from './shared'
 
@@ -76,7 +76,7 @@ export async function kgPost(path: string, body: Record<string, unknown>, query:
 export function normalizeKgTrack(raw: any): DiscoverSong | null {
   const audio = raw?.audio_info || raw
   const hash = audio?.hash || raw?.hash || raw?.FileHash || ''
-  const nameRaw = String(raw?.songname || raw?.audio_name || raw?.filename || raw?.OriSongName || '').trim()
+  const nameRaw = String(raw?.songname || raw?.audio_name || raw?.filename || raw?.OriSongName || raw?.name || '').trim()
   if (!hash || !nameRaw) return null
   let name = nameRaw
   let singer = Array.isArray(raw?.authors)
@@ -87,13 +87,14 @@ export function normalizeKgTrack(raw: any): DiscoverSong | null {
     singer = nameRaw.slice(0, idx).trim()
     name = nameRaw.slice(idx + 3).trim()
   }
-  const durationSec = Math.floor(Number(audio?.timelength || raw?.duration || 0) / (audio?.timelength ? 1000 : 1))
+  const rawTimeMs = Number(audio?.timelength || raw?.time || raw?.['320time'] || 0)
+  const durationSec = rawTimeMs > 0 ? Math.floor(rawTimeMs / 1000) : Math.floor(Number(raw?.duration || 0))
   const img = safeCoverUrl(
     String(raw?.album_sizable_cover || raw?.trans_param?.union_cover || raw?.authors?.[0]?.sizable_avatar || '').replace('{size}', '400')
   )
   return normalizePlayableSong({
-    id: String(raw?.audio_id || hash),
-    songId: String(raw?.audio_id || hash),
+    id: String(raw?.audio_id || raw?.sid || hash),
+    songId: String(raw?.audio_id || raw?.sid || hash),
     hash,
     name,
     singer,
@@ -230,4 +231,180 @@ export async function fetchKgArtistSongs(artistId: string, page = 1, limit = 30)
   if (statusCode !== 200 || !Array.isArray(body?.data?.info || body?.info)) return []
   const list: any[] = body?.data?.info || body?.info || []
   return list.map(normalizeKgTrack).filter((s: DiscoverSong | null): s is DiscoverSong => s !== null)
+}
+
+function kgSignParamsKey(timeMs: number): string {
+  return md5(`1005OIlwieks28dk2k092lksi2UIkp20489${timeMs}`)
+}
+
+export async function fetchKgFmScenes(): Promise<DiscoverScene[]> {
+  const now = Date.now()
+  const body = await kgPost(
+    '/v1/class_fm_song',
+    {
+      kguid: 0,
+      clienttime: now,
+      mid: md5('lxserver-discover-client'),
+      platform: 'android',
+      clientver: 20489,
+      uid: 0,
+      get_tracker: 1,
+      key: kgSignParamsKey(now),
+      appid: 1005,
+    },
+    {},
+    'fm.service.kugou.com'
+  )
+  const classList: any[] = Array.isArray(body?.data?.class_list) ? body.data.class_list : []
+  const out: DiscoverScene[] = []
+  const seen = new Set<string>()
+  for (const cls of classList) {
+    const groupName = String(cls?.classname || cls?.name || '酷狗电台').trim()
+    const fmList: any[] = Array.isArray(cls?.fmlist)
+      ? cls.fmlist
+      : (Array.isArray(cls?.fm_list) ? cls.fm_list : (Array.isArray(cls?.list) ? cls.list : []))
+    for (const fm of fmList) {
+      const fmid = String(fm?.fmid || fm?.fm_id || fm?.id || '').trim()
+      const name = String(fm?.fmname || fm?.name || '').trim()
+      if (!fmid || !name || seen.has(fmid)) continue
+      seen.add(fmid)
+      out.push({
+        id: `kg_fm:${fmid}`,
+        name,
+        group: groupName,
+        img: safeCoverUrl(String(fm?.imgurl || fm?.pic || '').replace('{size}', '400')),
+        source: 'kg',
+      })
+      if (out.length >= 24) return out
+    }
+  }
+  return out
+}
+
+export async function fetchKgFmSongs(fmId: string, size = 20): Promise<DiscoverSong[]> {
+  const cleanId = String(fmId || '').replace(/^kg_fm:/, '').trim()
+  if (!cleanId) return []
+  const now = Date.now()
+  const body = await kgPost(
+    '/v1/app_song_list_offset',
+    {
+      appid: 1005,
+      area_code: 1,
+      clienttime: now,
+      clientver: 20489,
+      data: [{ fmid: cleanId, fmtype: 2, offset: -1, size: Math.min(Math.max(Number(size) || 20, 1), 30), singername: '' }],
+      get_tracker: 1,
+      key: kgSignParamsKey(now),
+      mid: md5('lxserver-discover-client'),
+      uid: 0,
+    },
+    {},
+    'fm.service.kugou.com'
+  )
+  const songs: any[] = Array.isArray(body?.data?.[0]?.songs)
+    ? body.data[0].songs
+    : (Array.isArray(body?.data?.songs) ? body.data.songs : [])
+  return songs.map(normalizeKgTrack).filter((s: DiscoverSong | null): s is DiscoverSong => s !== null)
+}
+
+export async function fetchKgNewAlbums(area = 'ALL', page = 1): Promise<DiscoverAlbum[]> {
+  const pn = Math.max(Number(page) || 1, 1)
+  const body = await kgPost('/musicadservice/v1/mobile_newalbum_sp', {
+    apiver: 20,
+    token: '',
+    page: pn,
+    pagesize: 20,
+    withpriv: 1,
+  })
+  const data = body?.data || {}
+  const areaKeyMap: Record<string, string[]> = {
+    ALL: ['chn', 'eur', 'kor', 'jpn'],
+    ZH: ['chn'],
+    EA: ['eur'],
+    KR: ['kor'],
+    JP: ['jpn'],
+  }
+  const keys = areaKeyMap[String(area || 'ALL').toUpperCase()] || ['chn', 'eur', 'kor', 'jpn']
+  const rawList: any[] = []
+  for (const k of keys) {
+    if (Array.isArray(data[k])) rawList.push(...data[k])
+  }
+  if (!rawList.length && Array.isArray(data.list)) rawList.push(...data.list)
+  const seen = new Set<string>()
+  const out: DiscoverAlbum[] = []
+  for (const a of rawList) {
+    const id = String(a?.albumid || a?.album_id || '').trim()
+    const name = String(a?.albumname || a?.album_name || '').trim()
+    if (!id || !name || seen.has(id)) continue
+    seen.add(id)
+    out.push({
+      id,
+      name,
+      singer: String(a?.singername || a?.author_name || '').trim(),
+      img: safeCoverUrl(String(a?.imgurl || a?.sizable_cover || '').replace('{size}', '400')),
+      releaseTime: a?.publish_time ? String(a.publish_time) : undefined,
+      source: 'kg',
+    })
+  }
+  return out
+}
+
+export async function fetchKgAlbumSongs(albumId: string): Promise<DiscoverSong[]> {
+  const id = String(albumId || '').trim()
+  if (!id) return []
+  const { statusCode, body } = await httpFetchAny(
+    `http://mobilecdnbj.kugou.com/api/v3/album/song?version=9108&albumid=${encodeURIComponent(id)}&plat=0&pagesize=50&area_code=1`,
+    { method: 'GET', timeout: 6000 }
+  ).promise
+  if (statusCode !== 200 || body?.errcode !== 0) return []
+  const list: any[] = Array.isArray(body?.data?.info) ? body.data.info : []
+  return list.map(normalizeKgTrack).filter((s: DiscoverSong | null): s is DiscoverSong => s !== null)
+}
+
+export async function fetchKgLongAudioPodcasts(
+  mode: 'hot' | 'new' = 'hot',
+  page = 1,
+  limit = 12
+): Promise<DiscoverPodcast[]> {
+  const pn = Math.max(Number(page) || 1, 1)
+  const size = Math.min(Math.max(Number(limit) || 12, 1), 30)
+  if (mode === 'new' || pn > 1) {
+    const body = await kgPost('/longaudio/v1/album/list', {}, {
+      api_ver: 2,
+      gender: 0,
+      sort: mode === 'new' ? 2 : 1,
+      tag_id: 906,
+      free: 1,
+      status: 0,
+      page: pn,
+      page_size: size,
+      clientver: 20789,
+    })
+    const list: any[] = Array.isArray(body?.data?.data_list) ? body.data.data_list : []
+    return list.map((a: any): DiscoverPodcast => ({
+      id: String(a?.album_id || ''),
+      name: String(a?.album_name || '').trim(),
+      author: String(a?.author_name || a?.anchor_name || '酷狗长音频').trim(),
+      desc: String(a?.intro || a?.recommend_reason || '').trim(),
+      img: safeCoverUrl(String(a?.sizable_cover || a?.cover || '').replace('{size}', '400')),
+      playCount: Number(a?.play_count || 0) || undefined,
+      source: 'kg',
+    })).filter((p) => p.id && p.name)
+  }
+
+  const body = await kgPost('/longaudio/v1/home_new/daily_recommend', {}, {
+    module_id: 1,
+    size,
+    page: 1,
+  })
+  const albums: any[] = Array.isArray(body?.data?.albums) ? body.data.albums : []
+  return albums.map((a: any): DiscoverPodcast => ({
+    id: String(a?.album_id || ''),
+    name: String(a?.album_name || '').trim(),
+    author: String(a?.author_name || a?.anchor_name || '酷狗长音频').trim(),
+    desc: String(a?.rank_tag_desc || a?.intro || '').trim(),
+    img: safeCoverUrl(String(a?.sizable_cover || a?.cover || '').replace('{size}', '400')),
+    playCount: Number(a?.play_count || 0) || undefined,
+    source: 'kg',
+  })).filter((p) => p.id && p.name)
 }

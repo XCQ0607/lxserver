@@ -88,6 +88,7 @@ async function startServer() {
     process.env.DATA_PATH = dataDir
     process.env.LOG_PATH = logsDir
     process.env.CONFIG_PATH = path.join(storageRoot, 'config.js')
+    try { process.env.LX_DOWNLOADS_DIR = app.getPath('downloads') } catch (_) { }
 
         ;[dataDir, logsDir].forEach(d => { try { fs.mkdirSync(d, { recursive: true }) } catch (_) { } })
 

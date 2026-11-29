@@ -1,6 +1,6 @@
 <style>
 .about-wrapper {
-  color: var(--text-primary, #e2e8f0);
+  color: var(--text, #1f2430);
   font-family: inherit;
 }
 .about-hero {
@@ -53,14 +53,14 @@
   font-size: 2.15rem;
   font-weight: 800;
   letter-spacing: -0.03em;
-  color: var(--text-primary, #ffffff);
+  color: var(--text, #1f2430);
   margin: 0 0 0.4rem 0;
   line-height: 1.2;
 }
 .about-tagline {
   font-size: 0.95rem;
   font-weight: 700;
-  color: #818cf8;
+  color: var(--accent-text, #4338ca);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   margin-bottom: 0.75rem;
@@ -69,7 +69,7 @@
   max-width: 660px;
   font-size: 0.925rem;
   line-height: 1.65;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-2, #475467);
   margin: 0 auto 1.35rem auto;
 }
 .about-badges {
@@ -88,26 +88,26 @@
   font-size: 0.75rem;
   font-weight: 600;
   border-radius: 9999px;
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.05));
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
-  color: var(--text-primary, #e2e8f0);
+  background: var(--surface-2, #eef0f4);
+  border: 1px solid var(--border, #d8dce4);
+  color: var(--text, #1f2430);
   text-decoration: none;
   transition: all 0.2s ease;
 }
 .about-badge.accent {
-  background: rgba(16, 185, 129, 0.15);
-  border-color: rgba(16, 185, 129, 0.35);
-  color: #34d399;
+  background: var(--success-soft, #eaf7ee);
+  border-color: color-mix(in srgb, var(--success, #15803d) 30%, transparent);
+  color: var(--success-text, #166534);
 }
 .about-badge.primary {
-  background: rgba(99, 102, 241, 0.15);
-  border-color: rgba(99, 102, 241, 0.35);
-  color: #a5b4fc;
+  background: var(--accent-soft, #eeecff);
+  border-color: color-mix(in srgb, var(--accent, #4f46e5) 30%, transparent);
+  color: var(--accent-text, #4338ca);
 }
 .about-badge.purple {
-  background: rgba(139, 92, 246, 0.15);
-  border-color: rgba(139, 92, 246, 0.35);
-  color: #c084fc;
+  background: color-mix(in srgb, var(--chart-3, #7c3aed) 14%, transparent);
+  border-color: color-mix(in srgb, var(--chart-3, #7c3aed) 30%, transparent);
+  color: var(--chart-3, #7c3aed);
 }
 .about-actions {
   display: flex;
@@ -137,13 +137,13 @@
   box-shadow: 0 6px 22px rgba(99, 102, 241, 0.5);
 }
 .about-btn-secondary {
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.05));
-  color: var(--text-primary, #e2e8f0) !important;
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
+  background: var(--surface-2, #eef0f4);
+  color: var(--text, #1f2430) !important;
+  border: 1px solid var(--border, #d8dce4);
 }
 .about-btn-secondary:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: #818cf8;
+  background: var(--surface-hover, rgba(0, 0, 0, 0.06));
+  border-color: var(--accent, #4f46e5);
   transform: translateY(-2px);
 }
 .about-stats {
@@ -160,26 +160,26 @@
 .about-stat-card {
   padding: 1.125rem 0.875rem;
   border-radius: 20px;
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.03));
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
+  background: var(--surface-2, #eef0f4);
+  border: 1px solid var(--border, #d8dce4);
   text-align: center;
   transition: all 0.25s ease;
 }
 .about-stat-card:hover {
-  border-color: rgba(99, 102, 241, 0.45);
+  border-color: color-mix(in srgb, var(--accent, #4f46e5) 45%, transparent);
   transform: translateY(-2px);
 }
 .about-stat-val {
   font-size: 1.4rem;
   font-weight: 800;
-  color: #818cf8;
+  color: var(--accent-text, #4338ca);
   margin-bottom: 0.2rem;
   letter-spacing: -0.02em;
 }
 .about-stat-label {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-2, #475467);
 }
 .about-section-header {
   margin: 2.25rem 0 1.15rem 0;
@@ -191,7 +191,7 @@
   font-size: 1.15rem;
   font-weight: 800;
   letter-spacing: -0.02em;
-  color: var(--text-primary, #ffffff);
+  color: var(--text, #1f2430);
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -200,7 +200,7 @@
 .about-section-tag {
   font-size: 0.75rem;
   font-weight: 600;
-  color: var(--text-muted, #64748b);
+  color: var(--text-3, #596579);
 }
 .about-grid {
   display: grid;
@@ -216,8 +216,8 @@
 .about-card {
   padding: 1.35rem;
   border-radius: 20px;
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.03));
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
+  background: var(--surface-2, #eef0f4);
+  border: 1px solid var(--border, #d8dce4);
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -225,8 +225,8 @@
 }
 .about-card:hover {
   transform: translateY(-3px);
-  border-color: rgba(99, 102, 241, 0.4);
-  box-shadow: 0 12px 24px -6px rgba(0, 0, 0, 0.3);
+  border-color: color-mix(in srgb, var(--accent, #4f46e5) 45%, transparent);
+  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.1));
 }
 .about-card-top {
   display: flex;
@@ -246,7 +246,7 @@
 .about-card-title {
   font-size: 1rem;
   font-weight: 700;
-  color: var(--text-primary, #ffffff);
+  color: var(--text, #1f2430);
   margin: 0;
 }
 .about-card-list {
@@ -260,21 +260,29 @@
 .about-card-list li {
   font-size: 0.825rem;
   line-height: 1.55;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-2, #475467);
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
 }
 .about-card-list li i {
-  color: #818cf8;
+  color: var(--accent-text, #4338ca);
   font-size: 0.7rem;
   margin-top: 0.32rem;
   flex-shrink: 0;
 }
+.about-wrapper code {
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border, #d8dce4);
+  color: var(--accent-text, #4338ca);
+  padding: 0.1rem 0.35rem;
+  border-radius: 6px;
+  font-size: 0.82em;
+}
 .about-box {
   border-radius: 20px;
-  background: var(--bg-tertiary, rgba(255, 255, 255, 0.03));
-  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
+  background: var(--surface-2, #eef0f4);
+  border: 1px solid var(--border, #d8dce4);
   padding: 1.25rem 1.5rem;
   margin-bottom: 1.5rem;
 }
@@ -291,24 +299,28 @@
 .about-disclaimer-card {
   font-size: 0.8rem;
   line-height: 1.6;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-2, #475467);
 }
 .about-disclaimer-card h4 {
   font-size: 0.85rem;
   font-weight: 700;
-  color: var(--text-primary, #ffffff);
+  color: var(--text, #1f2430);
   margin: 0 0 0.35rem 0;
   display: flex;
   align-items: center;
   gap: 0.4rem;
 }
+.about-wrapper .text-indigo-400 { color: var(--accent-text, #4338ca); }
+.about-wrapper .text-emerald-400 { color: var(--success, #15803d); }
+.about-wrapper .text-amber-400 { color: var(--warning, #b45309); }
+.about-wrapper .text-rose-400 { color: var(--danger, #dc2626); }
 .about-credits-content {
   font-size: 0.85rem;
   line-height: 1.7;
-  color: var(--text-secondary, #94a3b8);
+  color: var(--text-2, #475467);
 }
 .about-credits-content a {
-  color: #818cf8;
+  color: var(--accent-text, #4338ca);
   text-decoration: none;
   font-weight: 600;
 }
@@ -318,7 +330,7 @@
 .about-footer {
   text-align: center;
   font-size: 0.75rem;
-  color: var(--text-muted, #64748b);
+  color: var(--text-3, #596579);
   margin-top: 1.5rem;
 }
 </style>
@@ -421,7 +433,7 @@
     <!-- Card 1 -->
     <div class="about-card">
       <div class="about-card-top">
-        <div class="about-card-icon" style="background: rgba(99, 102, 241, 0.15); color: #818cf8;">
+        <div class="about-card-icon" style="background: var(--accent-soft, #eeecff); color: var(--accent-text, #4338ca);">
           <i class="fas fa-users-gear"></i>
         </div>
         <h3 class="about-card-title">多用户管理</h3>
@@ -445,7 +457,7 @@
     <!-- Card 2 -->
     <div class="about-card">
       <div class="about-card-top">
-        <div class="about-card-icon" style="background: rgba(16, 185, 129, 0.15); color: #34d399;">
+        <div class="about-card-icon" style="background: var(--success-soft, #eaf7ee); color: var(--success-text, #166534);">
           <i class="fas fa-database"></i>
         </div>
         <h3 class="about-card-title">歌单管理</h3>
@@ -469,7 +481,7 @@
     <!-- Card 3 -->
     <div class="about-card">
       <div class="about-card-top">
-        <div class="about-card-icon" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24;">
+        <div class="about-card-icon" style="background: var(--warning-soft, #fff4db); color: var(--warning-text, #92400e);">
           <i class="fas fa-clock-rotate-left"></i>
         </div>
         <h3 class="about-card-title">快照与回滚</h3>
@@ -493,7 +505,7 @@
     <!-- Card 4 -->
     <div class="about-card">
       <div class="about-card-top">
-        <div class="about-card-icon" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8;">
+        <div class="about-card-icon" style="background: var(--info-soft, #edf4ff); color: var(--info-text, #1d4ed8);">
           <i class="fas fa-cloud-arrow-up"></i>
         </div>
         <h3 class="about-card-title">WebDAV 云备份</h3>
@@ -517,7 +529,7 @@
     <!-- Card 5 -->
     <div class="about-card">
       <div class="about-card-top">
-        <div class="about-card-icon" style="background: rgba(168, 85, 247, 0.15); color: #c084fc;">
+        <div class="about-card-icon" style="background: color-mix(in srgb, var(--chart-3, #7c3aed) 14%, transparent); color: var(--chart-3, #7c3aed);">
           <i class="fas fa-satellite-dish"></i>
         </div>
         <h3 class="about-card-title">Subsonic 支持</h3>
@@ -541,7 +553,7 @@
     <!-- Card 6 -->
     <div class="about-card">
       <div class="about-card-top">
-        <div class="about-card-icon" style="background: rgba(236, 72, 153, 0.15); color: #f472b6;">
+        <div class="about-card-icon" style="background: var(--danger-soft, #fff0f0); color: var(--danger-text, #b91c1c);">
           <i class="fas fa-sliders"></i>
         </div>
         <h3 class="about-card-title">配置与日志</h3>

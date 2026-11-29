@@ -148,6 +148,7 @@ const DEFAULT_SETTINGS = {
     discoverArtistSources: ['wy', 'tx', 'kg', 'kw'], // 发现页歌手来源
     discoverMvSources: ['wy', 'kw'], // 发现页 MV 来源
     discoverToplistSources: ['wy', 'tx'], // 发现页榜单速览来源
+    discoverPodcastSources: ['wy', 'kg'], // 发现页精选播客来源
     discoverAppleCountry: 'cn', // Apple Music 榜单/新歌地区
     discoverExtraModules: ['podcasts', 'private', 'artists', 'mvs', 'toplists'], // 发现页扩展模块开关
     discoverAutoConvert: true, // 汽水音乐等无直链音源自动跨平台匹配可播音源
@@ -1948,6 +1949,7 @@ function switchTab(tabId) {
     // Clear any pending timeouts
     if (expandBtnTimeout) clearTimeout(expandBtnTimeout);
     if (toggleLyricsBtnTimeout) clearTimeout(toggleLyricsBtnTimeout);
+    window.GlobalScrollTop?.sync();
 
     // Auto-exit secondary modes (search/batch) when switching tabs
     exitListSecondaryModes();
@@ -2315,11 +2317,16 @@ function renderQueue() {
                 </div>
                 
                 <div class="flex-1 min-w-0">
-                    ${createMarqueeHtml(song.name, 'text-sm font-bold ' + (isActive ? 'text-emerald-500' : 't-text-main'))}
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <div class="min-w-0 overflow-hidden">${createMarqueeHtml(song.name, 'text-sm font-bold ' + (isActive ? 'text-emerald-500' : 't-text-main'))}</div>
+                        ${window.SongMvManager ? window.SongMvManager.renderBadge(song) : ''}
+                    </div>
+                    <div class="flex items-center gap-1.5 mt-0.5 min-w-0 leading-tight">
+                        ${createMarqueeHtml(song.singer, 'text-[11px] t-text-muted')}
+                    </div>
                     <div data-rating-badges class="flex items-center gap-1 mt-0.5 overflow-hidden whitespace-nowrap">
                         ${getSourceTags(song, { compact: true, queueIndex: index })}
                         ${getQualityTags(song)}
-                        ${createMarqueeHtml(song.singer, 'text-[10px] t-text-muted flex-1')}
                     </div>
                 </div>
 
@@ -2531,8 +2538,17 @@ async function navigateToSongArtist(rawSinger, source, song = null, options = {}
     }
 
     const directArtistId = singers.length <= 1 ? (song?.artistId || song?.singerId || song?.singermid) : '';
+    const activeViewEl = document.querySelector('[id^="view-"]:not(.hidden)');
+    const previousTab = activeViewEl ? activeViewEl.id.replace(/^view-/, '') : 'search';
 
     switchTab('search');
+    if (previousTab && previousTab !== 'search') {
+        window.searchDetailOrigin = {
+            scope: previousTab === 'discover' ? 'discover' : 'tab',
+            fromDiscover: previousTab === 'discover',
+            fromTab: previousTab
+        };
+    }
     const searchInput = document.getElementById('search-input');
     const searchType = document.getElementById('search-type');
     const searchSource = document.getElementById('search-source');
@@ -2841,45 +2857,96 @@ async function doSearch(page = 1, append = false) {
             return;
         }
 
+        if (!append) clearSearchDetailView();
+
+        const renderSearchByType = (searchType, items) => {
+            if (searchType === 'singer') renderSingerResults(items);
+            else if (searchType === 'album') renderAlbumResults(items);
+            else renderResults(items);
+        };
+
         const pageInfoEl = document.getElementById('page-info');
         let list = [];
-        if (source === 'all') {
-            // Aggregate Search (Only supported for songs)
-            if (pageInfoEl) pageInfoEl.innerText = '聚合搜索 (各源并发取全量)...';
+        const isEntitySearch = type === 'singer' || type === 'album';
+        const shouldMergeEntities = isEntitySearch && settings.mergeAggregatedSearch !== false && !!window.EntityMerge;
+        const preferredSources = typeof getMergeSourcePriority === 'function' ? getMergeSourcePriority() : undefined;
 
-            const partial = [];
+        if (source === 'all') {
+            if (pageInfoEl) pageInfoEl.innerText = '聚合搜索 (各源并发获取)...';
+
+            let partial = [];
+            let mergedList = [];
             let completed = 0;
+            const rankEntitiesOrFallback = items => {
+                if (isEntitySearch && window.EntityMerge) {
+                    return window.EntityMerge.rank(items, input, { type, preferredSources });
+                }
+                return window.sortSearchResults ? window.sortSearchResults(items, input, false) : items;
+            };
+
             const promises = SOURCES.map(async provider => {
                 try {
-                    const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${provider}&page=1&type=${type}`, headers);
+                    const limitParam = isEntitySearch ? '&limit=20' : '';
+                    const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${provider}&page=${page}${limitParam}&type=${type}`, headers, 12000);
                     const arr = Array.isArray(data) ? data : (Array.isArray(data?.list) ? data.list : null);
                     if (!arr || data?.error) throw new Error('音源返回错误');
-                    const songs = arr.map(item => ({ ...item, source: provider }));
-                    partial.push(...songs);
-                    if (request.current() && partial.length) {
-                        const visible = window.sortSearchResults ? window.sortSearchResults(partial, input, type === 'song') : partial;
-                        renderResults(visible);
+                    const items = arr.map(item => ({ ...item, source: provider }));
+                    partial.push(...items);
+                    if (shouldMergeEntities) {
+                        mergedList = window.EntityMerge.mergeInto([], partial, { type, preferredSources });
                     }
-                    return songs;
+                    const currentPool = shouldMergeEntities ? mergedList : partial;
+                    if (request.current() && currentPool.length) {
+                        const visible = rankEntitiesOrFallback(currentPool);
+                        renderSearchByType(type, visible);
+                    }
+                    return items;
                 } catch (error) {
                     failures.push(provider);
                     return [];
                 } finally {
                     completed++;
                     if (request.current()) {
-                        window.setSearchStatus(`已完成 ${completed}/${SOURCES.length} 个音源，找到 ${partial.length} 条结果`, true);
+                        const count = (shouldMergeEntities ? mergedList : partial).length;
+                        const countLabel = shouldMergeEntities ? `聚合后 ${count} 条结果` : `找到 ${count} 条结果`;
+                        window.setSearchStatus(`已完成 ${completed}/${SOURCES.length} 个音源，${countLabel}`, true);
                     }
                 }
             });
-            const results = await Promise.all(promises);
+            await Promise.all(promises);
             if (!request.current()) return;
             if (failures.length === SOURCES.length) throw new Error('所有音源请求失败或超时，请重试或切换音源');
-            const flatList = results.flat();
-            if (typeof window.sortSearchResults === 'function') {
-                list = window.sortSearchResults(flatList, input, type === 'song');
-            } else {
-                list = flatList;
+            if (type === 'singer' && shouldMergeEntities && typeof window.EntityMerge.getHomonymCandidates === 'function') {
+                const homonymTargets = window.EntityMerge.getHomonymCandidates(partial, 80);
+                if (homonymTargets.length > 0) {
+                    window.setSearchStatus('正在校验重名歌手作品重合度...', true);
+                    try {
+                        const fpController = new AbortController();
+                        const fpTimer = setTimeout(() => fpController.abort(), 6500);
+                        const fpRes = await fetch(`${API_BASE}/singerFingerprints`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', ...headers },
+                            body: JSON.stringify({ singers: homonymTargets }),
+                            signal: fpController.signal,
+                        });
+                        clearTimeout(fpTimer);
+                        if (fpRes.ok && request.current()) {
+                            const fpData = await fpRes.json();
+                            if (fpData?.fingerprints) {
+                                mergedList = window.EntityMerge.mergeInto([], partial, {
+                                    type: 'singer',
+                                    preferredSources,
+                                    fingerprints: fpData.fingerprints,
+                                });
+                            }
+                        }
+                    } catch (fpErr) {
+                        // 指纹校验超时或失败时保持未误合的分组结果
+                    }
+                    if (!request.current()) return;
+                }
             }
+            list = rankEntitiesOrFallback(shouldMergeEntities ? mergedList : partial);
         } else {
             if (pageInfoEl && type === 'song') pageInfoEl.innerText = `正在取${sourceName}全部结果...`;
             const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${source}&type=${type}&page=${page}`, headers);
@@ -2908,11 +2975,13 @@ async function doSearch(page = 1, append = false) {
         let completionMsg = '';
         if (source === 'all') {
             const successCount = SOURCES.length - failures.length;
+            const unitLabel = type === 'singer' ? '位歌手' : (type === 'album' ? '张专辑' : '条结果');
+            const summaryPart = shouldMergeEntities ? `聚合后共 ${totalCount} ${unitLabel}` : `找到 ${totalCount} ${unitLabel}`;
             if (failures.length === 0) {
-                completionMsg = `全部 ${SOURCES.length}/${SOURCES.length} 个音源成功，找到 ${totalCount} 条结果`;
+                completionMsg = `全部 ${SOURCES.length}/${SOURCES.length} 个音源成功，${summaryPart}`;
             } else {
                 const failedNames = failures.map(s => (typeof getSourceName === 'function' ? getSourceName(s) : s)).join('、');
-                completionMsg = `已完成 ${successCount}/${SOURCES.length} 个音源，找到 ${totalCount} 条结果，${failedNames}源失败`;
+                completionMsg = `已完成 ${successCount}/${SOURCES.length} 个音源，${summaryPart}，${failedNames}源失败`;
             }
         } else {
             completionMsg = `找到 ${totalCount} 条结果`;
@@ -3474,6 +3543,7 @@ function renderDiscoverSourcePills(settingKey, containerId, allowed) {
         deezer: 'Deezer',
         qishui: '汽水',
         ytm: 'YT Music',
+        listenbrainz: 'ListenBrainz',
         bili: 'B站',
         podcasts: '播客',
         private: '独家放送',
@@ -3521,16 +3591,16 @@ function renderFixedDiscoverSourceBadge(containerId, sources, note) {
 }
 
 function renderDiscoverSettingsUI() {
-    renderDiscoverSourcePills('discoverRadarSources', 'setting-discover-radar-sources', ['tx', 'wy', 'kg', 'kw', 'qishui', 'ytm']);
+    renderDiscoverSourcePills('discoverRadarSources', 'setting-discover-radar-sources', ['tx', 'wy', 'kg', 'kw', 'qishui', 'ytm', 'deezer']);
     renderDiscoverSourcePills('discoverSongSources', 'setting-discover-song-sources', ['kg', 'tx', 'wy', 'kw', 'mg', 'qishui', 'apple', 'deezer', 'ytm', 'bili']);
     renderDiscoverSourcePills('discoverPlaylistSources', 'setting-discover-playlist-sources', ['tx', 'wy', 'kg', 'kw', 'mg', 'qishui', 'ytm']);
-    renderDiscoverSourcePills('discoverSceneSources', 'setting-discover-scene-sources', ['qishui', 'tx', 'ytm']);
-    renderDiscoverSourcePills('discoverAlbumSources', 'setting-discover-album-sources', ['wy', 'tx', 'apple', 'deezer', 'ytm']);
-    renderFixedDiscoverSourceBadge('setting-discover-podcast-sources', ['wy'], '固定单源');
+    renderDiscoverSourcePills('discoverSceneSources', 'setting-discover-scene-sources', ['qishui', 'tx', 'kg', 'ytm', 'listenbrainz']);
+    renderDiscoverSourcePills('discoverAlbumSources', 'setting-discover-album-sources', ['wy', 'tx', 'kg', 'apple', 'deezer', 'ytm', 'listenbrainz']);
+    renderDiscoverSourcePills('discoverPodcastSources', 'setting-discover-podcast-sources', ['wy', 'kg']);
     renderFixedDiscoverSourceBadge('setting-discover-private-sources', ['wy'], '固定单源');
     renderDiscoverSourcePills('discoverArtistSources', 'setting-discover-artist-sources', ['wy', 'tx', 'kg', 'kw', 'deezer']);
-    renderDiscoverSourcePills('discoverMvSources', 'setting-discover-mv-sources', ['wy', 'tx', 'kw']);
-    renderDiscoverSourcePills('discoverToplistSources', 'setting-discover-toplist-sources', ['wy', 'tx', 'kg', 'kw', 'mg', 'apple', 'deezer']);
+    renderDiscoverSourcePills('discoverMvSources', 'setting-discover-mv-sources', ['wy', 'tx', 'kw', 'ytm']);
+    renderDiscoverSourcePills('discoverToplistSources', 'setting-discover-toplist-sources', ['wy', 'tx', 'kg', 'kw', 'mg', 'apple', 'deezer', 'ytm']);
     renderDiscoverSourcePills('discoverExtraModules', 'setting-discover-extra-modules', ['podcasts', 'private', 'artists', 'mvs', 'toplists']);
     renderDiscoverConvertOrderTags();
 }
@@ -3642,12 +3712,148 @@ if (typeof document !== 'undefined') {
 
 
 
+function openMergedEntityModal(entity, type = 'singer') {
+    const modal = document.getElementById('merged-sources-modal');
+    const titleEl = document.getElementById('merged-sources-modal-title');
+    const subtitleEl = document.getElementById('merged-sources-modal-subtitle');
+    const listEl = document.getElementById('merged-sources-modal-list');
+    if (!modal || !listEl || !entity) return;
+
+    const members = window.EntityMerge ? window.EntityMerge.sources(entity) : [entity];
+    const info = window.EntityMerge ? window.EntityMerge.summary(entity, type) : {};
+    const typeLabel = type === 'album' ? '专辑' : '歌手';
+    const typeBadgeCls = type === 'album'
+        ? 't-badge-purple border-purple-200 dark:border-purple-500/30'
+        : 't-badge-blue border-blue-200 dark:border-blue-500/30';
+
+    if (titleEl) {
+        titleEl.innerHTML = `<span class="inline-flex items-center gap-2 min-w-0"><span class="truncate">${escapeHtmlText(entity.name || `多平台${typeLabel}`)}</span><span class="song-tag ${typeBadgeCls}">${typeLabel}</span></span>`;
+    }
+    if (subtitleEl) {
+        subtitleEl.textContent = type === 'album'
+            ? `${info.artistName || '未知歌手'} · 共 ${members.length} 个平台`
+            : `共 ${members.length} 个平台 · 点击可进入对应平台详情`;
+    }
+
+    listEl.innerHTML = '';
+    members.forEach((member, memberIdx) => {
+        const mSource = member.source || 'wy';
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover hover:border-emerald-500/40 transition-all cursor-pointer';
+        const thumbUrl = escapeHtmlText(member.picUrl || info.picUrl || '/music/assets/logo.svg');
+        const avatarCls = type === 'singer' ? 'rounded-full' : 'rounded-lg';
+        const hostBadge = memberIdx === 0
+            ? '<span class="song-tag t-badge-green border-emerald-200 dark:border-emerald-500/30">主显示</span>'
+            : '';
+
+        let metaTagsHtml = '';
+        let subLine = '';
+        if (type === 'singer') {
+            if (member.albumSize) {
+                metaTagsHtml += `<span class="song-tag t-badge-indigo border-indigo-200 dark:border-indigo-500/30">${member.albumSize} 专辑</span>`;
+            }
+            if (member.musicSize) {
+                metaTagsHtml += `<span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30">${member.musicSize} 单曲</span>`;
+            }
+            const aliasText = Array.isArray(member.alias) && member.alias.length ? member.alias.join(' / ') : '';
+            subLine = aliasText || `${getSourceName(mSource)} 歌手主页`;
+        } else {
+            if (member.size) {
+                metaTagsHtml += `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30">${member.size} 首</span>`;
+            }
+            const pubDate = member.publishTime ? formatAlbumDate(member.publishTime) : '';
+            if (pubDate) {
+                metaTagsHtml += `<span class="song-tag t-badge-orange border-orange-200 dark:border-orange-500/30">${escapeHtmlText(pubDate)}</span>`;
+            }
+            subLine = member.artistName || info.artistName || '未知歌手';
+        }
+
+        const isFav = type === 'singer'
+            ? isArtistFavorited(member.id, mSource)
+            : isAlbumFavorited(member.id, mSource);
+
+        row.innerHTML = `
+            <div class="w-11 h-11 sm:w-12 sm:h-12 ${avatarCls} overflow-hidden flex-shrink-0 border t-border-main">
+                <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+            </div>
+            <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-xs sm:text-sm font-bold t-text-main truncate max-w-[140px]">${escapeHtmlText(member.name || entity.name || '')}</span>
+                    ${getSourceTag(mSource)}
+                    ${hostBadge}
+                </div>
+                <div class="flex items-center gap-1 flex-wrap mt-1">
+                    ${metaTagsHtml}
+                    <span class="text-[11px] t-text-muted truncate">${escapeHtmlText(subLine)}</span>
+                </div>
+            </div>
+            <div class="flex items-center gap-1.5 flex-shrink-0">
+                <button type="button" data-action="fav" title="${isFav ? '取消收藏' : '收藏'}"
+                    class="w-8 h-8 rounded-lg flex items-center justify-center ${isFav ? 'text-rose-500 bg-rose-500/10' : 't-text-muted hover:text-rose-500 hover:bg-rose-500/10'} transition-colors">
+                    <i class="fas fa-heart text-xs"></i>
+                </button>
+                <button type="button" data-action="enter" title="进入详情"
+                    class="px-2.5 h-8 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 transition-colors">
+                    <span>进入</span>
+                    <i class="fas fa-chevron-right text-[10px]"></i>
+                </button>
+            </div>
+        `;
+
+        const enterThisPlatform = () => {
+            closeMergedSourcesModal();
+            if (type === 'singer') enterArtist(member.id, mSource);
+            else enterAlbum(member.id, mSource, member);
+        };
+        row.addEventListener('click', enterThisPlatform);
+        row.querySelector('[data-action="enter"]').addEventListener('click', e => {
+            e.stopPropagation();
+            enterThisPlatform();
+        });
+        const favBtn = row.querySelector('[data-action="fav"]');
+        favBtn.addEventListener('click', async e => {
+            e.stopPropagation();
+            const favd = type === 'singer'
+                ? await toggleArtistFavorite(member.id, mSource, member.name || '', member.picUrl || '')
+                : await toggleAlbumFavorite(member.id, mSource, member.name || '', member.picUrl || '', member.artistName || '');
+            favBtn.className = `w-8 h-8 rounded-lg flex items-center justify-center ${favd ? 'text-rose-500 bg-rose-500/10' : 't-text-muted hover:text-rose-500 hover:bg-rose-500/10'} transition-colors`;
+            favBtn.title = favd ? '取消收藏' : '收藏';
+        });
+        listEl.appendChild(row);
+    });
+
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+}
+window.openMergedEntityModal = openMergedEntityModal;
+
+function formatAlbumDate(raw) {
+    if (!raw) return '';
+    if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.trim())) {
+        return raw.trim().slice(0, 10);
+    }
+    const num = Number(raw);
+    const d = Number.isFinite(num) && num > 0 ? new Date(num) : new Date(raw);
+    if (Number.isNaN(d.getTime())) return String(raw);
+    return d.toLocaleDateString();
+}
+
+function buildEntitySourceTags(entity, type, maxInline = 3) {
+    const members = window.EntityMerge ? window.EntityMerge.sources(entity) : [entity];
+    if (members.length <= 1) return getSourceTag(members[0]?.source || 'wy');
+    const visible = members.slice(0, maxInline);
+    const rest = members.length - visible.length;
+    const tagsHtml = visible.map(m => getSourceTag(m.source)).join('') +
+        (rest > 0 ? `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30">+${rest}</span>` : '');
+    const names = members.map(m => getSourceName(m.source)).join('、');
+    return `<button type="button" data-action="merged-sources" class="merged-sources-trigger inline-flex items-center gap-1 flex-wrap justify-center cursor-pointer hover:opacity-85 transition-opacity" title="点击查看全部 ${members.length} 个平台：${escapeHtmlText(names)}">${tagsHtml}</button>`;
+}
+
 function renderSingerResults(list) {
     const container = document.getElementById('search-results');
     const header = document.getElementById('search-results-header');
     if (header) header.classList.add('hidden');
     hideAlbumDetailHeader();
-    // 搜索歌手时隐藏底部分页栏
     const paginationBar = document.getElementById('search-pagination-bar');
     if (paginationBar) paginationBar.classList.add('hidden');
 
@@ -3661,52 +3867,96 @@ function renderSingerResults(list) {
     container.innerHTML = '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 p-3 md:p-6"></div>';
     const grid = container.querySelector('div');
     list.forEach((singer) => {
+        const info = window.EntityMerge ? window.EntityMerge.summary(singer, 'singer') : {
+            name: singer.name,
+            picUrl: singer.picUrl,
+            aliases: Array.isArray(singer.alias) ? singer.alias : [],
+            albumSize: singer.albumSize || 0,
+            musicSize: singer.musicSize || 0,
+            platformCount: 1,
+        };
+        const primarySource = singer.source || 'wy';
         const div = document.createElement('div');
         div.className = 'group relative flex flex-col items-center p-4 md:p-5 rounded-3xl t-bg-panel border t-border-main hover:border-emerald-500/40 shadow-sm hover:shadow-xl hover:-translate-y-1.5 transition-all duration-300 cursor-pointer overflow-hidden backdrop-blur-sm select-none';
         div.dataset.singerId = singer.id;
-        div.dataset.singerSource = singer.source || 'wy';
-        div.onclick = () => enterArtist(singer.id, singer.source || 'wy');
+        div.dataset.singerSource = primarySource;
+        div.onclick = () => enterArtist(singer.id, primarySource);
 
-        const aliasHtml = singer.alias && singer.alias.length
-            ? `<span class="text-[11px] t-text-muted text-center truncate w-full mt-0.5" title="${singer.alias[0]}">${singer.alias[0]}</span>`
+        const aliasHtml = info.aliases && info.aliases.length
+            ? `<span class="text-[11px] t-text-muted text-center truncate w-full mt-0.5" title="${escapeHtmlText(info.aliases[0])}">${escapeHtmlText(info.aliases[0])}</span>`
             : '';
 
-        const sourceTagHtml = getSourceTag ? getSourceTag(singer.source || 'wy') : `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold border t-border-main t-bg-main t-text-muted">${(singer.source || 'wy').toUpperCase()}</span>`;
+        const sourceTagsHtml = buildEntitySourceTags(singer, 'singer', 3);
+        const multiBadgeHtml = info.platformCount > 1
+            ? `<button type="button" data-action="merged-badge" title="已聚合 ${info.platformCount} 个平台，点击查看" class="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold t-badge-purple border border-purple-200 dark:border-purple-500/30 shadow-sm z-10 hover:scale-105 transition-transform"><i class="fas fa-layer-group text-[9px]"></i><span>${info.platformCount} 平台</span></button>`
+            : '';
+
+        const favd = isArtistFavorited(singer.id, primarySource);
+        const disd = isArtistDisliked(singer.id, primarySource);
 
         div.innerHTML = `
-            <!-- Top hover glow -->
             <div class="absolute inset-0 bg-gradient-to-b from-emerald-500/5 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none"></div>
+            ${multiBadgeHtml}
+            <button type="button" data-action="fav" class="absolute top-2.5 right-2.5 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${favd ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500'}"
+                    title="${favd ? '取消收藏' : '收藏歌手'}">
+                <i class="fas fa-heart text-[11px]"></i>
+            </button>
+            <button type="button" data-action="dislike" class="absolute top-2.5 right-11 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${disd ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800'}"
+                    title="${disd ? '取消不喜欢' : '不喜欢'}">
+                <i class="fas fa-ban text-[11px]"></i>
+            </button>
 
-            <!-- Avatar Container -->
-            <div class="relative mb-3 md:mb-4">
+            <div class="relative mb-3 md:mb-4 mt-3">
                 <div class="w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 rounded-full overflow-hidden shadow-md ring-4 ring-black/5 dark:ring-white/5 group-hover:ring-emerald-500/40 group-hover:shadow-emerald-500/20 transition-all duration-500">
-                    <img src="${singer.picUrl || '/music/assets/logo.svg'}"
+                    <img src="${escapeHtmlText(info.picUrl || '/music/assets/logo.svg')}"
                          onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500">
+                         class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" alt="">
                 </div>
-                <button id="singer-fav-${singer.id}" class="absolute -top-1 -right-1 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${isArtistFavorited(singer.id, singer.source || 'wy') ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500'}"
-                        title="${isArtistFavorited(singer.id, singer.source || 'wy') ? '取消收藏' : '收藏歌手'}"
-                        onclick="event.stopPropagation(); (async () => { const favd = await toggleArtistFavorite('${singer.id}', '${singer.source || 'wy'}', '${singer.name.replace(/'/g, "\\'")}', '${(singer.picUrl || '').replace(/'/g, "\\'")}'); const btn = document.getElementById('singer-fav-${singer.id}'); if(btn){ btn.className = 'absolute -top-1 -right-1 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (favd ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500'); btn.title = favd ? '取消收藏' : '收藏歌手'; } const dBtn = document.getElementById('singer-dislike-${singer.id}'); if(dBtn && favd){ dBtn.className = 'absolute -top-1 -left-1 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100'; dBtn.title = '不喜欢'; } })()">
-                    <i class="fas fa-heart text-[11px]"></i>
-                </button>
-                <button id="singer-dislike-${singer.id}" class="absolute -top-1 -left-1 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${isArtistDisliked(singer.id, singer.source || 'wy') ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800'}"
-                        title="${isArtistDisliked(singer.id, singer.source || 'wy') ? '取消不喜欢' : '不喜欢'}"
-                        onclick="event.stopPropagation(); (async () => { const disd = await toggleArtistDislike('${singer.id}', '${singer.source || 'wy'}', '${singer.name.replace(/'/g, "\\'")}', '${(singer.picUrl || '').replace(/'/g, "\\'")}'); const btn = document.getElementById('singer-dislike-${singer.id}'); if(btn){ btn.className = 'absolute -top-1 -left-1 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (disd ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800'); btn.title = disd ? '取消不喜欢' : '不喜欢'; } const fBtn = document.getElementById('singer-fav-${singer.id}'); if(fBtn && disd){ fBtn.className = 'absolute -top-1 -right-1 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100'; fBtn.title = '收藏歌手'; } })()">
-                    <i class="fas fa-ban text-[11px]"></i>
-                </button>
             </div>
 
-            <!-- Singer Name & Info -->
-            <span class="text-sm md:text-base font-bold t-text-main text-center truncate w-full group-hover:text-emerald-500 transition-colors" title="${singer.name}">${singer.name}</span>
+            <span class="text-sm md:text-base font-bold t-text-main text-center truncate w-full group-hover:text-emerald-500 transition-colors" title="${escapeHtmlText(singer.name)}">${escapeHtmlText(singer.name)}</span>
             ${aliasHtml}
 
-            <!-- Badges -->
-            <div class="flex items-center gap-1.5 mt-2.5 flex-wrap justify-center">
-                ${sourceTagHtml}
-                ${singer.albumSize ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-medium t-bg-main t-text-muted border t-border-main">${singer.albumSize} 专辑</span>` : ''}
-                ${singer.musicSize ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-medium t-bg-main t-text-muted border t-border-main">${singer.musicSize} 单曲</span>` : ''}
+            <div class="flex items-center gap-1 mt-2.5 flex-wrap justify-center w-full">
+                ${sourceTagsHtml}
             </div>
+            ${(info.albumSize || info.musicSize) ? `
+            <div class="flex items-center gap-1 mt-1.5 flex-wrap justify-center">
+                ${info.albumSize ? `<span class="song-tag t-badge-indigo border-indigo-200 dark:border-indigo-500/30 gap-1"><i class="fas fa-compact-disc text-[9px]"></i>${info.albumSize} 专辑</span>` : ''}
+                ${info.musicSize ? `<span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30 gap-1"><i class="fas fa-music text-[9px]"></i>${info.musicSize} 单曲</span>` : ''}
+            </div>` : ''}
         `;
+
+        div.querySelectorAll('[data-action="merged-sources"], [data-action="merged-badge"]').forEach(btn => {
+            btn.addEventListener('click', e => {
+                e.stopPropagation();
+                openMergedEntityModal(singer, 'singer');
+            });
+        });
+
+        const favBtn = div.querySelector('[data-action="fav"]');
+        const dislikeBtn = div.querySelector('[data-action="dislike"]');
+        favBtn.addEventListener('click', async e => {
+            e.stopPropagation();
+            const nextFav = await toggleArtistFavorite(singer.id, primarySource, singer.name || '', info.picUrl || '');
+            favBtn.className = 'absolute top-2.5 right-2.5 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (nextFav ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500');
+            favBtn.title = nextFav ? '取消收藏' : '收藏歌手';
+            if (nextFav && dislikeBtn) {
+                dislikeBtn.className = 'absolute top-2.5 right-11 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800';
+                dislikeBtn.title = '不喜欢';
+            }
+        });
+        dislikeBtn.addEventListener('click', async e => {
+            e.stopPropagation();
+            const nextDis = await toggleArtistDislike(singer.id, primarySource, singer.name || '', info.picUrl || '');
+            dislikeBtn.className = 'absolute top-2.5 right-11 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (nextDis ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800');
+            dislikeBtn.title = nextDis ? '取消不喜欢' : '不喜欢';
+            if (nextDis && favBtn) {
+                favBtn.className = 'absolute top-2.5 right-2.5 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500';
+                favBtn.title = '收藏歌手';
+            }
+        });
+
         grid.appendChild(div);
     });
 }
@@ -3716,7 +3966,6 @@ function renderAlbumResults(list) {
     const header = document.getElementById('search-results-header');
     if (header) header.classList.add('hidden');
     hideAlbumDetailHeader();
-    // 搜索专辑时隐藏底部分页栏
     const paginationBar = document.getElementById('search-pagination-bar');
     if (paginationBar) paginationBar.classList.add('hidden');
 
@@ -3729,61 +3978,102 @@ function renderAlbumResults(list) {
 
     container.innerHTML = '<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5 md:gap-5 p-3 md:p-6"></div>';
     const grid = container.querySelector('div');
-    const sourceNames = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕' };
 
     list.forEach((item) => {
+        const info = window.EntityMerge ? window.EntityMerge.summary(item, 'album') : {
+            name: item.name,
+            picUrl: item.picUrl,
+            artistName: item.artistName || item.singer || '',
+            publishTime: item.publishTime || '',
+            size: item.size || 0,
+            platformCount: 1,
+        };
+        const itemSource = item.source || 'wy';
+        const publishDate = formatAlbumDate(info.publishTime);
         const div = document.createElement('div');
         div.className = 'group relative flex flex-col p-3 md:p-3.5 rounded-2xl t-bg-panel border t-border-main hover:border-emerald-500/40 shadow-sm hover:shadow-xl hover:-translate-y-1.5 transition-all duration-300 cursor-pointer overflow-hidden select-none';
-        div.onclick = () => enterAlbum(item.id, item.source || 'wy', item);
-        const publishDate = item.publishTime ? new Date(item.publishTime).toLocaleDateString() : '';
-        const itemSource = item.source || 'wy';
-        const sourceLabel = sourceNames[itemSource] || itemSource;
+        div.onclick = () => enterAlbum(item.id, itemSource, item);
+
+        const sourceTagsHtml = buildEntitySourceTags(item, 'album', 3);
+        const topBadgeHtml = info.platformCount > 1
+            ? `<button type="button" data-action="merged-badge" title="已聚合 ${info.platformCount} 个平台，点击查看" class="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold bg-black/65 backdrop-blur-md text-purple-200 border border-purple-400/40 rounded-md shadow-sm z-10 hover:bg-black/80 transition-colors"><i class="fas fa-layer-group text-[9px]"></i><span>${info.platformCount} 平台</span></button>`
+            : `<span class="absolute top-2 left-2 px-2 py-0.5 text-[10px] font-semibold bg-black/60 backdrop-blur-md text-white rounded-md shadow-sm z-10">${escapeHtmlText(getSourceName(itemSource))}</span>`;
+
+        const favd = isAlbumFavorited(item.id, itemSource);
+        const disd = isAlbumDisliked(item.id, itemSource);
 
         div.innerHTML = `
-            <!-- Album Cover with Overlay -->
             <div class="relative aspect-square rounded-xl overflow-hidden shadow-md mb-3 group-hover:shadow-emerald-500/10 transition-all">
-                <img src="${item.picUrl || '/music/assets/logo.svg'}"
+                <img src="${escapeHtmlText(info.picUrl || '/music/assets/logo.svg')}"
                      onerror="this.src='/music/assets/logo.svg'"
-                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
-                
-                <!-- Platform Badge -->
-                <span class="absolute top-2 left-2 px-2 py-0.5 text-[10px] font-semibold bg-black/60 backdrop-blur-md text-white rounded-md shadow-sm z-10">${sourceLabel}</span>
+                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="">
 
-                <!-- Play Overlay Icon -->
+                ${topBadgeHtml}
+
                 <div class="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                     <div class="w-10 h-10 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow-lg transform scale-75 group-hover:scale-100 transition-transform duration-300">
                         <i class="fas fa-play text-sm ml-0.5"></i>
                     </div>
                 </div>
 
-                <!-- Favorite Button -->
-                <button id="album-fav-${item.id}" class="absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${isAlbumFavorited(item.id, itemSource) ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500'}"
-                        title="${isAlbumFavorited(item.id, itemSource) ? '取消收藏' : '收藏专辑'}"
-                        onclick="event.stopPropagation(); (async () => { const favd = await toggleAlbumFavorite('${item.id}', '${itemSource}', '${item.name.replace(/'/g, "\\'")}', '${(item.picUrl || '').replace(/'/g, "\\'")}', '${(item.artistName || '').replace(/'/g, "\\'")}'); const btn = document.getElementById('album-fav-${item.id}'); if(btn){ btn.className = 'absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (favd ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500'); btn.title = favd ? '取消收藏' : '收藏专辑'; } const dBtn = document.getElementById('album-dislike-${item.id}'); if(dBtn && favd){ dBtn.className = 'absolute top-2 left-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100'; dBtn.title = '不喜欢'; } })()">
+                <button type="button" data-action="fav" class="absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${favd ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500'}"
+                        title="${favd ? '取消收藏' : '收藏专辑'}">
                     <i class="fas fa-heart text-xs"></i>
                 </button>
-                <!-- Dislike Button -->
-                <button id="album-dislike-${item.id}" class="absolute top-2 right-10 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${isAlbumDisliked(item.id, itemSource) ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800'}"
-                        title="${isAlbumDisliked(item.id, itemSource) ? '取消不喜欢' : '不喜欢'}"
-                        onclick="event.stopPropagation(); (async () => { const disd = await toggleAlbumDislike('${item.id}', '${itemSource}', '${item.name.replace(/'/g, "\\'")}', '${(item.picUrl || '').replace(/'/g, "\\'")}', '${(item.artistName || '').replace(/'/g, "\\'")}'); const btn = document.getElementById('album-dislike-${item.id}'); if(btn){ btn.className = 'absolute top-2 right-10 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (disd ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800'); btn.title = disd ? '取消不喜欢' : '不喜欢'; } const fBtn = document.getElementById('album-fav-${item.id}'); if(fBtn && disd){ fBtn.className = 'absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100'; fBtn.title = '收藏专辑'; } })()">
+                <button type="button" data-action="dislike" class="absolute top-2 right-10 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ${disd ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800'}"
+                        title="${disd ? '取消不喜欢' : '不喜欢'}">
                     <i class="fas fa-ban text-xs"></i>
                 </button>
             </div>
 
-            <!-- Album Title -->
-            <h4 class="text-sm font-bold t-text-main line-clamp-1 group-hover:text-emerald-500 transition-colors leading-snug" title="${item.name}">
-                ${item.name}
+            <h4 class="text-sm font-bold t-text-main line-clamp-1 group-hover:text-emerald-500 transition-colors leading-snug" title="${escapeHtmlText(item.name)}">
+                ${escapeHtmlText(item.name)}
             </h4>
 
-            <!-- Meta info: Artist & Date -->
-            <div class="flex items-center justify-between mt-1.5 text-xs t-text-muted gap-2">
-                <span class="truncate flex items-center gap-1" title="${item.artistName || '未知歌手'}">
-                    <i class="far fa-user text-[10px] opacity-70"></i>
-                    ${item.artistName || '未知歌手'}
+            <div class="flex items-center gap-1 mt-1.5 flex-wrap">
+                ${sourceTagsHtml}
+            </div>
+
+            <div class="flex items-center gap-1 mt-1.5 flex-wrap">
+                <span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30 gap-1 max-w-full" title="${escapeHtmlText(info.artistName || '未知歌手')}">
+                    <i class="far fa-user text-[9px] flex-shrink-0"></i>
+                    <span class="truncate max-w-[110px]">${escapeHtmlText(info.artistName || '未知歌手')}</span>
                 </span>
-                ${publishDate ? `<span class="text-[11px] text-gray-400 flex-shrink-0">${publishDate}</span>` : ''}
+                ${info.size ? `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30 gap-1"><i class="fas fa-music text-[9px]"></i>${info.size} 首</span>` : ''}
+                ${publishDate ? `<span class="song-tag t-badge-orange border-orange-200 dark:border-orange-500/30 gap-1"><i class="far fa-calendar-alt text-[9px]"></i>${escapeHtmlText(publishDate)}</span>` : ''}
             </div>
         `;
+
+        div.querySelectorAll('[data-action="merged-sources"], [data-action="merged-badge"]').forEach(btn => {
+            btn.addEventListener('click', e => {
+                e.stopPropagation();
+                openMergedEntityModal(item, 'album');
+            });
+        });
+
+        const favBtn = div.querySelector('[data-action="fav"]');
+        const dislikeBtn = div.querySelector('[data-action="dislike"]');
+        favBtn.addEventListener('click', async e => {
+            e.stopPropagation();
+            const nextFav = await toggleAlbumFavorite(item.id, itemSource, item.name || '', info.picUrl || '', info.artistName || '');
+            favBtn.className = 'absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (nextFav ? 'bg-rose-500 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500');
+            favBtn.title = nextFav ? '取消收藏' : '收藏专辑';
+            if (nextFav && dislikeBtn) {
+                dislikeBtn.className = 'absolute top-2 right-10 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800';
+                dislikeBtn.title = '不喜欢';
+            }
+        });
+        dislikeBtn.addEventListener('click', async e => {
+            e.stopPropagation();
+            const nextDis = await toggleAlbumDislike(item.id, itemSource, item.name || '', info.picUrl || '', info.artistName || '');
+            dislikeBtn.className = 'absolute top-2 right-10 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 ' + (nextDis ? 'bg-gray-800 text-white opacity-100' : 'bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-gray-800');
+            dislikeBtn.title = nextDis ? '取消不喜欢' : '不喜欢';
+            if (nextDis && favBtn) {
+                favBtn.className = 'absolute top-2 right-2 w-7 h-7 rounded-full flex items-center justify-center transition-all shadow-md z-10 bg-black/40 backdrop-blur-md text-white opacity-0 group-hover:opacity-100 hover:bg-rose-500';
+                favBtn.title = '收藏专辑';
+            }
+        });
+
         grid.appendChild(div);
     });
 }
@@ -3814,6 +4104,7 @@ window.currentArtistSource = 'wy';
 window.currentArtistOrder = 'hot';
 
 async function enterArtist(id, source = 'wy', order = 'hot', tab = 'songs', isBack = false) {
+    if (!['wy', 'tx', 'kg', 'mg'].includes(String(source || '').toLowerCase())) order = 'hot';
     window.SearchRequests?.cancel();
     renderNetworkSearchFooter(false);
     rememberSearchDetailOrigin();
@@ -3930,31 +4221,46 @@ function handleArtistScrollEvent() {
         updateArtistMiniExpandButton(st);
 
         if (st > collapseThreshold) {
-            if (artistMiniBarHideTimeout) {
-                clearTimeout(artistMiniBarHideTimeout);
-                artistMiniBarHideTimeout = null;
-            }
-            if (header && !header.classList.contains('artist-hero-collapsed')) {
-                header.classList.add('artist-hero-collapsed');
-                header.style.maxHeight = '0px';
-                header.style.opacity = '0';
-                header.style.paddingTop = '0px';
-                header.style.paddingBottom = '0px';
-                header.style.borderBottomWidth = '0px';
-                header.style.overflow = 'hidden';
-                header.style.transform = 'translateY(-10px)';
-                header.style.pointerEvents = 'none';
-            }
-            if (miniBar) {
-                miniBar.classList.remove('hidden');
-                requestAnimationFrame(() => {
-                    miniBar.classList.remove('opacity-0', '-translate-y-2', 'pointer-events-none');
-                    miniBar.classList.add('opacity-100', 'translate-y-0', 'pointer-events-auto');
-                });
-            }
+            collapseArtistDetailHeader();
         }
     });
 }
+
+function collapseArtistDetailHeader() {
+    const header = document.getElementById('artist-detail-header');
+    const miniBar = document.getElementById('artist-mini-bar');
+    const searchResults = document.getElementById('search-results');
+    const artistContent = document.getElementById('artist-detail-content');
+
+    if (artistMiniBarHideTimeout) {
+        clearTimeout(artistMiniBarHideTimeout);
+        artistMiniBarHideTimeout = null;
+    }
+
+    if (header && !header.classList.contains('artist-hero-collapsed')) {
+        header.classList.add('artist-hero-collapsed');
+        header.style.maxHeight = '0px';
+        header.style.opacity = '0';
+        header.style.paddingTop = '0px';
+        header.style.paddingBottom = '0px';
+        header.style.borderBottomWidth = '0px';
+        header.style.overflow = 'hidden';
+        header.style.transform = 'translateY(-10px)';
+        header.style.pointerEvents = 'none';
+    }
+
+    const st = Math.max(searchResults ? searchResults.scrollTop : 0, artistContent ? artistContent.scrollTop : 0);
+    updateArtistMiniExpandButton(st);
+
+    if (miniBar) {
+        miniBar.classList.remove('hidden');
+        requestAnimationFrame(() => {
+            miniBar.classList.remove('opacity-0', '-translate-y-2', 'pointer-events-none');
+            miniBar.classList.add('opacity-100', 'translate-y-0', 'pointer-events-auto');
+        });
+    }
+}
+window.collapseArtistDetailHeader = collapseArtistDetailHeader;
 
 function expandArtistDetailHeader() {
     const header = document.getElementById('artist-detail-header');
@@ -4028,6 +4334,8 @@ function hideArtistDetailHeader() {
         artistHeader.style.paddingTop = '';
         artistHeader.style.paddingBottom = '';
         artistHeader.style.borderBottomWidth = '';
+        artistHeader.style.overflow = '';
+        delete artistHeader.dataset.artistKey;
         artistHeader.innerHTML = '';
     }
     const searchResults = document.getElementById('search-results');
@@ -4117,7 +4425,7 @@ function renderArtistMiniBar(info, activeTab, order) {
                         专辑
                     </button>
                 </div>
-                ${activeTab === 'songs' ? `
+                ${activeTab === 'songs' && ['wy', 'tx', 'kg', 'mg'].includes(String(info.source || '').toLowerCase()) ? `
                 <div class="hidden sm:flex p-0.5 t-bg-main rounded-lg border t-border-main shadow-sm">
                     <button onclick="enterArtist('${info.id}', '${info.source}', 'hot', 'songs')" 
                             class="px-2 py-1 text-[11px] font-bold rounded-md transition-all ${order === 'hot' ? 'bg-emerald-500 text-white shadow-sm' : 't-text-muted hover:t-bg-track'}">
@@ -4165,12 +4473,15 @@ function renderArtistMiniBar(info, activeTab, order) {
                 </button>
 
                 <!-- Mini Back -->
-                <button onclick="goBackToSearch()"
+                ${(() => {
+                    const backMeta = getSearchDetailBackMeta('artist');
+                    return `<button onclick="goBackToSearch()"
                         class="px-2 md:px-2.5 py-1.5 rounded-lg border t-border-main t-bg-main hover:t-bg-track t-text-muted hover:t-text-main text-xs flex items-center gap-1 transition-all shadow-sm active:scale-95"
-                        title="返回上一页">
+                        title="${backMeta.title}">
                     <i class="fas fa-arrow-left text-[10px]"></i>
-                    <span class="hidden md:inline">返回</span>
-                </button>
+                    <span class="hidden md:inline">${backMeta.label}</span>
+                </button>`;
+                })()}
             </div>
         </div>
     `;
@@ -4190,21 +4501,53 @@ function renderArtistHeader(info, activeTab, order) {
         if (header) header.classList.add('hidden');
     }
 
+    const artistKey = `${info.source}:${info.id}`;
+    const keepCollapsed = !artistHeader.classList.contains('hidden')
+        && artistHeader.dataset.artistKey === artistKey
+        && artistHeader.classList.contains('artist-hero-collapsed');
+    artistHeader.dataset.artistKey = artistKey;
+
     artistHeader.classList.remove('hidden');
-    artistHeader.classList.remove('artist-hero-collapsed');
-    artistHeader.style.maxHeight = '600px';
-    artistHeader.style.opacity = '1';
-    artistHeader.style.paddingTop = '';
-    artistHeader.style.paddingBottom = '';
-    artistHeader.style.borderBottomWidth = '';
-    artistHeader.style.transform = 'translateY(0)';
-    artistHeader.style.pointerEvents = 'auto';
+    if (keepCollapsed) {
+        artistHeader.classList.add('artist-hero-collapsed');
+        artistHeader.style.maxHeight = '0px';
+        artistHeader.style.opacity = '0';
+        artistHeader.style.paddingTop = '0px';
+        artistHeader.style.paddingBottom = '0px';
+        artistHeader.style.borderBottomWidth = '0px';
+        artistHeader.style.overflow = 'hidden';
+        artistHeader.style.transform = 'translateY(-10px)';
+        artistHeader.style.pointerEvents = 'none';
+    } else {
+        artistHeader.classList.remove('artist-hero-collapsed');
+        artistHeader.style.maxHeight = '600px';
+        artistHeader.style.opacity = '1';
+        artistHeader.style.paddingTop = '';
+        artistHeader.style.paddingBottom = '';
+        artistHeader.style.borderBottomWidth = '';
+        artistHeader.style.overflow = '';
+        artistHeader.style.transform = 'translateY(0)';
+        artistHeader.style.pointerEvents = 'auto';
+
+        const miniBar = document.getElementById('artist-mini-bar');
+        if (miniBar) {
+            miniBar.classList.add('hidden', 'opacity-0', '-translate-y-2', 'pointer-events-none');
+            miniBar.classList.remove('opacity-100', 'translate-y-0', 'pointer-events-auto');
+        }
+    }
 
     let headerHtml = `
         <div class="relative p-6 md:p-8 t-bg-panel/50 border-b t-border-main overflow-hidden group/header">
             <!-- Small Absolute Back Button -->
-            <button onclick="goBackToSearch()" class="absolute top-2 left-2 md:top-4 md:left-4 w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full bg-emerald-500 hover:bg-emerald-600 text-white transition-all z-30 shadow-md active:scale-90" title="返回搜索">
+            <button onclick="goBackToSearch()" class="absolute top-2 left-2 md:top-4 md:left-4 w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full bg-emerald-500 hover:bg-emerald-600 text-white transition-all z-30 shadow-md active:scale-90" title="${getSearchDetailBackMeta('artist').title}">
                 <i class="fas fa-arrow-left"></i>
+            </button>
+            <!-- Collapse Button (Artist) -->
+            <button id="artist-header-collapse-btn"
+                onclick="collapseArtistDetailHeader()"
+                class="absolute top-2 right-2 md:top-4 md:right-4 w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full bg-black/10 hover:bg-black/20 dark:bg-white/10 dark:hover:bg-white/20 t-text-main transition-all z-30 shadow-sm active:scale-90"
+                title="收起歌手详情卡片">
+                <i class="fas fa-chevron-up"></i>
             </button>
             <!-- Favorite Button (Artist) -->
             <button id="artist-header-fav-btn"
@@ -4269,7 +4612,7 @@ function renderArtistHeader(info, activeTab, order) {
                     </button>
                 </div>
                 
-                ${activeTab === 'songs' ? `
+                ${activeTab === 'songs' && ['wy', 'tx', 'kg', 'mg'].includes(String(info.source || '').toLowerCase()) ? `
                 <div class="flex p-1 mb-1 t-bg-main rounded-lg border t-border-main shadow-sm relative z-50">
                     <button onclick="enterArtist('${info.id}', '${info.source}', 'hot', 'songs')" 
                             class="px-4 py-1.5 text-xs font-bold rounded-md transition-all ${order === 'hot' ? 'bg-emerald-500 text-white shadow-sm' : 't-text-muted hover:t-bg-track'}">
@@ -4391,7 +4734,7 @@ function renderArtistSongsUI(list, page) {
 
         const isDisliked = Boolean(window.DislikeManager && window.DislikeManager.isDisliked(item));
 
-        let rowClass = 'grid grid-cols-12 gap-2 md:gap-4 px-3 py-2.5 rounded-xl hover:t-bg-panel transition-all group cursor-pointer border border-transparent items-center ';
+        let rowClass = 'flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl hover:t-bg-panel transition-all group cursor-pointer border border-transparent ';
         if (isDisliked && window.currentViewingListId !== 'dislike_songs') rowClass += 'opacity-40 grayscale hover:opacity-80 transition-opacity ';
         if (isCurrentMatch) rowClass += 'search-current ';
         else if (isMatched) rowClass += 'search-match ';
@@ -4400,7 +4743,7 @@ function renderArtistSongsUI(list, page) {
         return `
                 <div class="${rowClass}" data-song-id="${item.id}" data-artist-song-index="${index}" onclick="window.batchMode ? handleBatchSelect('${item.id}', !window.selectedItems.has('${item.id}')) : playFromView(${index})">
                     <!-- Index -->
-                    <div class="col-span-1 sm:col-span-1 text-center flex items-center justify-center font-mono text-xs t-text-muted group-hover:t-text-main">
+                    <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center flex items-center justify-center font-mono text-[11px] sm:text-xs t-text-muted group-hover:t-text-main">
                         ${window.batchMode ? `
                             <input type="checkbox" 
                                    class="batch-checkbox w-4 h-4 text-emerald-600 rounded" 
@@ -4411,8 +4754,8 @@ function renderArtistSongsUI(list, page) {
                     </div>
 
                     <!-- Title -->
-                    <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-3 min-w-0 pr-2">
-                        <div class="w-10 h-10 md:w-12 md:h-12 rounded-lg overflow-hidden flex-shrink-0 shadow-sm relative">
+                    <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-2.5 sm:gap-3 pr-1 sm:pr-2">
+                        <div class="w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 rounded-lg overflow-hidden flex-shrink-0 shadow-sm relative">
                             <img src="${item.img || '/music/assets/logo.svg'}" 
                                  onerror="this.src='/music/assets/logo.svg'" 
                                  class="w-full h-full object-cover">
@@ -4420,9 +4763,15 @@ function renderArtistSongsUI(list, page) {
                                 <i class="fas fa-play text-white text-xs"></i>
                             </div>
                         </div>
-                        <div class="min-w-0 flex-1">
-                            <div class="font-bold t-text-main text-sm md:text-base leading-tight truncate group-hover:text-emerald-600 transition-colors">${item.name}</div>
-                            <div data-rating-badges class="flex items-center gap-1 mt-1 overflow-hidden whitespace-nowrap">
+                        <div class="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
+                            <div class="flex items-center gap-1 min-w-0 font-bold t-text-main text-sm md:text-base leading-tight group-hover:text-emerald-600 transition-colors">
+                                <span class="truncate min-w-0">${item.name}</span>
+                                ${window.SongMvManager ? window.SongMvManager.renderBadge(item) : ''}
+                            </div>
+                            <div class="sm:hidden flex items-center gap-1.5 mt-0.5 min-w-0 leading-tight">
+                                <span class="text-[11px] t-text-muted truncate">${item.singer || ''}</span>
+                            </div>
+                            <div data-rating-badges class="flex items-center gap-1 mt-0.5 md:mt-1 overflow-hidden whitespace-nowrap">
                                 ${getSourceTag ? getSourceTag(item.source) : ''}
                                 ${getQualityTags ? getQualityTags(item) : ''}
                                 <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(item) : ''}"></span>
@@ -4446,8 +4795,8 @@ function renderArtistSongsUI(list, page) {
                     </div>
 
                     <!-- Actions -->
-                    <div class="artist-song-actions song-row-actions col-span-4 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button class="p-0.5 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors inline-flex items-center justify-center" title="播放" onclick="event.stopPropagation(); playFromView(${index})">
+                    <div class="artist-song-actions song-row-actions flex-shrink-0 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button class="hidden sm:inline-flex p-0.5 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors items-center justify-center" title="播放" onclick="event.stopPropagation(); playFromView(${index})">
                             <i class="fas fa-play w-3.5 h-3.5 text-center leading-[0.875rem]"></i>
                         </button>
                         <button class="p-0.5 sm:p-1.5 hover:bg-blue-50 dark:hover:bg-blue-500/15 rounded-lg text-blue-600 dark:text-blue-400 transition-colors inline-flex items-center justify-center" title="下载" onclick="event.stopPropagation(); downloadSong(${JSON.stringify(item).replace(/"/g, '&quot;')})">
@@ -4809,29 +5158,43 @@ function handleAlbumScrollEvent() {
         updateAlbumMiniExpandButton(st);
 
         if (st > collapseThreshold) {
-            if (miniBarHideTimeout) {
-                clearTimeout(miniBarHideTimeout);
-                miniBarHideTimeout = null;
-            }
-            // Smoothly collapse Big Hero Header
-            if (albumHeader && !albumHeader.classList.contains('album-hero-collapsed')) {
-                albumHeader.classList.add('album-hero-collapsed');
-                albumHeader.style.maxHeight = '0px';
-                albumHeader.style.opacity = '0';
-                albumHeader.style.transform = 'translateY(-10px)';
-                albumHeader.style.pointerEvents = 'none';
-            }
-            // Show Mini Bar
-            if (miniBar) {
-                miniBar.classList.remove('hidden');
-                requestAnimationFrame(() => {
-                    miniBar.classList.remove('opacity-0', '-translate-y-2', 'pointer-events-none');
-                    miniBar.classList.add('opacity-100', 'translate-y-0', 'pointer-events-auto');
-                });
-            }
+            collapseAlbumDetailHeader();
         }
     });
 }
+
+function collapseAlbumDetailHeader() {
+    const albumHeader = document.getElementById('album-detail-header');
+    const miniBar = document.getElementById('album-mini-bar');
+    const container = document.getElementById('search-results');
+
+    if (miniBarHideTimeout) {
+        clearTimeout(miniBarHideTimeout);
+        miniBarHideTimeout = null;
+    }
+
+    // Smoothly collapse Big Hero Header
+    if (albumHeader && !albumHeader.classList.contains('album-hero-collapsed')) {
+        albumHeader.classList.add('album-hero-collapsed');
+        albumHeader.style.maxHeight = '0px';
+        albumHeader.style.opacity = '0';
+        albumHeader.style.overflow = 'hidden';
+        albumHeader.style.transform = 'translateY(-10px)';
+        albumHeader.style.pointerEvents = 'none';
+    }
+
+    updateAlbumMiniExpandButton(container ? container.scrollTop : 0);
+
+    // Show Mini Bar
+    if (miniBar) {
+        miniBar.classList.remove('hidden');
+        requestAnimationFrame(() => {
+            miniBar.classList.remove('opacity-0', '-translate-y-2', 'pointer-events-none');
+            miniBar.classList.add('opacity-100', 'translate-y-0', 'pointer-events-auto');
+        });
+    }
+}
+window.collapseAlbumDetailHeader = collapseAlbumDetailHeader;
 
 function expandAlbumDetailHeader() {
     const albumHeader = document.getElementById('album-detail-header');
@@ -4847,6 +5210,7 @@ function expandAlbumDetailHeader() {
         albumHeader.classList.remove('album-hero-collapsed');
         albumHeader.style.maxHeight = '600px';
         albumHeader.style.opacity = '1';
+        albumHeader.style.overflow = '';
         albumHeader.style.transform = 'translateY(0)';
         albumHeader.style.pointerEvents = 'auto';
     }
@@ -4903,6 +5267,7 @@ function hideAlbumDetailHeader() {
         albumHeader.classList.remove('album-hero-collapsed');
         albumHeader.style.maxHeight = '';
         albumHeader.style.opacity = '';
+        albumHeader.style.overflow = '';
         albumHeader.style.transform = '';
         albumHeader.style.pointerEvents = '';
         albumHeader.style.transition = '';
@@ -4934,6 +5299,47 @@ function rememberSearchDetailOrigin() {
         list: [...(window.viewingPlaylist || [])],
         type: document.getElementById('search-type')?.value,
     };
+}
+
+function getSearchDetailBackMeta(detailType = 'album') {
+    if (detailType === 'artist' && window.tempAlbumContext) {
+        return { label: '返回专辑', title: '返回专辑详情' };
+    }
+    if (detailType === 'album' && window.tempArtistContext) {
+        return { label: '返回歌手', title: '返回歌手详情' };
+    }
+
+    const origin = window.searchDetailOrigin;
+    if (origin?.fromDiscover || origin?.scope === 'discover' || origin?.fromTab === 'discover' || (detailType === 'album' && window.currentAlbumInfo?.fromDiscover)) {
+        return { label: '返回发现', title: '返回发现页' };
+    }
+    if (origin?.fromTab) {
+        const tabLabels = {
+            songlist: { label: '返回歌单', title: '返回歌单广场' },
+            leaderboard: { label: '返回榜单', title: '返回排行榜' },
+            local: { label: '返回本地', title: '返回本地音乐' },
+            discover: { label: '返回发现', title: '返回发现页' },
+            settings: { label: '返回设置', title: '返回设置' },
+            about: { label: '返回关于', title: '返回关于' }
+        };
+        if (tabLabels[origin.fromTab]) return tabLabels[origin.fromTab];
+    }
+    if (origin?.listId === 'dislike_artists' || origin?.listId === 'dislike_albums') {
+        return { label: '返回列表', title: '返回不喜欢列表' };
+    }
+    if (origin?.scope === 'lib_artists') {
+        return { label: '返回收藏', title: '返回收藏歌手' };
+    }
+    if (origin?.scope === 'lib_albums') {
+        return { label: '返回收藏', title: '返回收藏专辑' };
+    }
+    if (origin?.scope === 'local_list') {
+        return { label: '返回歌单', title: '返回歌单列表' };
+    }
+    if (origin?.scope === 'network') {
+        return { label: '返回搜索', title: '返回搜索结果' };
+    }
+    return { label: '返回', title: '返回上一页' };
 }
 
 function updateAlbumHeaderFavButton(favorited) {
@@ -5047,12 +5453,15 @@ function renderAlbumMiniBar(info) {
                 </button>
 
                 <!-- Mini Back -->
-                <button onclick="goBackToSearch()"
+                ${(() => {
+                    const backMeta = getSearchDetailBackMeta('album');
+                    return `<button onclick="goBackToSearch()"
                         class="px-2 md:px-2.5 py-1.5 rounded-lg border t-border-main t-bg-main hover:t-bg-track t-text-muted hover:t-text-main text-xs flex items-center gap-1 transition-all shadow-sm active:scale-95"
-                        title="返回上一页">
+                        title="${backMeta.title}">
                     <i class="fas fa-arrow-left text-[10px]"></i>
-                    <span class="hidden md:inline">返回</span>
-                </button>
+                    <span class="hidden md:inline">${backMeta.label}</span>
+                </button>`;
+                })()}
             </div>
         </div>
     `;
@@ -5074,6 +5483,13 @@ function renderAlbumDetailHeader(info) {
         <div class="relative p-4 md:p-6 border-b t-border-main t-bg-panel/60 backdrop-blur-md overflow-hidden group/album-header">
             <!-- Ambient top-right glow -->
             <div class="absolute -right-12 -top-12 w-52 h-52 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
+            <!-- Collapse Button (Album) -->
+            <button id="album-header-collapse-btn"
+                onclick="collapseAlbumDetailHeader()"
+                class="absolute top-2 right-2 md:top-4 md:right-4 w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full bg-black/10 hover:bg-black/20 dark:bg-white/10 dark:hover:bg-white/20 t-text-main transition-all z-30 shadow-sm active:scale-90"
+                title="收起专辑详情卡片">
+                <i class="fas fa-chevron-up"></i>
+            </button>
 
             <div class="flex flex-col md:flex-row gap-4 md:gap-6 items-center md:items-start text-center md:text-left relative z-10">
                 <!-- Album Cover -->
@@ -5167,12 +5583,15 @@ function renderAlbumDetailHeader(info) {
                         </button>
 
                         <!-- Back Button -->
-                        <button onclick="goBackToSearch()"
+                        ${(() => {
+                            const backMeta = getSearchDetailBackMeta('album');
+                            return `<button onclick="goBackToSearch()"
                                 class="px-3.5 py-2 rounded-xl border t-border-main t-bg-main hover:t-bg-track t-text-muted hover:t-text-main font-medium text-xs md:text-sm flex items-center gap-1.5 transition-all shadow-sm active:scale-95"
-                                title="${(window.searchDetailOrigin?.fromDiscover || info.fromDiscover) ? '返回发现页' : '返回上一页'}">
+                                title="${backMeta.title}">
                             <i class="fas fa-arrow-left text-xs"></i>
-                            <span>${(window.searchDetailOrigin?.fromDiscover || info.fromDiscover) ? '返回发现' : '返回'}</span>
-                        </button>
+                            <span>${backMeta.label}</span>
+                        </button>`;
+                        })()}
                     </div>
                 </div>
             </div>
@@ -5181,6 +5600,7 @@ function renderAlbumDetailHeader(info) {
 
     albumHeader.style.maxHeight = '600px';
     albumHeader.style.opacity = '1';
+    albumHeader.style.overflow = '';
     albumHeader.style.transform = 'translateY(0)';
     albumHeader.style.pointerEvents = 'auto';
     albumHeader.style.transition = 'max-height 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease, transform 0.3s ease';
@@ -5352,7 +5772,8 @@ async function enterAlbum(id, source = 'wy', initialInfo = null, isBack = false)
             publishTime,
             picUrl,
             desc,
-            total: songCount
+            total: songCount,
+            fromDiscover: Boolean(initialInfo?.fromDiscover || window.searchDetailOrigin?.fromDiscover)
         };
         window.currentAlbumSongs = songList;
 
@@ -5419,6 +5840,10 @@ function goBackToSearch(fromPopState = false) {
     if (origin) {
         if (origin.fromDiscover || origin.scope === 'discover') {
             window.switchTab?.('discover');
+            return;
+        }
+        if (origin.scope === 'tab' && origin.fromTab) {
+            window.switchTab?.(origin.fromTab);
             return;
         }
         currentSearchScope = origin.scope;
@@ -5527,6 +5952,20 @@ function getImgUrl(item) {
             rawUrl = (window.location ? window.location.protocol : 'https:') + rawUrl;
         } else if (rawUrl.startsWith('http://') && window.location && window.location.protocol === 'https:') {
             rawUrl = rawUrl.replace(/^http:\/\//i, 'https://');
+        }
+        if ((window.lx_config?.['proxy.cover.auto'] !== false) && /^https?:\/\//i.test(rawUrl)) {
+            const src = String(s._discoverSource || s.source || '').toLowerCase();
+            let shouldProxy = ['ytm', 'deezer', 'apple', 'listenbrainz'].includes(src);
+            if (!shouldProxy) {
+                try {
+                    const host = new URL(rawUrl).hostname.toLowerCase();
+                    shouldProxy = ['googleusercontent.com', 'ggpht.com', 'ytimg.com', 'youtube.com', 'dzcdn.net', 'mzstatic.com', 'coverartarchive.org', 'archive.org', 'scdn.co', 'spotifycdn.com']
+                        .some(suffix => host === suffix || host.endsWith('.' + suffix));
+                } catch (_) { /* ignore */ }
+            }
+            if (shouldProxy) {
+                rawUrl = `/api/music/cover?url=${encodeURIComponent(rawUrl)}`;
+            }
         }
     }
 
@@ -5827,7 +6266,7 @@ function renderResults(list) {
 
         const isDisliked = Boolean(window.DislikeManager && window.DislikeManager.isDisliked(item));
 
-        let rowClass = 'grid grid-cols-12 gap-2 md:gap-4 px-3 py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer items-center border border-transparent ';
+        let rowClass = 'flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer border border-transparent ';
         if (window.glSortMode) rowClass += 'sort-row select-none ';
         if (isDisliked && window.currentViewingListId !== 'dislike_songs') rowClass += 'opacity-40 grayscale hover:opacity-80 transition-opacity ';
         if (isCurrentMatch) rowClass += 'search-current ';
@@ -5853,7 +6292,7 @@ function renderResults(list) {
 
         row.innerHTML = `
             <!-- Index / Drag Handle -->
-            <div class="col-span-1 sm:col-span-1 text-center font-mono t-text-muted text-xs md:text-sm flex items-center justify-center">
+            <div class="${window.glSortMode ? 'w-auto' : 'w-5 flex-shrink-0'} sm:w-auto sm:col-span-1 text-center font-mono t-text-muted text-[11px] sm:text-xs md:text-sm flex items-center justify-center">
                 ${window.glSortMode ? `
                     <div class="flex items-center justify-center gap-1 w-full">
                         <span class="sort-handle cursor-grab active:cursor-grabbing text-emerald-500 hover:text-emerald-400 p-1 flex items-center justify-center touch-none" title="按住拖拽排序">
@@ -5876,8 +6315,8 @@ function renderResults(list) {
             </div>
 
             <!-- Title (Image + Text) -->
-            <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center overflow-hidden pr-2 min-w-0">
-                <div class="relative w-10 h-10 md:w-12 md:h-12 mr-3 md:mr-4 flex-shrink-0 group cursor-pointer">
+            <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center overflow-hidden pr-1 sm:pr-2">
+                <div class="relative w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 mr-2.5 sm:mr-3 md:mr-4 flex-shrink-0 group cursor-pointer">
                      <img data-src="${escapeHtmlText(imgUrl)}" data-original-src="${escapeHtmlText(getImgUrl(item))}" src="/music/assets/logo.svg"
                           loading="lazy" fetchpriority="low"
                           class="lazy-image w-full h-full rounded-lg object-cover shadow-sm group-hover:shadow-md transition-all group-hover:scale-105 duration-300 dynamic-logo is-placeholder" 
@@ -5888,16 +6327,17 @@ function renderResults(list) {
                      </div>
                 </div>
                 <div class="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
-                    <div class="font-bold t-text-main text-sm md:text-base leading-tight hover:text-emerald-600 transition-colors">
-                         ${createMarqueeHtml(item.name)}
+                    <div class="flex items-center gap-1.5 min-w-0 font-bold t-text-main text-sm md:text-base leading-tight hover:text-emerald-600 transition-colors">
+                         <div class="min-w-0 overflow-hidden">${createMarqueeHtml(item.name)}</div>
+                         ${window.SongMvManager ? window.SongMvManager.renderBadge(item) : ''}
                     </div>
-                    <div data-rating-badges class="flex items-center gap-1 mt-0.5 md:mt-1 pr-2 overflow-hidden whitespace-nowrap">
+                    <div class="sm:hidden flex items-center gap-1.5 mt-0.5 min-w-0 leading-tight">
+                         ${createMarqueeHtml(item.singer, 'text-[11px] t-text-muted')}
+                    </div>
+                    <div data-rating-badges class="flex items-center gap-1 mt-0.5 md:mt-1 pr-1 sm:pr-2 overflow-hidden whitespace-nowrap">
                          ${getSourceTags(item)}
                          ${getQualityTags(item)}
                          <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(item) : ''}"></span>
-                         <div class="sm:hidden flex-1 min-w-0">
-                            ${createMarqueeHtml(item.singer, 'text-[10px] t-text-muted')}
-                         </div>
                     </div>
                 </div>
             </div>
@@ -5920,8 +6360,8 @@ function renderResults(list) {
             </div>
 
             <!-- Actions -->
-            <div class="song-row-actions col-span-4 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
-                <button class="p-1 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors inline-flex items-center justify-center" 
+            <div class="song-row-actions flex-shrink-0 sm:col-span-3 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0 sm:gap-1 opacity-100 sm:opacity-0 group-hover:opacity-100 transition-opacity">
+                <button class="hidden sm:inline-flex p-1 sm:p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg text-emerald-600 dark:text-emerald-400 transition-colors items-center justify-center" 
                         title="播放" 
                         onclick="event.stopPropagation(); playFromView(${actualIndexInOriginal})">
                     <i class="fas fa-play w-3.5 h-3.5 text-center leading-[0.875rem]"></i>
@@ -6015,6 +6455,7 @@ function renderResults(list) {
     lazyLoadImages(container);
     applyMarqueeChecks(container);
     window.ServerFileState?.paintBadges(container);
+    window.SongMvManager?.hydrateContainer(container);
 }
 
 /**
@@ -9395,6 +9836,7 @@ function updateDocumentTitle() {
 function updatePlayerInfo(song, actualQuality) {
     updateDocumentTitle();
     window.RatingManager?.current(song);
+    window.SongMvManager?.syncPlayerButton(song);
     // Bottom Player - 更新标题
     const titleEl = document.getElementById('player-title');
     if (titleEl) {
@@ -10176,7 +10618,7 @@ function resolveMediaSessionArtwork(imgUrl) {
         if (url.protocol === 'http:' || url.protocol === 'https:') {
             sourceUrl = url.href;
             if (url.origin !== window.location.origin) {
-                proxyUrl = `/api/music/download?url=${encodeURIComponent(url.href)}&filename=cover.jpg&inline=1`;
+                proxyUrl = `/api/music/cover?url=${encodeURIComponent(url.href)}`;
             }
         } else if (url.protocol === 'data:' && /^data:image\/(png|jpeg|webp|gif);/i.test(imgUrl)) {
             sourceUrl = imgUrl;
@@ -10639,6 +11081,8 @@ function changeVolume(delta) {
 
 // 注册全局键盘监听
 document.addEventListener('keydown', (e) => {
+    const mvModal = document.getElementById('discover-mv-modal');
+    if (mvModal && !mvModal.classList.contains('hidden')) return;
     if (!settings.enableKeyboardShortcuts || e.target.closest?.('[role="dialog"]')) return;
 
     // 如果焦点在输入框中，忽略快捷键
@@ -19871,14 +20315,8 @@ function togglePlayerPanel() {
         if (expandBtnTimeout) clearTimeout(expandBtnTimeout);
         expandBtn.classList.remove('faint');
 
-        // 恢复内容底部 Padding
-        views.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) {
-                el.classList.remove('pb-32', 'pb-44', 'md:pb-32');
-                el.classList.add('pb-44', 'md:pb-32');
-            }
-        });
+        document.body.classList.remove('player-panel-collapsed');
+        window.GlobalScrollTop?.syncPlayerClearance();
 
         // 同步侧边栏底部 Padding (播放栏可见时需要给播放栏留空间)
         const sidebarEl = document.getElementById('main-sidebar');
@@ -19916,11 +20354,8 @@ function togglePlayerPanel() {
         // 开启 3s 自动淡化计时器
         startExpandBtnTimer();
 
-        // 移除内容底部 Padding (内容延伸到底部)
-        views.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.classList.remove('pb-32', 'pb-44', 'md:pb-32');
-        });
+        document.body.classList.add('player-panel-collapsed');
+        window.GlobalScrollTop?.syncPlayerClearance();
 
         // 同步侧边栏底部 Padding (播放栏隐藏时只保留安全区域)
         const sidebarEl = document.getElementById('main-sidebar');
@@ -20591,7 +21026,7 @@ function renderQishuiProfileUI(profile) {
                 renewTipEl.textContent = '当前凭证续期失败或已失效，请点击「换绑」重新扫码登录';
             } else if (exp > 0) {
                 const renewAt = new Date(exp - 3600_000).toLocaleString();
-                renewTipEl.textContent = `${renewAt} 起请求接口时自动续期（若上游失效会立即重试续期，也可点右侧刷新立即续期）`;
+                renewTipEl.textContent = `${renewAt} （刷新立即续期）`;
             } else {
                 renewTipEl.textContent = '到期前 1 小时内请求接口时自动续期（也可点右侧刷新立即续期）';
             }
@@ -20844,7 +21279,7 @@ function closeQishuiQrModal() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...getUserAuthHeaders() },
             body: JSON.stringify({ key }),
-        }).catch(() => {});
+        }).catch(() => { });
     }
     const modal = document.getElementById('qishui-qr-modal');
     if (modal) {
@@ -21094,4 +21529,113 @@ document.addEventListener('click', (e) => {
 // 初始化
 document.addEventListener('DOMContentLoaded', () => {
     window.CustomSelectManager.initAll();
+    window.GlobalScrollTop.init();
 });
+
+// 全局返回置顶与底部播放栏高度同步管理器
+window.GlobalScrollTop = {
+    threshold: 280,
+    _initialized: false,
+    _footerObserver: null,
+    getActiveScroller() {
+        const playerDetail = document.getElementById('view-player-detail');
+        if (playerDetail && !playerDetail.classList.contains('hidden') && playerDetail.classList.contains('opacity-100')) {
+            return null;
+        }
+        const isShown = (el) => el && !el.classList.contains('hidden');
+        if (isShown(document.getElementById('view-discover'))) {
+            return document.getElementById('discover-scroll-container');
+        }
+        if (isShown(document.getElementById('view-songlist'))) {
+            const detail = document.getElementById('songlist-detail-view');
+            if (detail && !detail.classList.contains('hidden') && !detail.classList.contains('translate-x-full')) {
+                return document.getElementById('sl-detail-list');
+            }
+            return document.getElementById('songlist-grid');
+        }
+        if (isShown(document.getElementById('view-search'))) {
+            return document.getElementById('search-results');
+        }
+        if (isShown(document.getElementById('view-leaderboard'))) {
+            return document.getElementById('lb-songs-list');
+        }
+        if (isShown(document.getElementById('view-localmusic'))) {
+            return document.getElementById('lm-list-container');
+        }
+        if (isShown(document.getElementById('view-settings'))) {
+            return document.getElementById('view-settings');
+        }
+        if (isShown(document.getElementById('view-about'))) {
+            return document.getElementById('view-about');
+        }
+        return null;
+    },
+    sync() {
+        const btn = document.getElementById('global-scroll-top-btn');
+        if (!btn) return;
+        const scroller = this.getActiveScroller();
+        const visible = !!(scroller && scroller.scrollTop >= this.threshold);
+        btn.classList.toggle('is-visible', visible);
+    },
+    scrollToTop() {
+        const scroller = this.getActiveScroller();
+        if (scroller) {
+            scroller.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+    },
+    syncPlayerClearance() {
+        const footer = document.getElementById('player-footer');
+        if (!footer) return;
+        const collapsed = footer.classList.contains('translate-y-[110%]');
+        if (collapsed) {
+            document.documentElement.style.setProperty('--player-bar-clearance', '0px');
+            document.body.classList.add('player-panel-collapsed');
+        } else {
+            const h = Math.ceil(footer.getBoundingClientRect().height || 96);
+            document.documentElement.style.setProperty('--player-bar-clearance', `${h}px`);
+            document.body.classList.remove('player-panel-collapsed');
+        }
+    },
+    init() {
+        if (this._initialized) return;
+        this._initialized = true;
+        const scrollerIds = [
+            'discover-scroll-container',
+            'songlist-grid',
+            'sl-detail-list',
+            'search-results',
+            'lb-songs-list',
+            'lm-list-container',
+            'view-settings',
+            'view-about'
+        ];
+        scrollerIds.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.addEventListener('scroll', () => this.sync(), { passive: true });
+            }
+        });
+        const detailView = document.getElementById('songlist-detail-view');
+        if (detailView && typeof MutationObserver !== 'undefined') {
+            new MutationObserver(() => this.sync()).observe(detailView, {
+                attributes: true,
+                attributeFilter: ['class']
+            });
+        }
+        const playerDetail = document.getElementById('view-player-detail');
+        if (playerDetail && typeof MutationObserver !== 'undefined') {
+            new MutationObserver(() => this.sync()).observe(playerDetail, {
+                attributes: true,
+                attributeFilter: ['class']
+            });
+        }
+        const footer = document.getElementById('player-footer');
+        if (footer && typeof ResizeObserver !== 'undefined') {
+            this._footerObserver = new ResizeObserver(() => this.syncPlayerClearance());
+            this._footerObserver.observe(footer);
+        }
+        window.addEventListener('resize', () => this.syncPlayerClearance(), { passive: true });
+        this.syncPlayerClearance();
+        this.sync();
+    }
+};

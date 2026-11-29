@@ -345,6 +345,11 @@ async function exchangeAccessTicket(
   }
 }
 
+function formatQishuiError(code: number, data: any): string {
+  const msg = String(data?.err_msg || data?.data?.error_msg || data?.message || data?.description || '').trim()
+  return msg ? `Qishui error ${code}: ${msg}` : `Qishui error ${code}`
+}
+
 async function fetchAccountMeInfo(credential: Pick<QishuiCredential, 'deviceId' | 'ticket' | 'guardKey' | 'guardCert' | 'guardTsSign'>): Promise<QishuiCredential['user']> {
   const guardHeaders = qishuiGuardHeaders(credential, '/me/info/')
   const data = await fetchJson(`https://open.douyin.com${QISHUI_PREFIX}/me/info/?${buildCarQuery(credential.deviceId)}`, {
@@ -357,7 +362,7 @@ async function fetchAccountMeInfo(credential: Pick<QishuiCredential, 'deviceId' 
     body: JSON.stringify({ common_params: {} }),
   })
   const code = Number(data?.err_no ?? data?.data?.error_code ?? 0)
-  if (code) throw new Error(`Qishui error ${code}`)
+  if (code) throw new Error(formatQishuiError(code, data))
   const user = data?.data?.my_info
   if (!user?.id) throw new Error('Qishui account info missing')
   return {
@@ -469,7 +474,7 @@ async function postCarPlatform(
           if (requireAccount) throw new Error('汽水账号登录已失效，请在设置中重新扫码')
           break
         }
-        throw new Error(`Qishui error ${code}`)
+        throw new Error(formatQishuiError(code, data))
       }
     } else if (requireAccount) {
       throw new Error('请先扫码登录汽水账号')
@@ -495,7 +500,7 @@ async function postCarPlatform(
       tokenCacheByDevice.delete(targetDeviceId)
       continue
     }
-    if (code) throw new Error(`Qishui error ${code}`)
+    if (code) throw new Error(formatQishuiError(code, data))
     return data?.data || {}
   }
   throw new Error('Qishui token refresh failed')
@@ -798,9 +803,21 @@ function normalizeCarPlaylist(raw: any, owned?: boolean): QishuiUserPlaylistItem
   return {
     id,
     name: isLiked ? (title || '我喜欢的音乐') : title,
-    author: String(pl?.owner_info?.nickname || base?.owner_info?.nickname || '汽水用户'),
-    img: resolveQishuiImage(base?.cover_url || pl?.url_cover || pl?.cover_url),
-    total: Number(base?.count_tracks || pl?.count_tracks || 0) || undefined,
+    author: String(
+      pl?.owner_info?.nickname
+      || pl?.relation_info?.owner?.nickname
+      || pl?.relation_info?.artist_brief?.name
+      || base?.owner_info?.nickname
+      || '汽水用户'
+    ),
+    img: resolveQishuiImage(
+      base?.cover_url
+      || pl?.display_info?.url_cover
+      || pl?.display_info?.cover_url
+      || pl?.url_cover
+      || pl?.cover_url
+    ),
+    total: Number(base?.count_tracks || pl?.count_tracks || pl?.stats_info?.count_tracks || 0) || undefined,
     desc: String(base?.desc || pl?.desc || ''),
     ownerId: String(base?.owner_id || pl?.owner_id || ''),
     isOwned: owned,
@@ -849,7 +866,7 @@ export async function fetchQishuiUserPlaylists(username: string): Promise<Qishui
         try {
           const detail = await fetchQishuiCarPlaylistDetail(pl.id, {
             ownerId: pl.ownerId || '',
-            count: 1,
+            count: 5,
             cursor: '0',
             type: pl.isLiked ? 1 : null,
             username,
@@ -912,7 +929,15 @@ export async function fetchQishuiCarPlaylistDetail(
       hasMore: data?.has_more === true,
       nextCursor: String(data?.next_cursor ?? ''),
     }
-  } catch (err) {
+  } catch (err: any) {
+    if (String(err?.message || '').includes('28001035')) {
+      return {
+        info: { id: playlistId, name: '汽水歌单', source: 'qishui' },
+        list: [],
+        hasMore: false,
+        nextCursor: '',
+      }
+    }
     // Fallback to web endpoint for public playlists when car endpoint rejects
     if (!ownerId && cursor === '0') {
       const web = await fetchQishuiPlaylistDetail(playlistId, count)
@@ -1069,15 +1094,99 @@ export async function editQishuiPlaylistTracks(
   username: string,
   playlistId: string,
   trackIds: string[],
-  operation: 'add' | 'remove'
+  operation: 'add' | 'remove',
+  isLiked = false
 ): Promise<void> {
   const cleanPl = String(playlistId || '').trim()
   const cleanIds = trackIds.map((id) => String(id || '').replace(/^qishui_/, '').trim()).filter((id) => /^\d{1,30}$/.test(id))
-  if (!/^\d{1,30}$/.test(cleanPl) || !cleanIds.length) throw new Error('无效的歌单或曲目 ID')
+  if (!cleanIds.length) throw new Error('无效的曲目 ID')
+  if (isLiked) {
+    const media = cleanIds.map((id) => ({ id, type: 'track' }))
+    if (operation === 'add') {
+      await postCarPlatform('/media/collect/', { media, scene: '', collect_action: 1 }, { username, requireAccount: true })
+    } else {
+      await postCarPlatform('/media/cancel/collect/', { media }, { username, requireAccount: true })
+    }
+    return
+  }
+  if (!/^\d{1,30}$/.test(cleanPl)) throw new Error('无效的歌单 ID')
   await postCarPlatform(operation === 'add' ? '/playlist/append/' : '/playlist/delete/', {
     playlist_id: cleanPl,
     media: cleanIds.map((id) => ({ id, type: 'track' })),
   }, { username, requireAccount: true })
+}
+
+function normalizeForQishuiMatch(text: string): string {
+  return String(text || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[（(\[【].*?[）)\]】]/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+    .trim()
+}
+
+export async function matchSongsToQishui(
+  songs: Array<{ id?: string; name: string; singer?: string; interval?: string }>,
+  username?: string
+): Promise<{
+  matched: Array<{ sourceSong: { id?: string; name: string; singer?: string }; qishuiSong: DiscoverSong }>
+  unmatched: Array<{ id?: string; name: string; singer?: string }>
+}> {
+  const input = (Array.isArray(songs) ? songs : []).filter((s) => s?.name?.trim()).slice(0, 100)
+  const matched: Array<{ sourceSong: { id?: string; name: string; singer?: string }; qishuiSong: DiscoverSong }> = []
+  const unmatched: Array<{ id?: string; name: string; singer?: string }> = []
+  let cursor = 0
+
+  const worker = async () => {
+    while (cursor < input.length) {
+      const idx = cursor++
+      const item = input[idx]
+      const cleanName = String(item.name).replace(/[（(\[【].*?[）)\]】]/g, ' ').trim()
+      const firstSinger = String(item.singer || '').split(/[、,，/&]/)[0]?.trim() || ''
+      const query = `${cleanName} ${firstSinger}`.trim()
+      if (!query) {
+        unmatched.push({ id: item.id, name: item.name, singer: item.singer })
+        continue
+      }
+      try {
+        const res = await searchQishui(query, { type: 'track', cursor: 0, username })
+        const targetTitle = normalizeForQishuiMatch(item.name)
+        const targetSinger = normalizeForQishuiMatch(firstSinger)
+        let best: DiscoverSong | null = null
+        let bestScore = -1
+        for (const cand of res.tracks) {
+          const candTitle = normalizeForQishuiMatch(cand.name)
+          const candSinger = normalizeForQishuiMatch(cand.singer)
+          let score = 0
+          if (candTitle === targetTitle) score += 20
+          else if (candTitle.includes(targetTitle) || targetTitle.includes(candTitle)) score += 10
+          else continue
+          if (targetSinger) {
+            if (candSinger.includes(targetSinger) || targetSinger.includes(candSinger)) score += 15
+          } else {
+            score += 5
+          }
+          if (score > bestScore) {
+            bestScore = score
+            best = cand
+          }
+        }
+        if (best && bestScore >= 20) {
+          matched.push({
+            sourceSong: { id: item.id, name: item.name, singer: item.singer },
+            qishuiSong: best,
+          })
+        } else {
+          unmatched.push({ id: item.id, name: item.name, singer: item.singer })
+        }
+      } catch {
+        unmatched.push({ id: item.id, name: item.name, singer: item.singer })
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(4, input.length || 1) }, worker))
+  return { matched, unmatched }
 }
 
 export async function resolveQishuiShare(input: string, username?: string): Promise<{

@@ -49,6 +49,7 @@ import {
   normalizeSourceList,
 } from './discover/discoverService'
 import { normalizeConvertOrder } from './discover/songConverter'
+import { getSongMvs, getMvPlayDetail, checkSongsMv, proxyMvMedia } from './music/mvService'
 import formidable from 'formidable'
 // @ts-ignore
 import musicSdkRaw from '@/modules/utils/musicSdk/index.js'
@@ -185,6 +186,7 @@ import {
   fetchQishuiArtistDetailAndTracks,
   resolveQishuiShare,
   editQishuiPlaylistTracks,
+  matchSongsToQishui,
 } from './discover/qishuiClient'
 import { convertSongsBatchKeepFailed } from './discover/songConverter'
 import { getDownloadQualityCandidates } from './music/downloadQuality'
@@ -192,7 +194,15 @@ import crypto from 'node:crypto'
 import { parseCookies, resolveContainedPath, resolvePublicUrl, fetchPublicBuffer } from './auth/security'
 import { createCastHandler } from './integrations/castAccess'
 import { getBuildInfo } from './utils/buildInfo'
+import {
+  checkReleaseUpdate,
+  getUpdateState,
+  startDownloadUpdate,
+  openDownloadedInstaller,
+  applyServerZipUpdate,
+} from './updater/index'
 import { coverThumbnail } from './media/coverThumbnail'
+import { proxyCoverImage, rewriteDiscoverCovers } from './media/coverProxy'
 import needle from 'needle'
 import { clearProxyHostCache, getProxyAgent } from '../modules/utils/proxy.js'
 const { MusicTagger, MetaPicture } = require('music-tag-native')
@@ -5998,6 +6008,27 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // [新增] 封面图片代理 API（复用 coverProxy 内存缓存、并发限流、重试与智能代理）
+      if (pathname === '/api/music/cover' && req.method === 'GET') {
+        const proxyToken = urlObj.searchParams.get('token')
+        if (proxyToken && !req.headers['x-user-token']) req.headers['x-user-token'] = proxyToken
+        const proxyAdmin = req.headers['x-frontend-auth'] === global.lx.config['admin.password']
+        const cookieSession = playerSessions.get(parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME])
+        const cookieOwner = cookieSession && Date.now() - cookieSession.createdAt <= SESSION_TTL && global.lx.config.users.some(u => u.name === cookieSession.user) ? cookieSession.user : null
+        const proxyUser = verifyUserAuth(req) || cookieOwner
+        if (!proxyAdmin && ((global.lx.config['player.enableAuth'] && !checkPlayerAuth(req)) ||
+            (global.lx.config['user.enablePublicRestriction'] && !proxyUser && !(global.lx.config['player.enableAuth'] && checkPlayerAuth(req))))) {
+          res.writeHead(401); res.end('Unauthorized'); return
+        }
+        const coverUrl = urlObj.searchParams.get('url') || ''
+        const sizeParam = Number(urlObj.searchParams.get('size') || 0)
+        if (!coverUrl || !/^https?:\/\//i.test(coverUrl)) {
+          res.writeHead(400); res.end('Invalid url param'); return
+        }
+        await proxyCoverImage(res, coverUrl, Number.isFinite(sizeParam) && sizeParam > 0 ? sizeParam : 0)
+        return
+      }
+
       // [新增] Download Proxy API
       if (pathname === '/api/music/download' && (req.method === 'GET' || req.method === 'HEAD')) {
         const proxyToken = urlObj.searchParams.get('token')
@@ -6616,7 +6647,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           'user.enablePublicNonAdminLocalMusic': global.lx.config['user.enablePublicNonAdminLocalMusic'] || false,
           'user.enablePublicNonAdminBrowserDownload': global.lx.config['user.enablePublicNonAdminBrowserDownload'] ?? true,
           'user.enablePublicNonAdminServerCache': global.lx.config['user.enablePublicNonAdminServerCache'] ?? false,
-          'subsonic.addToDefaultList': global.lx.config['subsonic.addToDefaultList'] ?? true
+          'subsonic.addToDefaultList': global.lx.config['subsonic.addToDefaultList'] ?? true,
+          'proxy.cover.auto': global.lx.config['proxy.cover.auto'] !== false
         }))
         return
       }
@@ -6842,13 +6874,17 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               throw new Error(`Source ${source} does not support singer search`)
             }
             const searchData = await musicSdk[source].extendSearch.searchSinger(name, page, limit)
-            result = { list: searchData.list || [], total: searchData.total || 0, allPage: searchData.allPage || 1, pageSize: limit, fetchedPages: page, source }
+            const list = searchData.list || []
+            const allPage = searchData.allPage || 1
+            result = { list, total: searchData.total || 0, allPage, pageSize: limit, fetchedPages: page, hasMore: list.length > 0 && page < allPage, source }
           } else if (type === 'album') {
             if (!musicSdk[source].extendSearch || !musicSdk[source].extendSearch.searchAlbum) {
               throw new Error(`Source ${source} does not support album search`)
             }
             const searchData = await musicSdk[source].extendSearch.searchAlbum(name, page, limit)
-            result = { list: searchData.list || [], total: searchData.total || 0, allPage: searchData.allPage || 1, pageSize: limit, fetchedPages: page, source }
+            const list = searchData.list || []
+            const allPage = searchData.allPage || 1
+            result = { list, total: searchData.total || 0, allPage, pageSize: limit, fetchedPages: page, hasMore: list.length > 0 && page < allPage, source }
           } else if (type === 'playlist') {
             if (!musicSdk[source].extendSearch || !musicSdk[source].extendSearch.searchPlaylist) {
               throw new Error(`Source ${source} does not support playlist search`)
@@ -6960,6 +6996,93 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // [新增] 批量获取歌手作品指纹（前 15 首歌名与专辑名），用于聚合搜索重名歌手消歧
+      if (pathname === '/api/music/singerFingerprints' && req.method === 'POST') {
+        void readBody(req).then(async body => {
+          try {
+            const parsed = JSON.parse(body || '{}')
+            const rawSingers = Array.isArray(parsed?.singers) ? parsed.singers : []
+            const targets: Array<{ key: string; source: string; id: string }> = []
+            const seenKeys = new Set<string>()
+            for (const item of rawSingers) {
+              const source = String(item?.source || '').trim()
+              const id = String(item?.id || '').trim()
+              if (!source || !id || !musicSdk[source]?.extendDetail?.getArtistSongs) continue
+              const key = `${source}:${id}`
+              if (seenKeys.has(key)) continue
+              seenKeys.add(key)
+              targets.push({ key, source, id })
+              if (targets.length >= 80) break
+            }
+
+            const cacheStore: Map<string, { songs: string[]; albums: string[]; ts: number }> =
+              (globalThis as any).__lxSingerFingerprintCache ||
+              ((globalThis as any).__lxSingerFingerprintCache = new Map())
+            const TTL_MS = 10 * 60 * 1000
+            const now = Date.now()
+            const fingerprints: Record<string, { songs: string[]; albums: string[] }> = {}
+            const missing: typeof targets = []
+
+            for (const t of targets) {
+              const cached = cacheStore.get(t.key)
+              if (cached && now - cached.ts < TTL_MS) {
+                fingerprints[t.key] = { songs: cached.songs, albums: cached.albums }
+              } else {
+                missing.push(t)
+              }
+            }
+
+            const CONCURRENCY = 8
+            let cursor = 0
+            const worker = async () => {
+              while (cursor < missing.length) {
+                const current = missing[cursor++]
+                try {
+                  const data: any = await Promise.race([
+                    musicSdk[current.source].extendDetail.getArtistSongs(current.id, 1, 15, 'hot'),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
+                  ])
+                  const list: any[] = Array.isArray(data?.list) ? data.list : (Array.isArray(data) ? data : [])
+                  const songs: string[] = []
+                  const albums: string[] = []
+                  const seenS = new Set<string>()
+                  const seenA = new Set<string>()
+                  for (const s of list) {
+                    const sName = String(s?.name || '').trim()
+                    if (sName && !seenS.has(sName) && songs.length < 15) {
+                      seenS.add(sName)
+                      songs.push(sName)
+                    }
+                    const aName = String(s?.albumName || s?.meta?.albumName || s?.album || '').trim()
+                    if (aName && !seenA.has(aName) && albums.length < 10) {
+                      seenA.add(aName)
+                      albums.push(aName)
+                    }
+                  }
+                  const entry = { songs, albums, ts: Date.now() }
+                  if (cacheStore.size > 500) {
+                    const firstKey = cacheStore.keys().next().value
+                    if (firstKey) cacheStore.delete(firstKey)
+                  }
+                  cacheStore.set(current.key, entry)
+                  fingerprints[current.key] = { songs, albums }
+                } catch {
+                  // 超时或失败时跳过该歌手指纹，由前端保持未合并状态
+                }
+              }
+            }
+            await Promise.all(Array.from({ length: Math.min(CONCURRENCY, missing.length) }, () => worker()))
+
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ fingerprints }))
+          } catch (err: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: err?.message || 'Invalid request' }))
+          }
+        })
+        return
+      }
+
       // [新增] 获取专辑歌曲 API
       if (pathname === '/api/music/albumSongs' && req.method === 'GET') {
         const id = urlObj.searchParams.get('id')
@@ -7006,6 +7129,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             mvSources: urlObj.searchParams.has('mvSources')
               ? normalizeSourceList(urlObj.searchParams.get('mvSources'), ['wy', 'tx', 'kw'])
               : undefined,
+            podcastSources: urlObj.searchParams.has('podcastSources')
+              ? normalizeSourceList(urlObj.searchParams.get('podcastSources'), ['wy', 'kg'])
+              : undefined,
             convertOrder: urlObj.searchParams.has('convertOrder')
               ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
               : undefined,
@@ -7015,7 +7141,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             sections,
             username: verifyUserAuth(req) || undefined,
           }, (key, data) => {
-            if (!res.writableEnded) res.write(JSON.stringify({ key, data }) + '\n')
+            if (!res.writableEnded) res.write(JSON.stringify({ key, data: rewriteDiscoverCovers(data) }) + '\n')
           })
           if (!res.writableEnded) res.write(JSON.stringify({ key: '_done', data: meta }) + '\n')
         } catch (err: any) {
@@ -7047,6 +7173,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             mvSources: urlObj.searchParams.has('mvSources')
               ? normalizeSourceList(urlObj.searchParams.get('mvSources'), ['wy', 'tx', 'kw'])
               : undefined,
+            podcastSources: urlObj.searchParams.has('podcastSources')
+              ? normalizeSourceList(urlObj.searchParams.get('podcastSources'), ['wy', 'kg'])
+              : undefined,
             convertOrder: urlObj.searchParams.has('convertOrder')
               ? normalizeConvertOrder(urlObj.searchParams.get('convertOrder'))
               : undefined,
@@ -7056,7 +7185,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             username: verifyUserAuth(req) || undefined,
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          res.end(JSON.stringify(rewriteDiscoverCovers(data)))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7081,7 +7210,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             username: verifyUserAuth(req) || undefined,
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          res.end(JSON.stringify(rewriteDiscoverCovers(data)))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7107,7 +7236,102 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             autoConvert: urlObj.searchParams.get('autoConvert') !== '0',
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          res.end(JSON.stringify(rewriteDiscoverCovers(data)))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 歌曲关联 MV 列表（支持一首歌曲多个 MV）
+      if (pathname === '/api/music/mv/list' && req.method === 'GET') {
+        const source = urlObj.searchParams.get('source') || ''
+        if (!source) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing source', code: 400 }))
+          return
+        }
+        try {
+          let mvList: any = undefined
+          const rawMvList = urlObj.searchParams.get('mvList')
+          if (rawMvList) {
+            try { mvList = JSON.parse(rawMvList) } catch { /* ignore */ }
+          }
+          const list = await getSongMvs({
+            source,
+            songmid: urlObj.searchParams.get('songmid') || undefined,
+            name: urlObj.searchParams.get('name') || undefined,
+            singer: urlObj.searchParams.get('singer') || undefined,
+            mvId: urlObj.searchParams.get('mvId') || undefined,
+            mvList,
+          })
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ code: 200, list }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] 获取指定 MV 播放地址（默认最高画质 + 全清晰度）
+      if (pathname === '/api/music/mv/url' && req.method === 'GET') {
+        const source = urlObj.searchParams.get('source') || ''
+        const id = urlObj.searchParams.get('id') || ''
+        if (!source || !id) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing source or id', code: 400 }))
+          return
+        }
+        try {
+          const detail = await getMvPlayDetail(source, id)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ code: 200, detail }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err.message, code: 500 }))
+        }
+        return
+      }
+
+      // [新增] MV HLS / 媒体流同源代理（解决咪咕等 m3u8 跨域 CORS 限制）
+      if (pathname === '/api/music/mv/proxy' && req.method === 'GET') {
+        const targetUrl = urlObj.searchParams.get('url') || ''
+        if (!targetUrl) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing url', code: 400 }))
+          return
+        }
+        try {
+          const proxied = await proxyMvMedia(targetUrl, req.headers.range)
+          res.writeHead(proxied.status, proxied.headers)
+          if (!proxied.body) {
+            res.end()
+            return
+          }
+          if (Buffer.isBuffer(proxied.body)) {
+            res.end(proxied.body)
+            return
+          }
+          const { Readable } = await import('node:stream')
+          Readable.fromWeb(proxied.body as any).pipe(res)
+        } catch (err: any) {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'application/json' })
+          }
+          res.end(JSON.stringify({ error: err.message, code: 502 }))
+        }
+        return
+      }
+
+      // [新增] 批量检测歌曲是否存在 MV
+      if (pathname === '/api/music/mv/check' && req.method === 'POST') {
+        try {
+          const parsed = JSON.parse(await readBody(req, 512 * 1024) || '{}')
+          const result = await checkSongsMv(Array.isArray(parsed?.songs) ? parsed.songs : [])
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ code: 200, result }))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7138,9 +7362,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             initial: urlObj.searchParams.get('initial') || undefined,
             appleCountry: urlObj.searchParams.get('appleCountry') || undefined,
             username: verifyUserAuth(req) || undefined,
+            autoConvert: urlObj.searchParams.get('autoConvert') !== '0',
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          res.end(JSON.stringify(rewriteDiscoverCovers(data)))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7160,7 +7385,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             username: verifyUserAuth(req) || undefined,
           })
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(data))
+          res.end(JSON.stringify(rewriteDiscoverCovers(data)))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7177,9 +7402,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.end(JSON.stringify({ error: 'Missing song.name', code: 400 }))
             return
           }
-          const converted = await convertSingleSong(parsed.song, parsed.convertOrder)
+          const converted = await convertSingleSong(parsed.song, parsed.convertOrder, Boolean(parsed.skipCache))
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ song: converted }))
+          res.end(JSON.stringify({ song: rewriteDiscoverCovers(converted) }))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7193,7 +7418,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const parsed = JSON.parse(await readBody(req, 128 * 1024) || '{}')
           const previews = await getToplistPreviews(Array.isArray(parsed.items) ? parsed.items : [])
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ previews }))
+          res.end(JSON.stringify({ previews: rewriteDiscoverCovers(previews) }))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ error: err.message, code: 500 }))
@@ -7602,12 +7827,33 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const playlistId = String(body.playlistId || '').trim()
           const trackIds = Array.isArray(body.trackIds) ? body.trackIds.map(String) : []
           const operation = body.operation === 'remove' ? 'remove' : 'add'
-          await editQishuiPlaylistTracks(verified, playlistId, trackIds, operation)
+          const isLiked = body.isLiked === true
+          await editQishuiPlaylistTracks(verified, playlistId, trackIds, operation, isLiked)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: true }))
         } catch (err: any) {
           res.writeHead(500, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: err.message || '修改汽水歌单失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/music/qishui/match' && req.method === 'POST') {
+        const verified = verifyUserAuth(req)
+        if (!verified) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        try {
+          const body = JSON.parse(await readBody(req, 512 * 1024) || '{}')
+          const songs = Array.isArray(body.songs) ? body.songs : []
+          const result = await matchSongsToQishui(songs, verified)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, ...result }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: err.message || '匹配汽水曲库失败' }))
         }
         return
       }
@@ -8549,6 +8795,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'proxy.all.enabled': global.lx.config['proxy.all.enabled'] || false,
             'proxy.all.address': global.lx.config['proxy.all.address'] || '',
             'proxy.all.auto': global.lx.config['proxy.all.auto'] !== false,
+            'proxy.cover.auto': global.lx.config['proxy.cover.auto'] !== false,
             // 三类细分代理：enabled 为 undefined 表示「沿用上面的统一开关」
             'proxy.music.enabled': global.lx.config['proxy.music.enabled'],
             'proxy.music.address': global.lx.config['proxy.music.address'] || '',
@@ -8726,6 +8973,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (newConfig['proxy.all.enabled'] !== undefined) global.lx.config['proxy.all.enabled'] = newConfig['proxy.all.enabled']
               if (newConfig['proxy.all.address'] !== undefined) global.lx.config['proxy.all.address'] = validateAndCleanProxy(newConfig['proxy.all.address'])
               if (newConfig['proxy.all.auto'] !== undefined) global.lx.config['proxy.all.auto'] = !!newConfig['proxy.all.auto']
+              if (newConfig['proxy.cover.auto'] !== undefined) global.lx.config['proxy.cover.auto'] = !!newConfig['proxy.cover.auto']
               clearProxyHostCache()
                 // 细分代理：null 表示「沿用统一开关」(写回 undefined，序列化时省略)
                 ; (['music', 'customSource', 'app'] as const).forEach(cat => {
@@ -9998,6 +10246,101 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         } catch (err: any) {
           res.writeHead(500); res.end(err.message)
         }
+        return
+      }
+
+      // System Update APIs (Admin Auth Required)
+      if (pathname === '/api/update/check' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: 'Unauthorized' }))
+          return
+        }
+        try {
+          const force = urlObj.searchParams.get('force') === '1'
+          const data = await checkReleaseUpdate(force)
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({ success: true, data, state: getUpdateState() }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: err?.message || '检查更新失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/update/status' && req.method === 'GET') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: 'Unauthorized' }))
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ success: true, state: getUpdateState() }))
+        return
+      }
+
+      if (pathname === '/api/update/download' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: 'Unauthorized' }))
+          return
+        }
+        try {
+          const state = await startDownloadUpdate()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, state }))
+        } catch (err: any) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: err?.message || '启动下载失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/update/apply' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: 'Unauthorized' }))
+          return
+        }
+        try {
+          const state = await applyServerZipUpdate()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, state }))
+        } catch (err: any) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: err?.message || '应用更新失败' }))
+        }
+        return
+      }
+
+      if (pathname === '/api/update/open-installer' && req.method === 'POST') {
+        const auth = req.headers['x-frontend-auth']
+        if (auth !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, error: 'Unauthorized' }))
+          return
+        }
+        let rawBody = ''
+        req.on('data', (chunk) => {
+          rawBody += chunk
+          if (rawBody.length > 64 * 1024) req.destroy()
+        })
+        req.on('end', () => {
+          try {
+            const body = rawBody ? JSON.parse(rawBody) : {}
+            const action = body?.action === 'launch' ? 'launch' : 'folder'
+            const result = openDownloadedInstaller(action)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, ...result }))
+          } catch (err: any) {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: err?.message || '打开安装包失败' }))
+          }
+        })
         return
       }
 

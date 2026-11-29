@@ -133,6 +133,8 @@ export default {
         albumId: item.album_id,
         songmid: item.audio_id,
         albumAudioId: item.album_audio_id,
+        mvId: (item.mvhash || item.MvHash) ? String(item.mvhash || item.MvHash) : undefined,
+        hasMv: Boolean(item.mvhash || item.MvHash),
         source: 'kg',
         interval: formatPlayTime(item.duration),
         img: (item.album_sizable_cover || item.trans_param?.union_cover || '').replace('{size}', '1000') || null,

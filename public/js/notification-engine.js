@@ -9,7 +9,9 @@
     // ================= 1. 基础配置与资源 =================
     const CONFIG = {
         PRIORITY_KEYS: ['system_notification_config', 'remote_config_source'],
-        getLocalVersion: () => (window.CONFIG && window.CONFIG.version) ? window.CONFIG.version : '0.0.0'
+        getLocalVersion: () => (window.CONFIG && window.CONFIG.version) ? window.CONFIG.version : '0.0.0',
+        isPlayerRole: () => window.LX_APP_ROLE === 'player',
+        getAdminAuth: () => (window.app && window.app.password) || localStorage.getItem('lx_auth') || ''
     };
 
     // 图标库 (SVG Path)
@@ -111,8 +113,12 @@
         const hasListItems = lines.some(isListItem);
 
         if (!hasListItems) {
-            // 普通文本段落，逐段渲染
+            // 普通文本段落，逐段渲染（支持 ## / ### 标题）
             return lines.map(line => {
+                const headingMatch = line.match(/^#{1,4}\s+(.*)/);
+                if (headingMatch) {
+                    return `<div style="margin: 10px 0 6px; color: var(--text-main, #111827); font-size: 13px; font-weight: 700;">${parseInline(escapeHtml(headingMatch[1]))}</div>`;
+                }
                 const escaped = escapeHtml(line);
                 return `<p style="margin: 0 0 8px; color: var(--text-main, var(--text-primary, #374151)); font-size: 13.5px; line-height: 1.6;">${parseInline(escaped)}</p>`;
             }).join('');
@@ -122,6 +128,15 @@
         let inList = false;
 
         lines.forEach(line => {
+            const headingMatch = line.match(/^#{1,4}\s+(.*)/);
+            if (headingMatch) {
+                if (inList) {
+                    html += '</div>';
+                    inList = false;
+                }
+                html += `<div style="margin: 10px 0 4px; color: var(--text-main, #111827); font-size: 13px; font-weight: 700;">${parseInline(escapeHtml(headingMatch[1]))}</div>`;
+                return;
+            }
             const escaped = escapeHtml(line);
             const matchOrdered = escaped.match(/^(\d+)[\.、\)]\s+(.*)/);
             const matchUnordered = escaped.match(/^[-*•]\s+(.*)/);
@@ -480,6 +495,14 @@
     function processItem(item, isManual = false) {
         if (!item || item.status !== 'active') return false;
 
+        // Web 播放器仅弹公告，屏蔽版本更新类弹窗
+        if (CONFIG.isPlayerRole() && item.type === 'version') return false;
+
+        // 管理后台未登录前，自动弹窗仅展示公告，不弹版本更新
+        if (!CONFIG.isPlayerRole() && !isManual && item.type === 'version' && !CONFIG.getAdminAuth()) {
+            return false;
+        }
+
         // Manual check: ONLY allow 'version' type notifications
         if (isManual && item.type !== 'version') return false;
 
@@ -624,8 +647,467 @@
         }
     }
 
-    // ================= 5. 初始化入口 =================
+    // ================= 5. 后端驱动的智能更新引擎 (仅管理后台) =================
+    function formatBytes(bytes) {
+        if (!bytes || bytes <= 0) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+        return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+    }
+
+    function escapeHtmlText(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function getEnvBadgeConfig(mode) {
+        const icons = {
+            docker: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M13.98 11.08h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19h-2.12a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m-2.95-5.43h2.12a.19.19 0 0 0 .19-.19V3.57a.19.19 0 0 0-.19-.19h-2.12a.19.19 0 0 0-.19.19v1.89c0 .1.09.19.19.19m0 2.71h2.12a.19.19 0 0 0 .19-.19V6.29a.19.19 0 0 0-.19-.19h-2.12a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m-2.93 0h2.12a.19.19 0 0 0 .19-.19V6.29a.19.19 0 0 0-.19-.19H8.1a.19.19 0 0 0-.19.19v1.88c0 .1.08.19.19.19m-2.96 0h2.12a.19.19 0 0 0 .19-.19V6.29a.19.19 0 0 0-.19-.19H5.14a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m5.89 2.72h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19h-2.12a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m-2.93 0h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19H8.1a.19.19 0 0 0-.19.19v1.88c0 .1.08.19.19.19m-2.96 0h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19H5.14a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19m-2.92 0h2.12a.19.19 0 0 0 .19-.19V9.01a.19.19 0 0 0-.19-.19H2.22a.19.19 0 0 0-.19.19v1.88c0 .1.09.19.19.19M23.76 11.46c-.45-.31-1.48-.42-2.29-.27-.11-.82-.57-1.54-1.4-2.18l-.48-.37-.37.48c-.48.62-.72 1.49-.65 2.34.04.34.15.86.44 1.32-.48.27-1.28.49-2.25.49H.61l-.06.35c-.17 1.07-.03 2.13.4 3.07.55 1.19 1.37 2.09 2.43 2.66 1.24.67 2.9.98 4.94.98.97 0 1.98-.09 2.98-.32 1.36-.31 2.65-.89 3.83-1.71 1.07-.75 1.98-1.69 2.71-2.81.53-.82.93-1.67 1.21-2.55h.12c1.19 0 2.02-.48 2.48-1.41.05-.11.12-.29.17-.47l.05-.16-.11-.19z"/></svg>',
+            git: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M23.546 10.93L13.067.452c-.604-.603-1.582-.603-2.188 0L8.708 2.627l2.76 2.76c.645-.215 1.379-.07 1.889.441.516.515.658 1.258.438 1.9l2.658 2.66c.645-.223 1.387-.078 1.9.435.721.72.721 1.884 0 2.604-.719.719-1.881.719-2.6 0-.539-.541-.674-1.337-.404-1.996L12.86 8.955v6.525c.176.086.342.203.488.348.713.721.713 1.883 0 2.6-.719.721-1.889.721-2.609 0-.719-.719-.719-1.879 0-2.598.182-.18.387-.316.605-.406V8.835c-.217-.091-.424-.222-.6-.401-.545-.545-.676-1.342-.396-2.009L7.636 3.7.45 10.881c-.6.605-.6 1.584 0 2.189l10.48 10.477c.604.604 1.582.604 2.186 0l10.43-10.43c.605-.603.605-1.582 0-2.187"/></svg>',
+            electron: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+            server_zip: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>',
+            github: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>'
+        };
+        if (mode === 'docker') return { color: '#0ea5e9', bg: 'rgba(14,165,233,0.12)', border: 'rgba(14,165,233,0.28)', icon: icons.docker, githubIcon: icons.github };
+        if (mode === 'git') return { color: '#f97316', bg: 'rgba(249,115,22,0.12)', border: 'rgba(249,115,22,0.28)', icon: icons.git, githubIcon: icons.github };
+        if (mode === 'electron') return { color: '#6366f1', bg: 'rgba(99,102,241,0.12)', border: 'rgba(99,102,241,0.28)', icon: icons.electron, githubIcon: icons.github };
+        return { color: '#10b981', bg: 'rgba(16,185,129,0.12)', border: 'rgba(16,185,129,0.28)', icon: icons.server_zip, githubIcon: icons.github };
+    }
+
+    function renderUpdateModal(data, initialState) {
+        const existing = document.getElementById('ph-notification-overlay');
+        if (existing) existing.remove();
+
+        const env = data.environment || {};
+        const mode = env.mode || 'server_zip';
+        const isUpToDate = !data.hasUpdate;
+        const asset = data.matchedAsset;
+        const envBadge = getEnvBadgeConfig(mode);
+        const themePrimaryColor = isUpToDate ? '#10b981' : 'var(--c-600, var(--accent-primary, #059669))';
+        const themePrimaryBg = isUpToDate ? 'rgba(16, 185, 129, 0.12)' : 'color-mix(in srgb, var(--c-500, var(--accent-primary, #10b981)) 14%, var(--bg-item-hover, rgba(0, 0, 0, 0.04)))';
+
+        const overlay = document.createElement('div');
+        overlay.id = 'ph-notification-overlay';
+        overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.45);z-index:99999;display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,-apple-system,sans-serif;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);transition:opacity 0.25s;';
+
+        const modal = document.createElement('div');
+        modal.style.cssText = `
+            background: var(--bg-panel, var(--bg-secondary, #ffffff));
+            color: var(--text-main, var(--text-primary, #1f2937));
+            border: 1px solid var(--border-dim, var(--glass-border, rgba(0,0,0,0.08)));
+            width: 450px;
+            max-width: calc(100vw - 32px);
+            border-radius: 24px;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.25);
+            text-align: center;
+            overflow: hidden;
+            animation: phFadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+        `;
+
+        let envNoticeHtml = '';
+        if (!isUpToDate && data.guide) {
+            const cmdText = (data.guide.commands || []).join('\n');
+            envNoticeHtml = `
+                <div style="margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: ${envBadge.bg}; border: 1px solid ${envBadge.border}; text-align: left;">
+                    <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: ${envBadge.color}; margin-bottom: 4px;">
+                        ${envBadge.icon}
+                        <span>${escapeHtmlText(data.guide.title)}</span>
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-muted, #4b5563); line-height: 1.5; margin-bottom: 8px;">${escapeHtmlText(data.guide.description)}</div>
+                    <pre style="margin: 0; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.06); font-size: 11.5px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-main, #111827);">${escapeHtmlText(cmdText)}</pre>
+                    <button id="ph-copy-guide-btn" type="button" style="margin-top: 8px; padding: 4px 10px; font-size: 11px; font-weight: 600; border-radius: 8px; border: 1px solid ${envBadge.border}; background: var(--bg-panel, #fff); color: ${envBadge.color}; cursor: pointer;">复制更新命令</button>
+                </div>
+            `;
+        } else if (!isUpToDate && mode === 'electron' && asset) {
+            envNoticeHtml = `
+                <div style="margin-top: 12px; padding: 10px 14px; border-radius: 14px; background: ${envBadge.bg}; border: 1px solid ${envBadge.border}; text-align: left; font-size: 12px; color: var(--text-muted, #4b5563);">
+                    <div style="color: ${envBadge.color}; font-weight: 700; margin-bottom: 3px;">匹配安装包：${escapeHtmlText(asset.name)} (${formatBytes(asset.size)})</div>
+                    <div style="word-break: break-all;"><strong>下载目录：</strong>${escapeHtmlText(env.downloadsDir)}</div>
+                </div>
+            `;
+        } else if (!isUpToDate && mode === 'server_zip' && asset) {
+            envNoticeHtml = `
+                <div style="margin-top: 12px; padding: 10px 14px; border-radius: 14px; background: ${envBadge.bg}; border: 1px solid ${envBadge.border}; text-align: left; font-size: 12px; color: var(--text-muted, #4b5563);">
+                    <div style="color: ${envBadge.color}; font-weight: 700; margin-bottom: 3px;">更新包：${escapeHtmlText(asset.name)} (${formatBytes(asset.size)})</div>
+                    <div>更新将自动跳过 <code style="font-size:11px;">config.js</code> 与 <code style="font-size:11px;">data/</code> 目录，并在完成后重启服务。</div>
+                    ${!env.canAutoUpdate ? '<div style="margin-top: 4px; color: #ef4444; font-weight: 600;">当前运行目录不可写，请检查权限或前往 GitHub 手动更新。</div>' : ''}
+                </div>
+            `;
+        }
+
+        const canPrimaryAction =
+            !isUpToDate &&
+            ((mode === 'electron' && !!asset) ||
+                (mode === 'server_zip' && !!asset && env.canAutoUpdate));
+
+        const primaryBtnLabel = isUpToDate
+            ? '确定'
+            : mode === 'electron'
+                ? '多线程下载安装包'
+                : mode === 'server_zip' && env.canAutoUpdate
+                    ? '一键下载并更新'
+                    : '前往 GitHub';
+
+        const modalIcon = isUpToDate ? ICONS.check : ICONS.rocket;
+        const modalTitle = isUpToDate
+            ? '当前已是最新版本'
+            : `发现新版本 ${escapeHtmlText(data.remoteVersion)}`;
+
+        const archLabel = env.platform && env.arch ? `${env.platform} · ${env.arch}` : '';
+
+        modal.innerHTML = `
+            <div style="padding: 26px 24px 16px;">
+                <div style="margin: 0 auto 12px; width: 58px; height: 58px; border-radius: 18px; background: ${themePrimaryBg}; color: ${themePrimaryColor}; display: flex; align-items: center; justify-content: center; border: 1px solid color-mix(in srgb, ${themePrimaryColor} 25%, transparent);">
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${modalIcon}</svg>
+                </div>
+                <div style="display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;">
+                    <span style="display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: ${envBadge.bg}; color: ${envBadge.color}; border: 1px solid ${envBadge.border};">
+                        ${envBadge.icon}
+                        <span>${escapeHtmlText(env.label || mode)}</span>
+                    </span>
+                    ${archLabel ? `<span style="display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(107,114,128,0.12); color: var(--text-muted, #4b5563); border: 1px solid rgba(107,114,128,0.2);">${escapeHtmlText(archLabel)}</span>` : ''}
+                    ${isUpToDate ? '<span style="display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(16,185,129,0.12); color: #10b981; border: 1px solid rgba(16,185,129,0.25);">已是最新</span>' : '<span style="display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(245,158,11,0.12); color: #d97706; border: 1px solid rgba(245,158,11,0.25);">有新版本</span>'}
+                </div>
+                <h3 style="margin:0 0 8px; color: var(--text-main, #111827); font-size: 18px; font-weight: 700;">${modalTitle}</h3>
+                <div style="display: flex; align-items: center; justify-content: space-around; gap: 12px; margin: 12px 0; padding: 10px; background: var(--bg-item-hover, rgba(0,0,0,0.03)); border: 1px solid var(--border-dim, rgba(0,0,0,0.08)); border-radius: 14px; font-size: 13px;">
+                    <div style="display: flex; flex-direction: column; align-items: center; gap: 2px;">
+                        <span style="color: var(--text-dim, #9ca3af); font-size: 11px; font-weight: 600;">当前版本</span>
+                        <span style="font-weight: 700;">${escapeHtmlText(data.localVersion)}</span>
+                    </div>
+                    <div style="width: 1px; height: 22px; background: var(--border-dim, rgba(0,0,0,0.1));"></div>
+                    <div style="display: flex; flex-direction: column; align-items: center; gap: 2px;">
+                        <span style="color: var(--text-dim, #9ca3af); font-size: 11px; font-weight: 600;">最新版本</span>
+                        <span style="color: ${themePrimaryColor}; font-weight: 700;">${escapeHtmlText(data.remoteVersion)}</span>
+                    </div>
+                </div>
+                <div class="ph-scroll-box" style="margin-top: 10px; padding: 12px 14px; background: var(--bg-item-hover, rgba(0,0,0,0.03)); border-radius: 14px; border: 1px solid var(--border-dim, rgba(0,0,0,0.06)); text-align: left; max-height: 190px; overflow-y: auto;">
+                    <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${themePrimaryColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS.fileText}</svg>
+                        <span style="font-size: 11.5px; font-weight: 700; color: var(--text-muted, #4b5563);">更新内容与日志 (${escapeHtmlText(data.remoteVersion)})</span>
+                    </div>
+                    ${formatNotificationMessage(data.releaseNotes || '暂无更新说明', themePrimaryColor)}
+                </div>
+                ${envNoticeHtml}
+                <div id="ph-update-progress-wrap" style="display: none; margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--bg-item-hover, rgba(0,0,0,0.03)); border: 1px solid var(--border-dim, rgba(0,0,0,0.08)); text-align: left;">
+                    <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px;">
+                        <span id="ph-update-status-text" style="font-weight: 600;">准备中...</span>
+                        <span id="ph-update-percent-text" style="font-weight: 700; color: ${themePrimaryColor};">0%</span>
+                    </div>
+                    <div style="width: 100%; height: 8px; border-radius: 999px; background: rgba(125,125,125,0.18); overflow: hidden;">
+                        <div id="ph-update-progress-bar" style="width: 0%; height: 100%; background: ${themePrimaryColor}; transition: width 0.25s ease;"></div>
+                    </div>
+                    <div id="ph-update-speed-text" style="margin-top: 6px; font-size: 11px; color: var(--text-dim, #6b7280);"></div>
+                </div>
+            </div>
+            <div id="ph-update-actions" style="padding: 0 24px 20px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
+                ${!isUpToDate ? '<button id="ph-upd-cancel" class="ph-btn" style="flex:1; min-width: 100px; padding: 11px 14px; border: 1px solid var(--border-dim, rgba(0,0,0,0.1)); background: var(--bg-item-hover, rgba(0,0,0,0.04)); border-radius: 14px; cursor: pointer; color: var(--text-muted, #4b5563); font-weight: 600; font-size: 13.5px;">稍后再说</button>' : ''}
+                <button id="ph-upd-primary" class="ph-btn" style="flex:1.4; min-width: 140px; padding: 11px 14px; border: none; background: var(--notification-button-bg, ${themePrimaryColor}); color: #fff; border-radius: 14px; cursor: pointer; font-weight: 600; font-size: 13.5px;">${primaryBtnLabel}</button>
+            </div>
+            <div style="padding-bottom: 16px; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap;">
+                <a href="${escapeHtmlText(data.htmlUrl)}" target="_blank" style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px; background: rgba(107,114,128,0.1); font-size: 11.5px; font-weight: 600; color: var(--text-main, #374151); text-decoration: none;">
+                    ${envBadge.githubIcon}
+                    <span>在 GitHub 查看完整 Release</span>
+                </a>
+                <a href="https://github.com/XCQ0607/lxserver/blob/main/changelog.md" target="_blank" style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px; background: rgba(16,185,129,0.1); font-size: 11.5px; font-weight: 600; color: #059669; text-decoration: none;">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS.fileText}</svg>
+                    <span>查看完整 Changelog</span>
+                </a>
+            </div>
+        `;
+
+        overlay.appendChild(modal);
+        document.body.appendChild(overlay);
+
+        let pollTimer = null;
+        const close = () => {
+            if (pollTimer) clearInterval(pollTimer);
+            overlay.style.opacity = '0';
+            setTimeout(() => overlay.remove(), 220);
+        };
+
+        const copyBtn = document.getElementById('ph-copy-guide-btn');
+        if (copyBtn && data.guide) {
+            copyBtn.onclick = () => {
+                const text = (data.guide.commands || []).join('\n');
+                navigator.clipboard?.writeText(text).then(() => {
+                    copyBtn.textContent = '已复制 ✓';
+                    setTimeout(() => { copyBtn.textContent = '复制命令'; }, 2000);
+                });
+            };
+        }
+
+        const cancelBtn = document.getElementById('ph-upd-cancel');
+        if (cancelBtn) {
+            cancelBtn.onclick = () => {
+                localStorage.setItem(`lx_upd_dismiss_${data.remoteVersion}`, Date.now().toString());
+                close();
+            };
+        }
+
+        const primaryBtn = document.getElementById('ph-upd-primary');
+        const progressWrap = document.getElementById('ph-update-progress-wrap');
+        const statusText = document.getElementById('ph-update-status-text');
+        const percentText = document.getElementById('ph-update-percent-text');
+        const progressBar = document.getElementById('ph-update-progress-bar');
+        const speedText = document.getElementById('ph-update-speed-text');
+        const actionsWrap = document.getElementById('ph-update-actions');
+
+        const waitForServerRestart = () => {
+            statusText.textContent = '服务正在重启，等待重新上线...';
+            percentText.textContent = '100%';
+            progressBar.style.width = '100%';
+            speedText.textContent = '请勿关闭页面，上线后将自动刷新';
+            let attempts = 0;
+            const checkAlive = setInterval(async () => {
+                attempts++;
+                if (attempts > 45) {
+                    clearInterval(checkAlive);
+                    statusText.textContent = '等待重启超时，请手动刷新页面';
+                    return;
+                }
+                try {
+                    const r = await fetch('/api/status', { cache: 'no-store' });
+                    if (r.ok) {
+                        clearInterval(checkAlive);
+                        statusText.textContent = '更新成功，正在刷新页面...';
+                        setTimeout(() => window.location.reload(), 600);
+                    }
+                } catch { /* restarting */ }
+            }, 1200);
+        };
+
+        const triggerApplyServerZip = async () => {
+            const auth = CONFIG.getAdminAuth();
+            statusText.textContent = '正在解压并替换文件...';
+            try {
+                const res = await fetch('/api/update/apply', {
+                    method: 'POST',
+                    headers: { 'x-frontend-auth': auth }
+                });
+                const json = await res.json();
+                if (!res.ok || !json.success) {
+                    throw new Error(json.error || '应用更新失败');
+                }
+                waitForServerRestart();
+            } catch (err) {
+                statusText.textContent = '更新失败: ' + (err.message || err);
+                statusText.style.color = '#ef4444';
+                primaryBtn.disabled = false;
+                primaryBtn.textContent = '重试';
+            }
+        };
+
+        const showElectronDoneActions = (filePath) => {
+            actionsWrap.innerHTML = `
+                <button id="ph-upd-folder" class="ph-btn" style="flex:1; padding: 11px 14px; border: 1px solid var(--border-dim, rgba(0,0,0,0.1)); background: var(--bg-item-hover, rgba(0,0,0,0.04)); border-radius: 14px; cursor: pointer; color: var(--text-main, #111827); font-weight: 600; font-size: 13px;">打开下载目录</button>
+                <button id="ph-upd-launch" class="ph-btn" style="flex:1; padding: 11px 14px; border: none; background: ${themePrimaryColor}; color: #fff; border-radius: 14px; cursor: pointer; font-weight: 600; font-size: 13px;">立即运行安装</button>
+            `;
+            const callOpen = async (action) => {
+                const auth = CONFIG.getAdminAuth();
+                await fetch('/api/update/open-installer', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'x-frontend-auth': auth },
+                    body: JSON.stringify({ action })
+                });
+            };
+            document.getElementById('ph-upd-folder').onclick = () => callOpen('folder');
+            document.getElementById('ph-upd-launch').onclick = () => callOpen('launch');
+            speedText.textContent = `已保存至: ${filePath}`;
+        };
+
+        const startPollingStatus = (autoApplyZip) => {
+            progressWrap.style.display = 'block';
+            if (pollTimer) clearInterval(pollTimer);
+            pollTimer = setInterval(async () => {
+                const auth = CONFIG.getAdminAuth();
+                try {
+                    const res = await fetch('/api/update/status', {
+                        headers: { 'x-frontend-auth': auth },
+                        cache: 'no-store'
+                    });
+                    if (!res.ok) return;
+                    const json = await res.json();
+                    const st = json.state;
+                    if (!st) return;
+
+                    const pct = st.percent || 0;
+                    progressBar.style.width = pct + '%';
+                    percentText.textContent = pct + '%';
+                    statusText.textContent = st.message || '处理中...';
+                    if (st.totalBytes > 0) {
+                        const spd = st.speedBps > 0 ? ` · ${formatBytes(st.speedBps)}/s` : '';
+                        const thr = st.threads > 1 ? ` · ${st.threads} 线程` : '';
+                        speedText.textContent = `${formatBytes(st.downloadedBytes)} / ${formatBytes(st.totalBytes)}${spd}${thr}`;
+                    }
+
+                    if (st.status === 'downloaded') {
+                        clearInterval(pollTimer);
+                        pollTimer = null;
+                        if (mode === 'electron') {
+                            statusText.textContent = '安装包下载完成，请运行安装程序';
+                            showElectronDoneActions(st.filePath);
+                        } else if (mode === 'server_zip' && autoApplyZip) {
+                            await triggerApplyServerZip();
+                        }
+                    } else if (st.status === 'error') {
+                        clearInterval(pollTimer);
+                        pollTimer = null;
+                        statusText.textContent = st.message || '下载失败';
+                        statusText.style.color = '#ef4444';
+                        primaryBtn.disabled = false;
+                        primaryBtn.textContent = '重试下载';
+                    }
+                } catch { /* ignore transient poll error */ }
+            }, 400);
+        };
+
+        if (initialState && initialState.status === 'downloading') {
+            primaryBtn.disabled = true;
+            primaryBtn.textContent = '下载中...';
+            startPollingStatus(mode === 'server_zip');
+        } else if (initialState && initialState.status === 'downloaded' && initialState.targetVersion === data.remoteVersion && mode === 'electron') {
+            progressWrap.style.display = 'block';
+            progressBar.style.width = '100%';
+            percentText.textContent = '100%';
+            statusText.textContent = '安装包已下载就绪';
+            showElectronDoneActions(initialState.filePath);
+        }
+
+        if (primaryBtn) {
+            primaryBtn.onclick = async () => {
+                if (isUpToDate) {
+                    close();
+                    return;
+                }
+                if (!canPrimaryAction) {
+                    window.open(data.htmlUrl, '_blank');
+                    close();
+                    return;
+                }
+                const auth = CONFIG.getAdminAuth();
+                if (!auth) {
+                    alert('请先登录管理后台后再执行更新操作');
+                    return;
+                }
+                primaryBtn.disabled = true;
+                primaryBtn.textContent = '正在下载...';
+                statusText.style.color = '';
+                progressWrap.style.display = 'block';
+                try {
+                    const res = await fetch('/api/update/download', {
+                        method: 'POST',
+                        headers: { 'x-frontend-auth': auth }
+                    });
+                    const json = await res.json();
+                    if (!res.ok || !json.success) {
+                        throw new Error(json.error || '启动下载失败');
+                    }
+                    startPollingStatus(mode === 'server_zip');
+                } catch (err) {
+                    statusText.textContent = err.message || '请求失败';
+                    statusText.style.color = '#ef4444';
+                    primaryBtn.disabled = false;
+                    primaryBtn.textContent = '重试';
+                }
+            };
+        }
+    }
+
+    async function checkBackendUpdates(isManual = false) {
+        if (CONFIG.isPlayerRole()) return false;
+        const auth = CONFIG.getAdminAuth();
+        if (!auth) {
+            if (isManual) {
+                renderModal({
+                    id: 'manual_check_login_required',
+                    type: 'warning',
+                    ui: {
+                        title: '需要管理员权限',
+                        message: '请先登录管理后台后再检查或执行系统更新。',
+                        confirm_text: '确定',
+                        cancel_text: ''
+                    },
+                    action: { type: 'close' },
+                    logic: { interval_hours: 0 }
+                }, 'temp_login_required', null);
+            }
+            return false;
+        }
+
+        try {
+            const res = await fetch(`/api/update/check${isManual ? '?force=1' : ''}`, {
+                headers: { 'x-frontend-auth': auth },
+                cache: 'no-store'
+            });
+            if (res.status === 401) {
+                if (isManual) {
+                    renderModal({
+                        id: 'manual_check_auth_failed',
+                        type: 'warning',
+                        ui: {
+                            title: '登录已失效',
+                            message: '管理员凭据校验失败，请重新登录管理后台后再试。',
+                            confirm_text: '确定',
+                            cancel_text: ''
+                        },
+                        action: { type: 'close' },
+                        logic: { interval_hours: 0 }
+                    }, 'temp_auth_failed', null);
+                }
+                return false;
+            }
+            const json = await res.json();
+            if (!res.ok || !json.success || !json.data) {
+                throw new Error(json.error || '检查更新失败');
+            }
+            const data = json.data;
+            if (!data.hasUpdate) {
+                if (isManual) {
+                    renderUpdateModal(data, json.state);
+                }
+                return false;
+            }
+
+            if (!isManual) {
+                const dismissAt = localStorage.getItem(`lx_upd_dismiss_${data.remoteVersion}`);
+                if (dismissAt && (Date.now() - parseInt(dismissAt, 10)) < 24 * 3600 * 1000) {
+                    return false;
+                }
+            }
+
+            renderUpdateModal(data, json.state);
+            return true;
+        } catch (e) {
+            if (isManual) {
+                renderModal({
+                    id: 'manual_check_error',
+                    type: 'warning',
+                    ui: {
+                        title: '检查更新失败',
+                        message: e.message || '无法连接到 GitHub Release 服务，请检查网络或后台出站代理设置。',
+                        confirm_text: '确定',
+                        cancel_text: ''
+                    },
+                    action: { type: 'close' },
+                    logic: { interval_hours: 0 }
+                }, 'temp_manual_error', null);
+            }
+            return false;
+        }
+    }
+
+    // ================= 6. 初始化入口 =================
+    let _backendUpdateChecked = false;
     function init() {
+        if (!_backendUpdateChecked && !CONFIG.isPlayerRole() && CONFIG.getAdminAuth()) {
+            _backendUpdateChecked = true;
+            setTimeout(() => { checkBackendUpdates(false); }, 800);
+        }
+
         if (typeof posthog === 'undefined') {
             if (!window._ph_retry) window._ph_retry = 0;
             if (window._ph_retry < 10) {
@@ -641,6 +1123,9 @@
     }
 
     async function checkUpdates(isManual = false) {
+        if (isManual && !CONFIG.isPlayerRole()) {
+            return checkBackendUpdates(true);
+        }
         // 如果是手动检查，增加一个主动探测逻辑来判断 PostHog 是否被拦截
         let adBlocked = !!window._ph_blocked;
         if (isManual && !adBlocked) {
@@ -717,7 +1202,8 @@
 
     // 暴露给全局的方法
     window.LxNotification = {
-        checkUpdates: checkUpdates
+        checkUpdates: checkUpdates,
+        checkBackendUpdates: checkBackendUpdates
     };
 
     if (document.readyState === 'loading') {

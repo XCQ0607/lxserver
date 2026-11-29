@@ -4,6 +4,7 @@ window.DiscoverManager = (function () {
     const state = {
         loaded: false,
         loading: false,
+        loadingSections: new Set(),
         overview: null,
         warnings: [],
         subTab: 'overview',
@@ -67,6 +68,7 @@ window.DiscoverManager = (function () {
         toplistsLimit: 12,
         modalPlaylist: null,
         modalSongs: [],
+        modalContext: null,
         activePlaybackRadio: null,
         qishuiHub: {
             tab: 'roam',
@@ -103,6 +105,7 @@ window.DiscoverManager = (function () {
         deezer: 'Deezer',
         qishui: '汽水',
         ytm: 'YT Music',
+        listenbrainz: 'ListenBrainz',
         bili: 'B站',
     };
 
@@ -116,6 +119,7 @@ window.DiscoverManager = (function () {
         deezer: 't-badge-purple border-purple-200 dark:border-purple-500/30',
         qishui: 't-badge-cyan border-cyan-200 dark:border-cyan-500/30',
         ytm: 't-badge-orange border-orange-200 dark:border-orange-500/30',
+        listenbrainz: 't-badge-amber border-amber-200 dark:border-amber-500/30',
         bili: 't-badge-indigo border-indigo-200 dark:border-indigo-500/30',
     };
 
@@ -125,7 +129,7 @@ window.DiscoverManager = (function () {
     }
 
     function renderSourceTag(source) {
-        if (source === 'qishui' || source === 'apple' || source === 'deezer' || source === 'ytm' || source === 'bili') {
+        if (source === 'qishui' || source === 'apple' || source === 'deezer' || source === 'ytm' || source === 'listenbrainz' || source === 'bili') {
             return `<span class="song-tag ${SOURCE_BADGES[source]}">${esc(SOURCE_NAMES[source] || source)}</span>`;
         }
         if (typeof window.getSourceTag === 'function') {
@@ -175,6 +179,7 @@ window.DiscoverManager = (function () {
             artistSources: Array.isArray(s.discoverArtistSources) && s.discoverArtistSources.length ? s.discoverArtistSources : ['wy', 'kw'],
             mvSources: Array.isArray(s.discoverMvSources) && s.discoverMvSources.length ? s.discoverMvSources : ['wy', 'tx', 'kw'],
             toplistSources: Array.isArray(s.discoverToplistSources) && s.discoverToplistSources.length ? s.discoverToplistSources : ['wy', 'tx'],
+            podcastSources: Array.isArray(s.discoverPodcastSources) && s.discoverPodcastSources.length ? s.discoverPodcastSources : ['wy', 'kg'],
             appleCountry: s.discoverAppleCountry || 'cn',
             extraModules: Array.isArray(s.discoverExtraModules) && s.discoverExtraModules.length ? s.discoverExtraModules : ['podcasts', 'private', 'artists', 'mvs', 'toplists'],
             convertOrder: Array.isArray(s.discoverConvertOrder) && s.discoverConvertOrder.length ? s.discoverConvertOrder : ['tx', 'wy', 'kw', 'kg', 'mg'],
@@ -185,6 +190,310 @@ window.DiscoverManager = (function () {
     function authHeaders(extra = {}) {
         const base = typeof window.getUserAuthHeaders === 'function' ? window.getUserAuthHeaders() : {};
         return { ...base, ...extra };
+    }
+
+    const PLAYABLE_SOURCES = new Set(['tx', 'wy', 'kg', 'kw', 'mg']);
+    let _songUidSeq = 1;
+    const _songUidMap = new WeakMap();
+    function getSongUid(song) {
+        if (!song || typeof song !== 'object') return '';
+        let uid = _songUidMap.get(song);
+        if (!uid) {
+            uid = `ds_${_songUidSeq++}`;
+            _songUidMap.set(song, uid);
+        }
+        return uid;
+    }
+    function songNeedsConvert(song) {
+        if (!song || song._convertFailed || song._convertDone) return false;
+        return Boolean(song.needsConvert) || !PLAYABLE_SOURCES.has(song.source);
+    }
+    function songFailedConvert(song) {
+        return Boolean(song && !song._converting && song._convertFailed);
+    }
+
+    const PROGRESS_BAR_IDS = {
+        qishuiHub: 'qishui-hub-convert-progress',
+        scene: 'discover-scene-convert-progress',
+        songs: 'discover-songs-convert-progress',
+        modal: 'discover-modal-convert-progress',
+    };
+    const convertTokens = { qishuiHub: 0, scene: 0, songs: 0, modal: 0 };
+    const convertHideTimers = {};
+    const modalCache = new Map();
+
+    function cancelProgressiveConversion(regionKey) {
+        convertTokens[regionKey] = (convertTokens[regionKey] || 0) + 1;
+        clearTimeout(convertHideTimers[regionKey]);
+        if (regionKey === 'modal' && Array.isArray(state.modalSongs)) {
+            for (const s of state.modalSongs) {
+                if (s?._converting) delete s._converting;
+            }
+        }
+        const barEl = document.getElementById(PROGRESS_BAR_IDS[regionKey]);
+        if (barEl) {
+            barEl.classList.add('hidden');
+            barEl.innerHTML = '';
+        }
+        syncRetryFailedButton();
+        syncModalActionButtons();
+        if (regionKey === 'modal') syncModalActionButtons();
+    }
+
+    function updateConvertProgressBar(regionKey, { total, done, ok, fail, finished = false }) {
+        const barEl = document.getElementById(PROGRESS_BAR_IDS[regionKey]);
+        if (!barEl) return;
+        clearTimeout(convertHideTimers[regionKey]);
+        if (!total) {
+            barEl.classList.add('hidden');
+            barEl.innerHTML = '';
+            return;
+        }
+        const pct = Math.min(100, Math.round((done / total) * 100));
+        barEl.classList.remove('hidden');
+        const statusIcon = finished
+            ? '<i class="fas fa-check-circle text-emerald-500 text-xs"></i>'
+            : '<i class="fas fa-circle-notch fa-spin text-cyan-500 text-xs"></i>';
+        const statusText = finished
+            ? `音源转换完成 · 成功 ${ok} 首${fail > 0 ? ` · 失败 ${fail} 首` : ''}`
+            : `正在动态匹配可播音源 ${done} / ${total}`;
+        const detailText = finished
+            ? `${pct}%`
+            : `成功 ${ok}${fail > 0 ? ` · 失败 ${fail}` : ''} · ${pct}%`;
+        barEl.innerHTML = `
+            <div class="discover-convert-progress-wrap">
+                <div class="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+                    <span class="flex items-center gap-1.5 font-medium t-text-main">${statusIcon}<span>${statusText}</span></span>
+                    <span class="font-mono text-[10px] t-text-muted">${detailText}</span>
+                </div>
+                <div class="discover-convert-progress-track">
+                    <div class="discover-convert-progress-fill ${finished ? '' : 'is-active'}" style="width:${pct}%"></div>
+                </div>
+            </div>`;
+        if (finished) {
+            const token = convertTokens[regionKey];
+            convertHideTimers[regionKey] = setTimeout(() => {
+                if (convertTokens[regionKey] === token) {
+                    barEl.classList.add('hidden');
+                }
+            }, 2200);
+        }
+    }
+
+    function patchSongCardInDom(containerEl, song, listRefName) {
+        if (!containerEl || !song) return false;
+        const uid = getSongUid(song);
+        const oldCard = containerEl.querySelector(`.discover-song-card[data-song-uid="${uid}"]`);
+        if (!oldCard) return false;
+        const list = getListByRef(listRefName);
+        const idx = list.indexOf(song);
+        if (idx < 0) return false;
+        const tmp = document.createElement('div');
+        tmp.innerHTML = renderSongCard(song, idx, listRefName);
+        const newCard = tmp.firstElementChild;
+        if (!newCard) return false;
+        oldCard.replaceWith(newCard);
+        window.applyMarqueeChecks?.(newCard);
+        const badgeEl = newCard.querySelector('[data-rating-badges][data-card-ref]');
+        if (badgeEl && window.RatingManager?.attachTag) {
+            window.RatingManager.attachTag(badgeEl, song);
+        }
+        return true;
+    }
+
+    async function runProgressiveConversion(regionKey, songs, { listRefName, containerId, renderList, updateHeader, retryFailed = false } = {}) {
+        const token = ++convertTokens[regionKey];
+        clearTimeout(convertHideTimers[regionKey]);
+        const cfg = getDiscoverConfig();
+        if ((!retryFailed && !cfg.autoConvert) || !Array.isArray(songs) || !songs.length) {
+            updateConvertProgressBar(regionKey, { total: 0, done: 0, ok: 0, fail: 0 });
+            syncRetryFailedButton();
+        syncModalActionButtons();
+            return { total: 0, done: 0, ok: 0, fail: 0 };
+        }
+        const pending = retryFailed ? songs.filter(songFailedConvert) : songs.filter(songNeedsConvert);
+        if (!pending.length) {
+            updateConvertProgressBar(regionKey, { total: 0, done: 0, ok: 0, fail: 0 });
+            syncRetryFailedButton();
+        syncModalActionButtons();
+            return { total: 0, done: 0, ok: 0, fail: 0 };
+        }
+        for (const s of pending) {
+            delete s._convertFailed;
+            delete s._convertDone;
+            s._converting = true;
+        }
+        renderList?.();
+        updateHeader?.();
+        syncRetryFailedButton();
+        syncModalActionButtons();
+
+        let done = 0;
+        let ok = 0;
+        let fail = 0;
+        const total = pending.length;
+        updateConvertProgressBar(regionKey, { total, done, ok, fail, finished: false });
+
+        let cursor = 0;
+        const concurrency = Math.min(4, total);
+        const worker = async () => {
+            while (cursor < total) {
+                if (convertTokens[regionKey] !== token) return;
+                const song = pending[cursor++];
+                if (!song) continue;
+                let succeeded = false;
+                try {
+                    const res = await fetch('/api/music/discover/convert', {
+                        method: 'POST',
+                        headers: authHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({ song, convertOrder: cfg.convertOrder, skipCache: retryFailed }),
+                    });
+                    const data = await res.json();
+                    if (convertTokens[regionKey] !== token) return;
+                    if (res.ok && data?.song) {
+                        Object.assign(song, data.song);
+                        delete song.needsConvert;
+                        delete song._convertFailed;
+                        succeeded = true;
+                    }
+                } catch (_) {
+                    if (convertTokens[regionKey] !== token) return;
+                }
+                delete song._converting;
+                song._convertDone = true;
+                if (succeeded) {
+                    ok++;
+                } else {
+                    song._convertFailed = true;
+                    song.needsConvert = true;
+                    fail++;
+                }
+                done++;
+                updateConvertProgressBar(regionKey, { total, done, ok, fail, finished: done >= total });
+                const containerEl = containerId ? document.getElementById(containerId) : null;
+                if (state.hideUnconverted && !succeeded) {
+                    renderList?.();
+                } else if (!patchSongCardInDom(containerEl, song, listRefName)) {
+                    renderList?.();
+                }
+                updateHeader?.();
+                syncRetryFailedButton();
+        syncModalActionButtons();
+            }
+        };
+
+        await Promise.all(Array.from({ length: concurrency }, worker));
+        if (convertTokens[regionKey] !== token) return { total, done, ok, fail, cancelled: true };
+        updateConvertProgressBar(regionKey, { total, done, ok, fail, finished: true });
+        updateHeader?.();
+        syncRetryFailedButton();
+        syncModalActionButtons();
+        return { total, done, ok, fail };
+    }
+
+    function getActiveConvertRegions() {
+        const regions = [];
+        if (state.subTab === 'qishui' && Array.isArray(state.qishuiHub?.songs)) {
+            regions.push({
+                regionKey: 'qishuiHub',
+                songs: state.qishuiHub.songs,
+                options: {
+                    listRefName: 'qishuiHub',
+                    containerId: 'qishui-hub-songs-grid',
+                    renderList: renderQishuiHubSongs,
+                    updateHeader: renderQishuiHubTitle,
+                },
+            });
+        }
+        if ((state.subTab === 'overview' || state.subTab === 'scenes') && state.activeScene && Array.isArray(state.sceneSongs)) {
+            regions.push({
+                regionKey: 'scene',
+                songs: state.sceneSongs,
+                options: {
+                    listRefName: 'scene',
+                    containerId: 'discover-scene-songs',
+                    renderList: renderScenePanel,
+                    updateHeader: renderSceneTitle,
+                },
+            });
+        }
+        if ((state.subTab === 'overview' || state.subTab === 'fresh') && state.songFilter !== 'bili' && Array.isArray(state.overview?.songs)) {
+            regions.push({
+                regionKey: 'songs',
+                songs: state.overview.songs,
+                options: {
+                    listRefName: 'songs',
+                    containerId: 'discover-songs-grid',
+                    renderList: renderSongs,
+                },
+            });
+        }
+        return regions;
+    }
+
+    function syncRetryFailedButton() {
+        const btn = document.getElementById('discover-retry-failed-btn');
+        if (!btn) return;
+        const regions = getActiveConvertRegions();
+        let failedCount = 0;
+        let convertingCount = 0;
+        for (const r of regions) {
+            for (const s of r.songs) {
+                if (!s) continue;
+                if (s._converting) convertingCount++;
+                else if (s._convertFailed) failedCount++;
+            }
+        }
+        const icon = btn.querySelector('i');
+        if (icon) icon.classList.toggle('fa-spin', convertingCount > 0);
+        const desktopLabel = document.getElementById('discover-retry-failed-label');
+        const mobileLabel = document.getElementById('discover-retry-failed-mobile-label');
+        if (failedCount > 0) {
+            btn.disabled = false;
+            btn.title = `重试当前板块 ${failedCount} 首转源失败的歌曲`;
+            btn.className = 'px-2.5 md:px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 text-xs font-medium transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed';
+            if (desktopLabel) desktopLabel.textContent = `重试转源失败 (${failedCount})`;
+            if (mobileLabel) mobileLabel.textContent = `重试(${failedCount})`;
+        } else if (convertingCount > 0) {
+            btn.disabled = true;
+            btn.title = `正在匹配可播音源（剩余 ${convertingCount} 首）...`;
+            btn.className = 'px-2.5 md:px-3 py-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-wait';
+            if (desktopLabel) desktopLabel.textContent = `正在转源 (${convertingCount})`;
+            if (mobileLabel) mobileLabel.textContent = '转源中';
+        } else {
+            btn.disabled = true;
+            btn.title = '当前板块暂无转源失败的歌曲';
+            btn.className = 'px-2.5 md:px-3 py-1.5 rounded-xl border t-border-main t-bg-panel hover:border-cyan-500 text-xs font-medium t-text-muted transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed';
+            if (desktopLabel) desktopLabel.textContent = '重试转源失败';
+            if (mobileLabel) mobileLabel.textContent = '重试';
+        }
+    }
+
+    async function retryFailedConversions() {
+        const regions = getActiveConvertRegions();
+        const targets = regions.filter(r => r.songs.some(songFailedConvert) && !r.songs.some(s => s?._converting));
+        if (!targets.length) {
+            const isBusy = regions.some(r => r.songs.some(s => s?._converting));
+            window.showInfo?.(isBusy ? '当前正在转源中，请稍候' : '当前板块暂无转源失败的歌曲');
+            syncRetryFailedButton();
+        syncModalActionButtons();
+            return;
+        }
+        const totalFailed = targets.reduce((sum, r) => sum + r.songs.filter(songFailedConvert).length, 0);
+        window.showInfo?.(`开始重试 ${totalFailed} 首转源失败的歌曲...`);
+        const results = await Promise.all(targets.map(r => runProgressiveConversion(r.regionKey, r.songs, {
+            ...r.options,
+            retryFailed: true,
+        })));
+        const activeResults = results.filter(r => r && !r.cancelled);
+        if (!activeResults.length) return;
+        const totalOk = activeResults.reduce((sum, r) => sum + (r.ok || 0), 0);
+        const totalFail = activeResults.reduce((sum, r) => sum + (r.fail || 0), 0);
+        if (totalOk > 0) {
+            window.showSuccess?.(`重试完成：成功 ${totalOk} 首${totalFail > 0 ? `，仍失败 ${totalFail} 首` : ''}`);
+        } else if (totalFail > 0) {
+            window.showInfo?.(`重试完成：共 ${totalFail} 首仍未匹配到可播音源`);
+        }
     }
 
     async function ensurePlayableSong(song) {
@@ -361,6 +670,10 @@ window.DiscoverManager = (function () {
         const backdrop = document.getElementById('discover-banner-backdrop');
         const dots = document.getElementById('discover-banner-dots');
         if (!stage) return;
+        if (isSectionLoading('banners')) {
+            stage.innerHTML = '<div class="w-full flex items-center justify-center py-12 text-white/80 text-xs gap-2"><i class="fas fa-circle-notch fa-spin text-emerald-400"></i><span>正在加载官方封面海报...</span></div>';
+            return;
+        }
         if (!banners.length) {
             stage.innerHTML = '<div class="w-full text-center text-white/70 text-sm py-8">暂无官方封面海报</div>';
             return;
@@ -368,6 +681,9 @@ window.DiscoverManager = (function () {
         if (state.bannerIndex >= banners.length) state.bannerIndex = 0;
         const b = banners[state.bannerIndex];
         const actionMeta = getBannerActionMeta(b);
+        const albumFavd = b.targetType === 'album' && b.targetId && typeof window.isAlbumFavorited === 'function'
+            ? window.isAlbumFavorited(b.targetId, b.source)
+            : false;
         if (backdrop && b.img) {
             backdrop.style.backgroundImage = `url("${b.img}")`;
         }
@@ -396,6 +712,13 @@ window.DiscoverManager = (function () {
                         title="收藏到歌单">
                         <i class="fas fa-plus text-[10px]"></i>
                         <span>收藏</span>
+                    </button>` : ''}
+                    ${b.targetType === 'album' && b.targetId ? `
+                    <button type="button" onclick="window.DiscoverManager.toggleBannerAlbum(${state.bannerIndex})"
+                        class="px-3 py-2 rounded-xl ${albumFavd ? 'bg-rose-500/80 hover:bg-rose-500 border-rose-400/50' : 'bg-white/15 hover:bg-white/25 border-white/20'} text-white text-xs font-medium backdrop-blur-md border transition-all flex items-center gap-1.5"
+                        title="${albumFavd ? '取消收藏' : '收藏专辑'}">
+                        <i class="fas ${albumFavd ? 'fa-heart' : 'fa-plus'} text-[10px]"></i>
+                        <span>${albumFavd ? '已收藏' : '收藏'}</span>
                     </button>` : ''}
                 </div>
             </div>
@@ -461,11 +784,21 @@ window.DiscoverManager = (function () {
         if (!state.overview) state.overview = {};
         state.overview[key] = data;
         if (key === 'banners') {
+            clearSectionsLoading(['banners']);
             renderBanner();
             startBannerAuto();
         } else if (key === 'songs' || key === 'biliSongs') {
+            if (key === 'songs') clearSectionsLoading(['songs']);
             renderSongs();
+            if (key === 'songs' && Array.isArray(state.overview?.songs)) {
+                void runProgressiveConversion('songs', state.overview.songs, {
+                    listRefName: 'songs',
+                    containerId: 'discover-songs-grid',
+                    renderList: renderSongs,
+                });
+            }
         } else if (key === 'playlists') {
+            clearSectionsLoading(['playlists']);
             renderPlaylists();
         } else if (key === 'hqTags') {
             renderHqTags();
@@ -474,20 +807,27 @@ window.DiscoverManager = (function () {
         } else if (key === 'mgTags') {
             renderMgTags();
         } else if (key === 'albums') {
+            clearSectionsLoading(['albums']);
             renderAlbums();
         } else if (key === 'scenes') {
+            clearSectionsLoading(['scenes']);
             renderScenes();
         } else if (key === 'podcasts') {
+            clearSectionsLoading(['podcasts']);
             renderPodcasts();
         } else if (key === 'wyDjCatelist' || key === 'djCatelist') {
             renderPodcastCategories();
         } else if (key === 'privateContent') {
+            clearSectionsLoading(['privateContent']);
             renderPrivateContent();
         } else if (key === 'artists') {
+            clearSectionsLoading(['artists']);
             renderArtists();
         } else if (key === 'mvs') {
+            clearSectionsLoading(['mvs']);
             renderMvs();
         } else if (key === 'toplists') {
+            clearSectionsLoading(['toplists']);
             renderToplists();
         }
         syncFilterPills();
@@ -514,12 +854,13 @@ window.DiscoverManager = (function () {
             return;
         }
         const isPartial = Array.isArray(sections) && sections.length > 0;
+        const targetSections = isPartial ? sections : ALL_OVERVIEW_SECTIONS;
         state.loading = true;
         setRefreshButtonLoading(true);
         if (force) {
             window.showInfo?.(isPartial ? '正在刷新当前板块...' : '正在全局刷新发现页...');
         }
-        renderLoadingSkeletons(sections);
+        markSectionsLoading(targetSections);
         try {
             const cfg = getDiscoverConfig();
             const params = new URLSearchParams({
@@ -529,9 +870,10 @@ window.DiscoverManager = (function () {
                 sceneSources: cfg.sceneSources.join(','),
                 toplistSources: cfg.toplistSources.join(','),
                 mvSources: cfg.mvSources.join(','),
+                podcastSources: cfg.podcastSources.join(','),
                 appleCountry: cfg.appleCountry || 'cn',
                 convertOrder: cfg.convertOrder.join(','),
-                autoConvert: cfg.autoConvert ? '1' : '0',
+                autoConvert: '0',
                 ...(force ? { refresh: '1' } : {}),
                 ...(isPartial ? { sections: sections.join(',') } : {}),
             });
@@ -597,6 +939,7 @@ window.DiscoverManager = (function () {
                 const full = await res.json();
                 state.overview = { ...(state.overview || {}), ...full };
                 state.warnings = Array.isArray(full?.warnings) ? full.warnings : [];
+                clearSectionsLoading(targetSections);
                 renderWarningsPill();
                 renderAll();
                 startBannerAuto();
@@ -605,6 +948,7 @@ window.DiscoverManager = (function () {
             if (force) window.showSuccess?.(isPartial ? '当前板块已刷新' : '发现页已刷新');
         } catch (err) {
             console.error('[Discover] loadOverview failed:', err);
+            clearSectionsLoading(targetSections);
             window.showError?.('加载发现页失败: ' + (err.message || '网络异常'));
             if (!state.overview || !Object.keys(state.overview).length) {
                 const songsEl = document.getElementById('discover-songs-grid');
@@ -613,9 +957,35 @@ window.DiscoverManager = (function () {
                 if (plEl) plEl.innerHTML = renderDiscoverError('获取推荐歌单失败', 'window.DiscoverManager.refresh()');
             }
         } finally {
+            const remaining = targetSections.filter(s => isSectionLoading(s));
+            clearSectionsLoading(targetSections);
+            if (remaining.length) renderAll();
             state.loading = false;
             setRefreshButtonLoading(false);
         }
+    }
+
+    const ALL_OVERVIEW_SECTIONS = ['banners', 'scenes', 'songs', 'playlists', 'albums', 'podcasts', 'privateContent', 'artists', 'mvs', 'toplists'];
+
+    function isSectionLoading(key) {
+        return Boolean(state.loadingSections?.has(key));
+    }
+
+    function markSectionsLoading(sections = null) {
+        const list = Array.isArray(sections) && sections.length ? sections : ALL_OVERVIEW_SECTIONS;
+        for (const s of list) {
+            if (s === 'biliSongs') state.loadingSections.add('songs');
+            else state.loadingSections.add(s);
+        }
+        renderLoadingSkeletons(list);
+    }
+
+    function clearSectionsLoading(sections = null) {
+        if (!sections) {
+            state.loadingSections.clear();
+            return;
+        }
+        for (const s of sections) state.loadingSections.delete(s);
     }
 
     function renderCenteredLoading(label = '正在加载...') {
@@ -686,14 +1056,20 @@ window.DiscoverManager = (function () {
         const srcName = mergedList
             ? mergedList.map(m => SOURCE_NAMES[m.source] || m.source).join(' + ')
             : (SOURCE_NAMES[song.source] || song.source);
+        const recEngine = song._recommendEngine || '';
+        const recEngineBadge = recEngine
+            ? `<span class="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded border whitespace-nowrap flex-shrink-0 ${SOURCE_BADGES[recEngine] || 't-bg-main t-text-muted t-border-main'}" title="由 ${esc(SOURCE_NAMES[recEngine] || recEngine)} 推荐引擎推荐"><i class="fas fa-compass text-[9px] opacity-80"></i><span>${esc(SOURCE_NAMES[recEngine] || recEngine)}</span></span>`
+            : '';
         const reasonBadge = song.reason
             ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 truncate max-w-[110px] whitespace-nowrap flex-shrink-0" title="${esc(song.reason)}">${esc(song.reason)}</span>`
             : '';
         const originNote = song._discoverSource && song._discoverSource !== song.source
             ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 whitespace-nowrap flex-shrink-0">自${SOURCE_NAMES[song._discoverSource] || song._discoverSource}匹配</span>`
-            : (song._convertFailed
-                ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500 whitespace-nowrap flex-shrink-0">转源失败</span>'
-                : (song.needsConvert ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-300 whitespace-nowrap flex-shrink-0">点击转源</span>' : ''));
+            : (song._converting
+                ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 whitespace-nowrap flex-shrink-0"><i class="fas fa-circle-notch fa-spin mr-1 text-[9px]"></i>转源中</span>'
+                : (song._convertFailed
+                    ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-500 whitespace-nowrap flex-shrink-0">转源失败</span>'
+                    : (song.needsConvert ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-300 whitespace-nowrap flex-shrink-0">点击转源</span>' : '')));
         const altBtn = song._alternates?.length
             ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager.pickAlternate('${listRefName}', ${idx})" class="text-[10px] px-1.5 py-0.5 rounded border t-border-main hover:border-emerald-500 t-text-muted hover:text-emerald-500 transition-colors whitespace-nowrap flex-shrink-0" title="切换备选平台音源">+${song._alternates.length}源</button>`
             : '';
@@ -703,10 +1079,22 @@ window.DiscoverManager = (function () {
                     <i class="fas fa-thumbs-down text-xs"></i>
                 </button>`
             : '';
+        const isQishuiOwnedView = listRefName === 'qishuiHub' && (
+            state.qishuiHub.tab === 'liked'
+            || Boolean(state.qishuiHub.activePlaylist?.isOwned)
+            || Boolean(state.qishuiHub.activePlaylist?.isLiked)
+        );
+        const removeQishuiBtn = isQishuiOwnedView && (song?.meta?.qishuiTrackId || song?.source === 'qishui')
+            ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager.removeFromQishuiPlaylist(${idx})"
+                        class="p-2 rounded-lg t-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors" title="从该汽水歌单移除">
+                    <i class="fas fa-trash-can text-xs"></i>
+                </button>`
+            : '';
         const isBili = (song._discoverSource || song.source) === 'bili';
         const actionsHtml = isBili ? '' : `
             <div class="flex items-center gap-0.5 flex-shrink-0 opacity-80 group-hover:opacity-100">
                 ${dislikeBtn}
+                ${removeQishuiBtn}
                 <button type="button" onclick="event.stopPropagation(); window.DiscoverManager.playNextFrom('${listRefName}', ${idx})"
                         class="p-2 rounded-lg t-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors" title="下一首播放">
                     <i class="fas fa-step-forward text-xs"></i>
@@ -725,23 +1113,24 @@ window.DiscoverManager = (function () {
         return `
         <div class="discover-song-card group flex items-center gap-3 p-2.5 rounded-xl t-bg-panel border t-border-main hover:border-emerald-500/50 cursor-pointer${playingCls}"
              data-song-key="${esc(songKey(song))}"
+             data-song-uid="${getSongUid(song)}"
              onclick="window.DiscoverManager.playFrom('${listRefName}', ${idx})">
             <div class="relative w-12 h-12 rounded-lg overflow-hidden flex-shrink-0 bg-gray-200 dark:bg-gray-800">
-                <img src="${esc(song.img || '/music/assets/logo.svg')}" alt="${esc(song.name)}" loading="lazy"
-                     onerror="this.src='/music/assets/logo.svg'"
-                     class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-110">
+                ${renderCoverWithTextFallback(song.img, song.name, '', 160, 160)}
                 <div class="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                     <i class="fas fa-play text-white text-xs"></i>
                 </div>
             </div>
             <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5 min-w-0">
-                    <div class="font-semibold text-sm t-text-main truncate dynamic-marquee min-w-0 flex-1" data-text="${esc(song.name)}" title="${esc(song.name)}">${esc(song.name)}</div>
-                    <span class="text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 whitespace-nowrap ${srcBadge}">${esc(srcName)}</span>
+                    <div class="font-semibold text-sm t-text-main truncate dynamic-marquee min-w-0" data-text="${esc(song.name)}" title="${esc(song.name)}">${esc(song.name)}</div>
+                    ${window.SongMvManager ? window.SongMvManager.renderBadge(song) : ''}
+                    <span class="text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 whitespace-nowrap ml-auto ${srcBadge}">${esc(srcName)}</span>
                     <span data-rating-badges data-card-ref="${esc(listRefName)}" data-card-idx="${idx}" class="inline-flex items-center gap-1 flex-shrink-0"></span>
                 </div>
                 <div class="flex items-center gap-1.5 text-xs t-text-muted mt-0.5 min-w-0">
                     <div class="truncate dynamic-marquee min-w-0 flex-1" data-text="${esc(song.singer || '未知歌手')}" title="${esc(song.singer || '未知歌手')}">${esc(song.singer || '未知歌手')}</div>
+                    ${recEngineBadge}
                     ${reasonBadge}
                     ${originNote}
                     ${altBtn}
@@ -764,7 +1153,7 @@ window.DiscoverManager = (function () {
 
     function filterPlayableConverted(list) {
         if (!Array.isArray(list)) return [];
-        return state.hideUnconverted ? list.filter(s => !s?.needsConvert) : list;
+        return state.hideUnconverted ? list.filter(s => s && (!s.needsConvert || s._converting)) : list;
     }
 
     function getFilteredSceneSongs() {
@@ -864,6 +1253,11 @@ window.DiscoverManager = (function () {
         const moreWrap = document.getElementById('discover-songs-more-wrap');
         const moreLabel = document.getElementById('discover-songs-more-label');
         if (!el) return;
+        if (isSectionLoading('songs')) {
+            if (moreWrap) moreWrap.classList.add('hidden');
+            el.innerHTML = renderCenteredLoading('正在加载新歌速递...');
+            return;
+        }
         const list = filterPlayableConverted(getFilteredSongs());
         if (!list.length) {
             if (moreWrap) moreWrap.classList.add('hidden');
@@ -979,17 +1373,18 @@ window.DiscoverManager = (function () {
         const imgUrl = scene?.img ? String(scene.img).trim() : '';
         let hash = 0;
         for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0;
-        const grad = FALLBACK_GRADIENTS[Math.abs(hash) % FALLBACK_GRADIENTS.length];
+        const [c1, c2] = COVER_PALETTES[Math.abs(hash) % COVER_PALETTES.length];
+        const bgStyle = `background: linear-gradient(135deg, ${c1}, ${c2});`;
         const icon = getSceneFallbackIcon(name);
         if (imgUrl && scene?.source === 'qishui') {
-            return `<div class="w-full h-full bg-gradient-to-br ${grad} flex items-center justify-center select-none">
+            return `<div class="w-full h-full flex items-center justify-center select-none" style="${bgStyle}">
                 <img src="${esc(imgUrl)}" alt="${esc(name)}" loading="lazy"
                      onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');"
                      class="w-10 h-10 sm:w-11 sm:h-11 object-contain drop-shadow-sm">
                 <i class="hidden fas ${icon} text-2xl sm:text-3xl text-white drop-shadow-sm"></i>
             </div>`;
         }
-        const fallbackDiv = `<div class="${imgUrl ? 'hidden ' : ''}w-full h-full bg-gradient-to-br ${grad} flex items-center justify-center select-none"><i class="fas ${icon} text-2xl sm:text-3xl text-white drop-shadow-sm"></i></div>`;
+        const fallbackDiv = `<div class="${imgUrl ? 'hidden ' : ''}w-full h-full flex items-center justify-center select-none" style="${bgStyle}"><i class="fas ${icon} text-2xl sm:text-3xl text-white drop-shadow-sm"></i></div>`;
         if (!imgUrl) return fallbackDiv;
         return `<img src="${esc(imgUrl)}" alt="${esc(name)}" loading="lazy"
                      onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');"
@@ -1003,6 +1398,10 @@ window.DiscoverManager = (function () {
         el.className = isGrid
             ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3'
             : 'discover-scroll-rail';
+        if (isSectionLoading('scenes')) {
+            el.innerHTML = renderCenteredLoading('正在加载场景电台...');
+            return;
+        }
         const rawAll = state.overview?.scenes || [];
         const personalScene = state.qishuiProfile?.enabled
             ? [{ id: '__qishui_personal__', name: '汽水私人漫游', group: '支持熟悉/尝鲜', source: 'qishui', img: '' }]
@@ -1028,9 +1427,32 @@ window.DiscoverManager = (function () {
         }).join('');
     }
 
+    function renderSceneTitle() {
+        const titleEl = document.getElementById('discover-scene-title');
+        if (!titleEl || !state.activeScene) return;
+        const all = state.sceneSongs || [];
+        const convertingCount = all.filter(s => Boolean(s?._converting)).length;
+        const failedCount = all.filter(s => !s?._converting && Boolean(s?._convertFailed || s?.needsConvert)).length;
+        const convertedCount = all.length - convertingCount - failedCount;
+        const isPersonalRoam = state.activeScene.source === 'qishui'
+            && state.activeScene.id === '__qishui_personal__'
+            && Boolean(state.qishuiProfile?.enabled);
+        const prefTag = isPersonalRoam
+            ? `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 text-[11px] font-medium">${state.qishuiPref === 'fresh' ? '尝鲜' : '熟悉'}</span>`
+            : '';
+        const okTag = `<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-medium">成功 ${convertedCount} 首</span>`;
+        const convTag = convertingCount > 0
+            ? `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[11px] font-medium">转源中 ${convertingCount} 首</span>`
+            : '';
+        const failTag = failedCount > 0
+            ? `<span class="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[11px] font-medium">失败 ${failedCount} 首</span>`
+            : '';
+        titleEl.className = 'flex flex-wrap items-center gap-1.5 font-bold text-sm t-text-main';
+        titleEl.innerHTML = `<span>${esc(state.activeScene.name)}</span>${prefTag}${okTag}${convTag}${failTag}`;
+    }
+
     function renderScenePanel() {
         const panel = document.getElementById('discover-scene-panel');
-        const titleEl = document.getElementById('discover-scene-title');
         const listEl = document.getElementById('discover-scene-songs');
         const moreWrap = document.getElementById('discover-scene-more-wrap');
         const moreLabel = document.getElementById('discover-scene-more-label');
@@ -1042,21 +1464,7 @@ window.DiscoverManager = (function () {
         }
         panel.classList.remove('hidden');
         const visibleSongs = getFilteredSceneSongs();
-        const hiddenCount = Math.max(0, state.sceneSongs.length - visibleSongs.length);
-        if (titleEl) {
-            const isPersonalRoam = state.activeScene.source === 'qishui'
-                && state.activeScene.id === '__qishui_personal__'
-                && Boolean(state.qishuiProfile?.enabled);
-            const prefTag = isPersonalRoam
-                ? `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 text-[11px] font-medium">${state.qishuiPref === 'fresh' ? '尝鲜' : '熟悉'}</span>`
-                : '';
-            const okTag = `<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-medium">成功 ${visibleSongs.length} 首</span>`;
-            const failTag = hiddenCount > 0
-                ? `<span class="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[11px] font-medium">失败 ${hiddenCount} 首</span>`
-                : '';
-            titleEl.className = 'flex flex-wrap items-center gap-1.5 font-bold text-sm t-text-main';
-            titleEl.innerHTML = `<span>${esc(state.activeScene.name)}</span>${prefTag}${okTag}${failTag}`;
-        }
+        renderSceneTitle();
         if (state.sceneLoading) {
             if (moreWrap) moreWrap.classList.add('hidden');
             listEl.innerHTML = '<div class="col-span-full py-8 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>正在调频并匹配可播音源...</div>';
@@ -1126,6 +1534,11 @@ window.DiscoverManager = (function () {
         el.className = isGrid
             ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3'
             : 'discover-scroll-rail';
+        if (isSectionLoading('artists')) {
+            if (moreWrap) moreWrap.classList.add('hidden');
+            el.innerHTML = renderCenteredLoading('正在加载热门歌手...');
+            return;
+        }
         const list = (state.overview?.artists || []).filter(a => {
             const src = a.source || 'wy';
             if (!cfg.artistSources.includes(src)) return false;
@@ -1139,37 +1552,124 @@ window.DiscoverManager = (function () {
         el.innerHTML = list.map(a => `
             <div onclick="window.DiscoverManager.openArtist('${esc(a.id)}', '${esc(a.name)}', '${esc(a.source || 'wy')}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-28 sm:w-32'} rounded-2xl t-bg-panel border t-border-main p-2.5 text-center hover:border-emerald-500/50 cursor-pointer relative">
-                <span class="absolute top-2 right-2">${renderSourceTag(a.source || 'wy')}</span>
-                <div class="relative w-20 h-20 mx-auto rounded-full overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800 border t-border-main">
-                    <img src="${esc(a.img || '/music/assets/logo.svg')}" alt="${esc(a.name)}" loading="lazy"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">
+                <div class="relative w-16 h-16 sm:w-20 sm:h-20 mx-auto rounded-full overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800 border t-border-main">
+                    ${renderCoverWithTextFallback(a.img, a.name, '', 240, 240)}
                 </div>
                 <div class="font-bold text-xs t-text-main truncate">${esc(a.name)}</div>
-                <div class="text-[10px] t-text-muted truncate">${a.musicSize ? `${a.musicSize}首` : '热门歌手'}</div>
+                <div class="mt-1 flex items-center justify-center gap-1 text-[10px] t-text-muted min-w-0">
+                    ${renderSourceTag(a.source || 'wy')}
+                    <span class="truncate">${a.musicSize ? `${a.musicSize}首` : '热门歌手'}</span>
+                </div>
             </div>`).join('');
         if (moreWrap) moreWrap.classList.remove('hidden');
         if (moreLabel) moreLabel.textContent = `加载更多歌手（已显示 ${list.length} 位）`;
     }
 
-    const FALLBACK_GRADIENTS = [
-        'from-emerald-600 via-teal-600 to-cyan-700',
-        'from-indigo-600 via-blue-600 to-sky-700',
-        'from-violet-600 via-purple-600 to-fuchsia-700',
-        'from-rose-600 via-pink-600 to-amber-600',
-        'from-slate-700 via-zinc-700 to-neutral-800',
+    const COVER_PALETTES = [
+        ['#059669', '#0e7490', '#34d399'],
+        ['#4f46e5', '#0284c7', '#818cf8'],
+        ['#7c3aed', '#c026d3', '#c084fc'],
+        ['#e11d48', '#d97706', '#fb7185'],
+        ['#0d9488', '#2563eb', '#2dd4bf'],
+        ['#9333ea', '#db2777', '#f472b6'],
+        ['#2563eb', '#4338ca', '#60a5fa'],
+        ['#d97706', '#dc2626', '#fbbf24'],
     ];
 
-    function renderCoverWithTextFallback(imgUrl, title, textClass = 'text-xs px-2') {
-        const text = String(title || '精选').trim();
+    function escapeXml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function wrapCoverTitleLines(text, maxLines = 3, maxUnitsPerLine = 11) {
+        const clean = String(text || '精选').replace(/\s+/g, ' ').trim() || '精选';
+        const unitOf = ch => (ch.charCodeAt(0) > 255 ? 2 : 1.05);
+        const totalUnits = [...clean].reduce((sum, ch) => sum + unitOf(ch), 0);
+        if (totalUnits <= maxUnitsPerLine) return [clean];
+
+        const tokens = /\s/.test(clean) ? clean.split(' ') : [...clean];
+        const joiner = /\s/.test(clean) ? ' ' : '';
+        const lines = [];
+        let cur = '';
+        let curUnits = 0;
+
+        for (const tok of tokens) {
+            const tokUnits = [...tok].reduce((s, c) => s + unitOf(c), 0);
+            const sepUnits = cur && joiner ? 1 : 0;
+            if (cur && curUnits + sepUnits + tokUnits > maxUnitsPerLine) {
+                lines.push(cur);
+                if (lines.length >= maxLines) {
+                    const last = lines[maxLines - 1];
+                    lines[maxLines - 1] = last.length > 1 ? `${last.slice(0, -1)}…` : `${last}…`;
+                    return lines;
+                }
+                cur = tok;
+                curUnits = tokUnits;
+            } else {
+                cur = cur ? `${cur}${joiner}${tok}` : tok;
+                curUnits += sepUnits + tokUnits;
+            }
+        }
+        if (cur) lines.push(cur);
+        return lines.slice(0, maxLines);
+    }
+
+    function buildCoverSvgDataUri(title, width = 300, height = 300) {
+        const text = String(title || '精选').trim() || '精选';
         let hash = 0;
         for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
-        const grad = FALLBACK_GRADIENTS[Math.abs(hash) % FALLBACK_GRADIENTS.length];
-        const fallbackDiv = `<div class="${imgUrl ? 'hidden ' : ''}w-full h-full bg-gradient-to-br ${grad} flex items-center justify-center text-center text-white font-bold leading-snug select-none ${textClass}"><span class="line-clamp-2 drop-shadow-sm">${esc(text)}</span></div>`;
-        if (!imgUrl) return fallbackDiv;
-        return `<img src="${esc(imgUrl)}" alt="${esc(text)}" loading="lazy"
-                     onerror="this.style.display='none'; if (this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');"
-                     class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">${fallbackDiv}`;
+        const absHash = Math.abs(hash);
+        const [c1, c2, c3] = COVER_PALETTES[absHash % COVER_PALETTES.length];
+        const lines = wrapCoverTitleLines(text, height < width ? 2 : 3, height < width ? 14 : 11);
+        const unitOf = ch => (ch.charCodeAt(0) > 255 ? 2 : 1.05);
+        const maxLineUnits = Math.max(4, ...lines.map(l => [...l].reduce((s, c) => s + unitOf(c), 0)));
+        const rawSize = Math.floor((width * 0.78) / (maxLineUnits * 0.56));
+        const maxFont = lines.length === 1 ? Math.round(height * 0.16) : Math.round(height * 0.13);
+        const fontSize = Math.max(18, Math.min(maxFont, rawSize));
+        const lineHeight = Math.round(fontSize * 1.28);
+        const startY = Math.round((height / 2) - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.34);
+
+        const cx1 = 22 + (absHash % 35);
+        const cy1 = 20 + ((absHash >> 3) % 30);
+        const cx2 = 75 + ((absHash >> 5) % 20);
+        const cy2 = 72 + ((absHash >> 7) % 22);
+
+        const tspans = lines.map((line, i) =>
+            `<tspan x="${width / 2}" y="${startY + i * lineHeight}">${escapeXml(line)}</tspan>`
+        ).join('');
+
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">` +
+            `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs>` +
+            `<rect width="${width}" height="${height}" fill="url(#g)"/>` +
+            `<circle cx="${cx1}%" cy="${cy1}%" r="${Math.round(width * 0.36)}" fill="${c3}" fill-opacity="0.18"/>` +
+            `<circle cx="${cx2}%" cy="${cy2}%" r="${Math.round(width * 0.28)}" fill="#ffffff" fill-opacity="0.10"/>` +
+            `<text text-anchor="middle" fill="#ffffff" fill-opacity="0.96" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif" font-weight="700" font-size="${fontSize}">${tspans}</text>` +
+            `</svg>`;
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    }
+
+    function applyCoverFallback(imgEl, width = 300, height = 300) {
+        if (!imgEl) return;
+        imgEl.onerror = null;
+        const title = imgEl.dataset.fallbackTitle || imgEl.alt || '精选';
+        imgEl.src = buildCoverSvgDataUri(title, width, height);
+    }
+
+    function renderCoverWithTextFallback(imgUrl, title, _textClass = '', width = 300, height = 300) {
+        const text = String(title || '精选').trim() || '精选';
+        const src = imgUrl ? String(imgUrl).trim() : '';
+        if (!src) {
+            return `<img src="${buildCoverSvgDataUri(text, width, height)}" alt="${esc(text)}" loading="lazy"
+                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">`;
+        }
+        return `<img src="${esc(src)}" alt="${esc(text)}" loading="lazy"
+                     data-fallback-title="${esc(text)}"
+                     onerror="window.DiscoverManager?.applyCoverFallback(this, ${width}, ${height})"
+                     class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">`;
     }
 
     async function fetchMissingToplistPreviews(items) {
@@ -1212,6 +1712,11 @@ window.DiscoverManager = (function () {
         const moreWrap = document.getElementById('discover-toplists-more-wrap');
         const moreLabel = document.getElementById('discover-toplists-more-label');
         if (!el) return;
+        if (isSectionLoading('toplists')) {
+            if (moreWrap) moreWrap.classList.add('hidden');
+            el.innerHTML = renderCenteredLoading('正在加载榜单速览...');
+            return;
+        }
         const cfg = getDiscoverConfig();
         const all = (state.overview?.toplists || []).filter(t => cfg.toplistSources.includes(t.source || 'wy'));
         const filtered = state.toplistFilter === 'all' ? all : all.filter(t => t.source === state.toplistFilter);
@@ -1279,6 +1784,11 @@ window.DiscoverManager = (function () {
         const moreWrap = document.getElementById('discover-playlists-more-wrap');
         const moreLabel = document.getElementById('discover-playlists-more-label');
         if (!el) return;
+        if (isSectionLoading('playlists')) {
+            if (moreWrap) moreWrap.classList.add('hidden');
+            el.innerHTML = renderCenteredLoading('正在加载精选歌单...');
+            return;
+        }
         const all = state.overview?.playlists || [];
         const list = state.playlistFilter === 'all' ? all : all.filter(p => p.source === state.playlistFilter);
         if (!list.length) {
@@ -1290,9 +1800,7 @@ window.DiscoverManager = (function () {
             <div onclick="window.DiscoverManager.openPlaylist('${esc(pl.source)}', '${esc(pl.id)}', '${esc(pl.name)}')"
                  class="discover-playlist-card group rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-square rounded-xl overflow-hidden mb-2.5 bg-gray-200 dark:bg-gray-800">
-                    <img src="${esc(pl.img || '/music/assets/logo.svg')}" alt="${esc(pl.name)}" loading="lazy"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">
+                    ${renderCoverWithTextFallback(pl.img, pl.name, '', 300, 300)}
                     <span class="absolute top-2 left-2">${renderSourceTag(pl.source)}</span>
                     <div class="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-emerald-500 text-white shadow-lg flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all">
                         <i class="fas fa-play text-xs ml-0.5"></i>
@@ -1316,6 +1824,11 @@ window.DiscoverManager = (function () {
         el.className = isGrid
             ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-3'
             : 'discover-scroll-rail';
+        if (isSectionLoading('albums')) {
+            if (moreWrap) moreWrap.classList.add('hidden');
+            el.innerHTML = renderCenteredLoading('正在加载新碟上架...');
+            return;
+        }
         const all = state.overview?.albums || [];
         const list = state.albumFilter === 'all' ? all : all.filter(a => a.source === state.albumFilter);
         if (!list.length) {
@@ -1327,9 +1840,7 @@ window.DiscoverManager = (function () {
             <div onclick="window.DiscoverManager.openAlbum('${esc(alb.source)}', '${esc(alb.id)}', '${esc(alb.name)}', '${esc(alb.singer || '')}', '${esc(alb.img || '')}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-36 sm:w-44'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-square rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    <img src="${esc(alb.img || '/music/assets/logo.svg')}" alt="${esc(alb.name)}" loading="lazy"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">
+                    ${renderCoverWithTextFallback(alb.img, alb.name, '', 300, 300)}
                     <span class="absolute top-1.5 left-1.5">${renderSourceTag(alb.source)}</span>
                 </div>
                 <div class="font-bold text-xs t-text-main truncate">${esc(alb.name)}</div>
@@ -1364,6 +1875,11 @@ window.DiscoverManager = (function () {
         el.className = isGrid
             ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3'
             : 'discover-scroll-rail';
+        if (isSectionLoading('podcasts')) {
+            if (moreWrap) moreWrap.classList.add('hidden');
+            el.innerHTML = renderCenteredLoading('正在加载精选播客...');
+            return;
+        }
         const list = state.overview?.podcasts || [];
         if (!list.length) {
             if (moreWrap) moreWrap.classList.add('hidden');
@@ -1371,13 +1887,11 @@ window.DiscoverManager = (function () {
             return;
         }
         el.innerHTML = list.map(p => `
-            <div onclick="window.DiscoverManager.openPodcast('${esc(p.name)}', '${esc(p.author || '')}')"
+            <div onclick="window.DiscoverManager.openPodcast('${esc(p.name)}', '${esc(p.author || '')}', '${esc(p.source || 'wy')}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-44 sm:w-52'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-[16/10] rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    <img src="${esc(p.img || '/music/assets/logo.svg')}" alt="${esc(p.name)}" loading="lazy"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">
-                    <span class="absolute top-1.5 left-1.5">${renderSourceTag('wy')}</span>
+                    ${renderCoverWithTextFallback(p.img, p.name, '', 320, 200)}
+                    <span class="absolute top-1.5 left-1.5">${renderSourceTag(p.source || 'wy')}</span>
                 </div>
                 <div class="font-bold text-xs t-text-main line-clamp-2 leading-snug">${esc(p.name)}</div>
                 <div class="text-[10px] t-text-muted truncate mt-1">${esc(p.desc || p.author || '')}</div>
@@ -1393,6 +1907,10 @@ window.DiscoverManager = (function () {
         el.className = isGrid
             ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3'
             : 'discover-scroll-rail';
+        if (isSectionLoading('privateContent')) {
+            el.innerHTML = renderCenteredLoading('正在加载独家放送...');
+            return;
+        }
         const list = state.overview?.privateContent || [];
         if (!list.length) {
             el.innerHTML = '<div class="col-span-full py-6 text-sm t-text-muted">暂无独家放送内容</div>';
@@ -1402,9 +1920,7 @@ window.DiscoverManager = (function () {
             <div onclick="window.DiscoverManager.openPrivateContent(${idx})"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-52 sm:w-60'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-[16/9] rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    <img src="${esc(item.img || '/music/assets/logo.svg')}" alt="${esc(item.name)}" loading="lazy"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">
+                    ${renderCoverWithTextFallback(item.img, item.name, '', 360, 202)}
                     <span class="absolute top-1.5 left-1.5 song-tag t-badge-red border-red-200 dark:border-red-500/30">独家放送</span>
                 </div>
                 <div class="font-bold text-xs t-text-main line-clamp-2 leading-snug">${esc(item.name)}</div>
@@ -1419,7 +1935,7 @@ window.DiscoverManager = (function () {
             count: '20',
             page: String(page || 1),
             convertOrder: cfg.convertOrder.join(','),
-            autoConvert: cfg.autoConvert ? '1' : '0',
+            autoConvert: '0',
         });
         if (String(sceneId) === '__qishui_personal__') {
             params.set('preference', preference || state.qishuiPref);
@@ -1435,14 +1951,17 @@ window.DiscoverManager = (function () {
     async function openScene(source, id, name) {
         if (source === 'tx') {
             window.showInfo?.(`QQ 电台「${name}」正在为你生成同类热歌...`);
-            state.radarMode = 'song';
+            state.customSongSeeds = [];
+            radarMod.setRadarSongInputMode?.('text');
             const input = document.getElementById('discover-radar-song-input');
-            if (input) input.value = name;
+            if (input) input.value = name || '';
+            radarMod.setRadarMode?.('song');
             return generateRadar();
         }
         state.activeScene = { source, id, name };
         state.scenePage = 1;
         state.sceneLoading = true;
+        cancelProgressiveConversion('scene');
         renderScenes();
         syncFilterPills();
         renderScenePanel();
@@ -1454,6 +1973,14 @@ window.DiscoverManager = (function () {
         } finally {
             state.sceneLoading = false;
             renderScenePanel();
+            if (state.sceneSongs.length) {
+                void runProgressiveConversion('scene', state.sceneSongs, {
+                    listRefName: 'scene',
+                    containerId: 'discover-scene-songs',
+                    renderList: renderScenePanel,
+                    updateHeader: renderSceneTitle,
+                });
+            }
         }
     }
 
@@ -1471,6 +1998,12 @@ window.DiscoverManager = (function () {
             const added = dedupeAppend(state.sceneSongs, list);
             renderScenePanel();
             if (added.length) {
+                void runProgressiveConversion('scene', state.sceneSongs, {
+                    listRefName: 'scene',
+                    containerId: 'discover-scene-songs',
+                    renderList: renderScenePanel,
+                    updateHeader: renderSceneTitle,
+                });
                 window.showSuccess?.(`已刷新 ${added.length} 首新曲目`);
             } else {
                 window.showInfo?.('暂无更多不重复的新曲目');
@@ -1493,15 +2026,23 @@ window.DiscoverManager = (function () {
         try {
             state.songsPage += 1;
             const cfg = getDiscoverConfig();
-            const res = await fetch(`/api/music/discover/explore?kind=more_songs&source=${encodeURIComponent(state.songFilter)}&page=${state.songsPage}&appleCountry=${encodeURIComponent(cfg.appleCountry || 'cn')}`, { headers: authHeaders() });
+            const res = await fetch(`/api/music/discover/explore?kind=more_songs&source=${encodeURIComponent(state.songFilter)}&page=${state.songsPage}&appleCountry=${encodeURIComponent(cfg.appleCountry || 'cn')}&autoConvert=0`, { headers: authHeaders() });
             const data = await res.json();
             const targetArr = state.songFilter === 'bili'
                 ? (state.overview.biliSongs = state.overview.biliSongs || [])
                 : (state.overview.songs = state.overview.songs || []);
             const added = dedupeAppend(targetArr, data?.list || []);
             renderSongs();
-            if (added.length) window.showSuccess?.(`已加载 ${added.length} 首新歌`);
-            else window.showInfo?.('暂无更多新歌');
+            if (added.length) {
+                if (state.songFilter !== 'bili') {
+                    void runProgressiveConversion('songs', targetArr, {
+                        listRefName: 'songs',
+                        containerId: 'discover-songs-grid',
+                        renderList: renderSongs,
+                    });
+                }
+                window.showSuccess?.(`已加载 ${added.length} 首新歌`);
+            } else window.showInfo?.('暂无更多新歌');
             return added;
         } catch (err) {
             window.showError?.('加载更多歌曲失败');
@@ -1656,49 +2197,189 @@ window.DiscoverManager = (function () {
         }
     }
 
-    async function openPlaylist(source, id, name) {
+    function renderModalSongs() {
+        const listEl = document.getElementById('discover-modal-songs');
+        if (!listEl) return;
+        const visible = filterPlayableConverted(state.modalSongs);
+        listEl.innerHTML = visible.length
+            ? visible.map((s, i) => renderSongCard(s, i, 'modal')).join('')
+            : '<div class="py-12 text-center t-text-muted text-sm">暂无可显示曲目</div>';
+        attachCardRatings(listEl);
+        syncModalActionButtons();
+    }
+
+    function syncModalActionButtons() {
+        const hideBtn = document.getElementById('discover-modal-hide-unconverted-btn');
+        if (hideBtn) {
+            hideBtn.className = state.hideUnconverted
+                ? 'flex-shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium transition-colors flex items-center gap-1'
+                : 'flex-shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-muted hover:t-text-main transition-colors flex items-center gap-1';
+        }
+        const retryBtn = document.getElementById('discover-modal-retry-failed-btn');
+        if (!retryBtn) return;
+        const songs = Array.isArray(state.modalSongs) ? state.modalSongs : [];
+        let failedCount = 0;
+        let convertingCount = 0;
+        for (const s of songs) {
+            if (!s) continue;
+            if (s._converting) convertingCount++;
+            else if (s._convertFailed) failedCount++;
+        }
+        const icon = retryBtn.querySelector('i');
+        if (icon) icon.classList.toggle('fa-spin', convertingCount > 0);
+        const desktopLabel = document.getElementById('discover-modal-retry-failed-label');
+        const mobileLabel = document.getElementById('discover-modal-retry-failed-mobile-label');
+        if (failedCount > 0) {
+            retryBtn.disabled = false;
+            retryBtn.title = `重试当前列表 ${failedCount} 首转源失败的歌曲`;
+            retryBtn.className = 'flex-shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 text-xs font-medium transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed';
+            if (desktopLabel) desktopLabel.textContent = `重试转源失败 (${failedCount})`;
+            if (mobileLabel) mobileLabel.textContent = `重试(${failedCount})`;
+        } else if (convertingCount > 0) {
+            retryBtn.disabled = true;
+            retryBtn.title = `正在匹配可播音源（剩余 ${convertingCount} 首）...`;
+            retryBtn.className = 'flex-shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 text-xs font-medium transition-colors flex items-center gap-1 cursor-wait';
+            if (desktopLabel) desktopLabel.textContent = `正在转源 (${convertingCount})`;
+            if (mobileLabel) mobileLabel.textContent = '转源中';
+        } else {
+            retryBtn.disabled = true;
+            retryBtn.title = '当前列表暂无转源失败的歌曲';
+            retryBtn.className = 'flex-shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg border t-border-main t-bg-panel hover:border-cyan-500 text-xs font-medium t-text-muted transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed';
+            if (desktopLabel) desktopLabel.textContent = '重试转源失败';
+            if (mobileLabel) mobileLabel.textContent = '重试';
+        }
+    }
+
+    function setModalRefreshLoading(isLoading) {
+        const btn = document.getElementById('discover-modal-refresh-btn');
+        if (!btn) return;
+        btn.disabled = isLoading;
+        const icon = btn.querySelector('i');
+        if (icon) icon.classList.toggle('fa-spin', isLoading);
+    }
+
+    async function retryModalFailedConversions() {
+        const songs = Array.isArray(state.modalSongs) ? state.modalSongs : [];
+        if (songs.some(s => s?._converting)) {
+            window.showInfo?.('当前正在转源中，请稍候');
+            syncModalActionButtons();
+            return;
+        }
+        const failed = songs.filter(songFailedConvert);
+        if (!failed.length) {
+            window.showInfo?.('当前列表暂无转源失败的歌曲');
+            syncModalActionButtons();
+            return;
+        }
+        window.showInfo?.(`开始重试 ${failed.length} 首转源失败的歌曲...`);
+        const res = await runProgressiveConversion('modal', songs, {
+            listRefName: 'modal',
+            containerId: 'discover-modal-songs',
+            renderList: renderModalSongs,
+            updateHeader: syncModalActionButtons,
+            retryFailed: true,
+        });
+        if (!res || res.cancelled) return;
+        if (res.ok > 0) {
+            window.showSuccess?.(`重试完成：成功 ${res.ok} 首${res.fail > 0 ? `，仍失败 ${res.fail} 首` : ''}`);
+        } else if (res.fail > 0) {
+            window.showInfo?.(`重试完成：共 ${res.fail} 首仍未匹配到可播音源`);
+        }
+    }
+
+    async function openModalWithCache(ctx, fetchFn, { loadingText = '正在加载...', errorTitle = '加载失败', retryExpr = '', autoConvert = true, forceRefresh = false } = {}) {
+        const modal = document.getElementById('discover-playlist-modal');
+        const titleEl = document.getElementById('discover-modal-title');
+        const listEl = document.getElementById('discover-modal-songs');
+        if (!modal || !listEl) return;
+        cancelProgressiveConversion('modal');
+        state.modalContext = ctx;
+        state.modalPlaylist = { source: ctx.source, id: ctx.id, name: ctx.name };
+        if (titleEl) titleEl.textContent = ctx.titleText || ctx.name || '列表详情';
+        modal.classList.remove('hidden');
+
+        if (!forceRefresh && modalCache.has(ctx.cacheKey)) {
+            const cached = modalCache.get(ctx.cacheKey);
+            state.modalSongs = Array.isArray(cached?.songs) ? cached.songs : [];
+            for (const s of state.modalSongs) {
+                if (s?._converting) delete s._converting;
+            }
+            renderModalSongs();
+            if (autoConvert && state.modalSongs.some(songNeedsConvert)) {
+                void runProgressiveConversion('modal', state.modalSongs, {
+                    listRefName: 'modal',
+                    containerId: 'discover-modal-songs',
+                    renderList: renderModalSongs,
+                    updateHeader: syncModalActionButtons,
+                });
+            }
+            return;
+        }
+
+        state.modalSongs = [];
+        syncModalActionButtons();
+        setModalRefreshLoading(true);
+        listEl.innerHTML = `<div class="py-12 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>${esc(loadingText)}</div>`;
+        try {
+            const list = await fetchFn();
+            if (state.modalContext?.cacheKey !== ctx.cacheKey) return;
+            state.modalSongs = Array.isArray(list) ? list : [];
+            modalCache.set(ctx.cacheKey, { songs: state.modalSongs, cachedAt: Date.now() });
+            renderModalSongs();
+            if (forceRefresh) window.showSuccess?.('已刷新列表');
+            if (autoConvert && state.modalSongs.length) {
+                void runProgressiveConversion('modal', state.modalSongs, {
+                    listRefName: 'modal',
+                    containerId: 'discover-modal-songs',
+                    renderList: renderModalSongs,
+                    updateHeader: syncModalActionButtons,
+                });
+            }
+        } catch (err) {
+            if (state.modalContext?.cacheKey !== ctx.cacheKey) return;
+            listEl.innerHTML = renderDiscoverError(errorTitle, retryExpr, 'py-12');
+        } finally {
+            setModalRefreshLoading(false);
+        }
+    }
+
+    async function openPlaylist(source, id, name, { forceRefresh = false } = {}) {
         if (source !== 'qishui' && source !== 'ytm' && window.SongListManager?.openDetail) {
             window.switchTab?.('songlist');
             window.SongListManager.openDetail(id, source);
             return;
         }
-        const modal = document.getElementById('discover-playlist-modal');
-        const titleEl = document.getElementById('discover-modal-title');
-        const listEl = document.getElementById('discover-modal-songs');
-        if (!modal || !listEl) return;
-        state.modalPlaylist = { source, id, name };
-        state.modalSongs = [];
-        if (titleEl) titleEl.textContent = name || '歌单详情';
-        listEl.innerHTML = '<div class="py-12 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>正在加载歌单并转换可播音源...</div>';
-        modal.classList.remove('hidden');
-        try {
+        const ctx = {
+            type: 'playlist',
+            source,
+            id,
+            name: name || '歌单详情',
+            titleText: name || '歌单详情',
+            cacheKey: `playlist:${source}:${id}`,
+        };
+        await openModalWithCache(ctx, async () => {
             const cfg = getDiscoverConfig();
             const params = new URLSearchParams({
                 source,
                 id,
                 convertOrder: cfg.convertOrder.join(','),
-                autoConvert: cfg.autoConvert ? '1' : '0',
+                autoConvert: '0',
             });
             const res = await fetch(`/api/music/discover/playlist?${params}`, { headers: authHeaders() });
             const data = await res.json();
-            state.modalSongs = Array.isArray(data?.list) ? data.list : [];
-            listEl.innerHTML = state.modalSongs.length
-                ? state.modalSongs.map((s, i) => renderSongCard(s, i, 'modal')).join('')
-                : '<div class="py-12 text-center t-text-muted text-sm">歌单暂无可显示曲目</div>';
-            attachCardRatings(listEl);
-        } catch (err) {
-            listEl.innerHTML = renderDiscoverError(
-                '获取歌单详情失败',
-                `window.DiscoverManager.openPlaylist('${esc(source)}', '${esc(id)}', '${esc(name)}')`,
-                'py-12'
-            );
-        }
+            return Array.isArray(data?.list) ? data.list : [];
+        }, {
+            loadingText: '正在加载歌单...',
+            errorTitle: '获取歌单详情失败',
+            retryExpr: `window.DiscoverManager.openPlaylist('${esc(source)}', '${esc(id)}', '${esc(name)}', { forceRefresh: true })`,
+            forceRefresh,
+        });
     }
 
-    async function openAlbum(source, id, name, singer, img = '') {
+    async function openAlbum(source, id, name, singer, img = '', { forceRefresh = false } = {}) {
         if (id && ['wy', 'tx', 'kg', 'kw', 'mg'].includes(source) && typeof window.enterAlbum === 'function') {
-            window.searchDetailOrigin = { scope: 'discover', fromDiscover: true };
             window.switchTab?.('search');
+            window.searchDetailOrigin = { scope: 'discover', fromDiscover: true, fromTab: 'discover' };
             void window.enterAlbum(id, source, { name: name || '', singer: singer || '', img: img || '', fromDiscover: true });
             return;
         }
@@ -1707,40 +2388,39 @@ window.DiscoverManager = (function () {
             return;
         }
         const modal = document.getElementById('discover-playlist-modal');
-        const titleEl = document.getElementById('discover-modal-title');
         const listEl = document.getElementById('discover-modal-songs');
         if (!id || !modal || !listEl || !['wy', 'tx', 'apple', 'deezer', 'ytm'].includes(source)) {
             window.switchTab?.('search');
             window.performSearch?.(`${name} ${singer}`.trim(), source);
             return;
         }
-        state.modalPlaylist = { source, id, name: name || '专辑详情' };
-        state.modalSongs = [];
-        if (titleEl) titleEl.textContent = name ? `专辑 · ${name}` : '专辑详情';
-        listEl.innerHTML = '<div class="py-12 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>正在加载专辑曲目...</div>';
-        modal.classList.remove('hidden');
-        try {
+        const ctx = {
+            type: 'album',
+            source,
+            id,
+            name: name || '专辑详情',
+            singer: singer || '',
+            img: img || '',
+            titleText: name ? `专辑 · ${name}` : '专辑详情',
+            cacheKey: `album:${source}:${id}`,
+        };
+        await openModalWithCache(ctx, async () => {
             const cfg = getDiscoverConfig();
-            const params = new URLSearchParams({ kind: 'album_detail', source, id, appleCountry: cfg.appleCountry || 'cn' });
+            const params = new URLSearchParams({ kind: 'album_detail', source, id, appleCountry: cfg.appleCountry || 'cn', autoConvert: '0' });
             const res = await fetch(`/api/music/discover/explore?${params}`, { headers: authHeaders() });
             const data = await res.json();
-            state.modalSongs = Array.isArray(data?.list) ? data.list : [];
-            listEl.innerHTML = state.modalSongs.length
-                ? state.modalSongs.map((s, i) => renderSongCard(s, i, 'modal')).join('')
-                : '<div class="py-12 text-center t-text-muted text-sm">专辑暂无可显示曲目</div>';
-            attachCardRatings(listEl);
-        } catch (err) {
-            listEl.innerHTML = renderDiscoverError(
-                '获取专辑详情失败',
-                `window.DiscoverManager.openAlbum('${esc(source)}', '${esc(id)}', '${esc(name)}', '${esc(singer || '')}')`,
-                'py-12'
-            );
-        }
+            return Array.isArray(data?.list) ? data.list : [];
+        }, {
+            loadingText: '正在加载专辑曲目...',
+            errorTitle: '获取专辑详情失败',
+            retryExpr: `window.DiscoverManager.openAlbum('${esc(source)}', '${esc(id)}', '${esc(name)}', '${esc(singer || '')}', '${esc(img || '')}', { forceRefresh: true })`,
+            forceRefresh,
+        });
     }
 
-    function openPodcast(name) {
+    function openPodcast(name, _author = '', source = 'wy') {
         window.switchTab?.('search');
-        window.performSearch?.(`${name}`.trim(), 'wy');
+        window.performSearch?.(`${name}`.trim(), source || 'wy');
     }
 
     function syncFilterPills() {
@@ -1840,6 +2520,8 @@ window.DiscoverManager = (function () {
                 ? 'px-2.5 md:px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium transition-colors flex items-center gap-1.5'
                 : 'px-2.5 md:px-3 py-1.5 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-muted hover:t-text-main transition-colors flex items-center gap-1.5';
         }
+        syncRetryFailedButton();
+        syncModalActionButtons();
         const qishuiPref = document.getElementById('discover-qishui-pref-btn');
         if (qishuiPref) {
             const isPersonalRoam = state.activeScene?.source === 'qishui' && state.activeScene?.id === '__qishui_personal__';
@@ -1853,10 +2535,10 @@ window.DiscoverManager = (function () {
         const statusChip = document.getElementById('discover-qishui-status-chip');
         if (statusChip) {
             const prof = state.qishuiProfile;
-            if (!prof?.enabled) {
-                statusChip.classList.add('hidden');
-            } else {
-                statusChip.classList.remove('hidden');
+            const showStatusChip = Boolean(prof?.enabled) && (state.sceneFilter === 'all' || state.sceneFilter === 'qishui');
+            statusChip.classList.toggle('hidden', !showStatusChip);
+            statusChip.classList.toggle('inline-flex', showStatusChip);
+            if (showStatusChip) {
                 if (prof.mode === 'account' && prof.account?.id) {
                     const avatarHtml = prof.account.avatar && /^https?:\/\//i.test(prof.account.avatar)
                         ? `<img src="${esc(prof.account.avatar)}" alt="" referrerpolicy="no-referrer" class="w-4 h-4 rounded-full object-cover shrink-0">`
@@ -1908,10 +2590,11 @@ window.DiscoverManager = (function () {
 
         let list = (state.qishuiHub.songs || []).filter(s => {
             if (!s) return false;
-            const isFailed = Boolean(s._convertFailed || s.needsConvert);
+            const isConverting = Boolean(s._converting);
+            const isFailed = !isConverting && Boolean(s._convertFailed || s.needsConvert);
             if (state.hideUnconverted && isFailed && !(hasStatus && f.status.has('failed'))) return false;
             if (hasStatus) {
-                const matchConverted = f.status.has('converted') && !isFailed;
+                const matchConverted = f.status.has('converted') && !isFailed && !isConverting;
                 const matchFailed = f.status.has('failed') && isFailed;
                 if (!matchConverted && !matchFailed) return false;
             }
@@ -2000,6 +2683,8 @@ window.DiscoverManager = (function () {
         syncQishuiHubTabButtons();
         syncQishuiHubFilterUI();
         if (prefWrap) prefWrap.classList.toggle('hidden', state.qishuiHub.tab !== 'roam');
+        const pagesizeWrap = document.getElementById('qishui-hub-pagesize-wrap');
+        if (pagesizeWrap) pagesizeWrap.classList.toggle('hidden', ['search', 'sync'].includes(state.qishuiHub.tab));
         const sizeSel = document.getElementById('qishui-hub-page-size');
         if (sizeSel && sizeSel.value !== state.qishuiHub.pageSize) sizeSel.value = state.qishuiHub.pageSize;
         if (prefBtn) {
@@ -2050,40 +2735,50 @@ window.DiscoverManager = (function () {
         }
     }
 
-    function renderQishuiHubSongs() {
+    function renderQishuiHubTitle() {
         const titleEl = document.getElementById('qishui-hub-songs-title');
+        if (!titleEl) return;
+        const allSongs = state.qishuiHub.songs || [];
+        const visible = getFilteredQishuiHubSongs();
+        const convertingCount = allSongs.filter(s => Boolean(s?._converting)).length;
+        const failedCount = allSongs.filter(s => !s?._converting && Boolean(s?._convertFailed || s?.needsConvert)).length;
+        const convertedCount = allSongs.length - convertingCount - failedCount;
+        const prefTag = state.qishuiHub.tab === 'roam'
+            ? `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 text-[11px] font-medium">${state.qishuiPref === 'fresh' ? '尝鲜' : '熟悉'}</span>`
+            : '';
+        const okTag = `<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-medium">成功 ${convertedCount} 首</span>`;
+        const convTag = convertingCount > 0
+            ? `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 text-[11px] font-medium">转源中 ${convertingCount} 首</span>`
+            : '';
+        const failTag = failedCount > 0
+            ? `<span class="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[11px] font-medium">失败 ${failedCount} 首</span>`
+            : '';
+        const filterTag = visible.length !== allSongs.length
+            ? `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[11px] font-medium">筛选后 ${visible.length} 首</span>`
+            : '';
+        titleEl.innerHTML = `<span>${esc(state.qishuiHub.title || '汽水专栏')}</span>${prefTag}${okTag}${convTag}${failTag}${filterTag}`;
+    }
+
+    function renderQishuiHubSongs() {
         const gridEl = document.getElementById('qishui-hub-songs-grid');
         const moreWrap = document.getElementById('qishui-hub-more-wrap');
         const moreLabel = document.getElementById('qishui-hub-more-label');
         const panel = document.getElementById('qishui-hub-songs-panel');
         if (!gridEl || !panel) return;
 
-        const hideSongsPanel = state.qishuiHub.tab === 'playlists' && !state.qishuiHub.activePlaylist;
+        const hideSongsPanel = (state.qishuiHub.tab === 'playlists' && !state.qishuiHub.activePlaylist)
+            || state.qishuiHub.tab === 'sync'
+            || (state.qishuiHub.tab === 'search' && !state.qishuiHub.loading && !state.qishuiHub.songs.length && !state.qishuiHub.searchHasResult);
         panel.classList.toggle('hidden', hideSongsPanel);
         if (hideSongsPanel) return;
 
         const allSongs = state.qishuiHub.songs || [];
         const visible = getFilteredQishuiHubSongs();
-        const failedCount = allSongs.filter(s => Boolean(s?._convertFailed || s?.needsConvert)).length;
-        const convertedCount = allSongs.length - failedCount;
-
-        if (titleEl) {
-            const prefTag = state.qishuiHub.tab === 'roam'
-                ? `<span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 text-[11px] font-medium">${state.qishuiPref === 'fresh' ? '尝鲜' : '熟悉'}</span>`
-                : '';
-            const okTag = `<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-medium">成功 ${convertedCount} 首</span>`;
-            const failTag = failedCount > 0
-                ? `<span class="px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[11px] font-medium">失败 ${failedCount} 首</span>`
-                : '';
-            const filterTag = visible.length !== allSongs.length
-                ? `<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[11px] font-medium">筛选后 ${visible.length} 首</span>`
-                : '';
-            titleEl.innerHTML = `<span>${esc(state.qishuiHub.title || '汽水专栏')}</span>${prefTag}${okTag}${failTag}${filterTag}`;
-        }
+        renderQishuiHubTitle();
 
         if (state.qishuiHub.loading) {
             if (moreWrap) moreWrap.classList.add('hidden');
-            gridEl.innerHTML = '<div class="col-span-full py-10 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-cyan-500 mr-2"></i>正在拉取汽水数据并匹配可播音源...</div>';
+            gridEl.innerHTML = '<div class="col-span-full py-10 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-cyan-500 mr-2"></i>正在拉取汽水曲目列表...</div>';
             return;
         }
 
@@ -2144,20 +2839,23 @@ window.DiscoverManager = (function () {
         }
         state.qishuiHub.tab = nextTab;
         document.getElementById('qishui-hub-search-bar')?.classList.toggle('hidden', nextTab !== 'search');
+        document.getElementById('qishui-hub-sync-panel')?.classList.toggle('hidden', nextTab !== 'sync');
         renderQishuiHubAccountBar();
 
-        if (nextTab === 'search') {
+        if (nextTab === 'sync') {
+            state.qishuiHub.loading = false;
             renderQishuiHubPlaylists();
             renderQishuiHubSongs();
+            void initQishuiSyncPanel();
             return;
         }
-        const needAccount = ['liked', 'recent', 'playlists'].includes(nextTab);
-        if (needAccount && (!state.qishuiProfile?.enabled || state.qishuiProfile?.mode !== 'account')) {
-            state.qishuiHub.songs = [];
-            state.qishuiHub.playlists = [];
-            state.qishuiHub.activePlaylist = null;
-            state.qishuiHub.hasMore = false;
-            state.qishuiHub.title = nextTab === 'liked' ? '我喜欢（需扫码登录汽水账号）' : (nextTab === 'recent' ? '最近播放（需扫码登录汽水账号）' : '我的歌单（需扫码登录汽水账号）');
+        if (nextTab === 'search') {
+            state.qishuiHub.loading = false;
+            if (!state.qishuiHub.searchHasResult) {
+                state.qishuiHub.songs = [];
+                state.qishuiHub.playlists = [];
+                state.qishuiHub.title = '汽水搜索与分享解析';
+            }
             renderQishuiHubPlaylists();
             renderQishuiHubSongs();
             return;
@@ -2176,11 +2874,12 @@ window.DiscoverManager = (function () {
         state.qishuiHub.activePlaylist = null;
         state.qishuiHub.songs = [];
         if (nextTab === 'playlists') state.qishuiHub.playlists = [];
+        cancelProgressiveConversion('qishuiHub');
         renderQishuiHubPlaylists();
         renderQishuiHubSongs();
 
         const cfg = getDiscoverConfig();
-        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=${cfg.autoConvert ? '1' : '0'}`;
+        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=0`;
         const ps = state.qishuiHub.pageSize || '50';
         const roamCount = ps === 'all' ? 30 : Math.min(Number(ps) || 20, 30);
         const listCountParam = ps === 'all' ? 'count=all' : `count=${encodeURIComponent(ps)}`;
@@ -2189,12 +2888,14 @@ window.DiscoverManager = (function () {
                 state.qishuiHub.title = '汽水私人漫游';
                 const res = await fetch(`/api/music/discover/scene?sceneId=__qishui_personal__&preference=${encodeURIComponent(state.qishuiPref)}&count=${roamCount}&page=1&${convParams}`, { headers: authHeaders() });
                 const data = await res.json();
+                if (state.qishuiHub.tab !== nextTab) return;
                 state.qishuiHub.songs = Array.isArray(data?.list) ? data.list : [];
                 state.qishuiHub.hasMore = true;
             } else if (nextTab === 'liked') {
                 state.qishuiHub.title = '汽水 · 我喜欢的音乐';
                 const res = await fetch(`/api/music/qishui/liked?${listCountParam}&cursor=0&${convParams}`, { headers: authHeaders() });
                 const data = await res.json();
+                if (state.qishuiHub.tab !== nextTab) return;
                 if (!res.ok || !data?.success) throw new Error(data?.message || '获取失败');
                 state.qishuiHub.songs = Array.isArray(data.list) ? data.list : [];
                 state.qishuiHub.cursor = data.nextCursor || '';
@@ -2203,6 +2904,7 @@ window.DiscoverManager = (function () {
                 state.qishuiHub.title = '汽水 · 最近播放';
                 const res = await fetch(`/api/music/qishui/recent?${listCountParam}&${convParams}`, { headers: authHeaders() });
                 const data = await res.json();
+                if (state.qishuiHub.tab !== nextTab) return;
                 if (!res.ok || !data?.success) throw new Error(data?.message || '获取失败');
                 state.qishuiHub.songs = Array.isArray(data.list) ? data.list : [];
                 state.qishuiHub.cursor = data.nextCursor || '';
@@ -2211,29 +2913,44 @@ window.DiscoverManager = (function () {
                 state.qishuiHub.title = '汽水 · 我的歌单';
                 const res = await fetch('/api/music/qishui/playlists', { headers: authHeaders() });
                 const data = await res.json();
+                if (state.qishuiHub.tab !== nextTab) return;
                 if (!res.ok || !data?.success) throw new Error(data?.message || '获取失败');
                 state.qishuiHub.playlists = Array.isArray(data.list) ? data.list : [];
                 state.qishuiHub.hasMore = false;
             }
             state.qishuiHub.loadedKey = key;
         } catch (err) {
-            window.showError?.(err.message || '加载汽水专栏失败');
+            if (state.qishuiHub.tab === nextTab) window.showError?.(err.message || '加载汽水专栏失败');
         } finally {
-            state.qishuiHub.loading = false;
-            renderQishuiHubPlaylists();
-            renderQishuiHubSongs();
+            if (state.qishuiHub.tab === nextTab) {
+                state.qishuiHub.loading = false;
+                renderQishuiHubPlaylists();
+                renderQishuiHubSongs();
+                if (state.qishuiHub.songs.length) {
+                    void runProgressiveConversion('qishuiHub', state.qishuiHub.songs, {
+                        listRefName: 'qishuiHub',
+                        containerId: 'qishui-hub-songs-grid',
+                        renderList: renderQishuiHubSongs,
+                        updateHeader: renderQishuiHubTitle,
+                    });
+                }
+            }
         }
     }
 
     async function openQishuiHubPlaylistImpl(id, ownerId, name) {
-        state.qishuiHub.activePlaylist = { id, ownerId, name };
+        const matchedPl = (state.qishuiHub.playlists || []).find(p => p.id === id);
+        state.qishuiHub.activePlaylist = matchedPl ? { ...matchedPl } : { id, ownerId, name };
+        cancelProgressiveConversion('qishuiHub');
         state.qishuiHub.loading = true;
+        state.qishuiHub.hasMore = false;
+        state.qishuiHub.cursor = '';
         state.qishuiHub.title = `歌单：${name}`;
         state.qishuiHub.songs = [];
         renderQishuiHubPlaylists();
         renderQishuiHubSongs();
         const cfg = getDiscoverConfig();
-        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=${cfg.autoConvert ? '1' : '0'}`;
+        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=0`;
         const ps = state.qishuiHub.pageSize || '50';
         const listCountParam = ps === 'all' ? 'count=all' : `count=${encodeURIComponent(ps)}`;
         try {
@@ -2243,11 +2960,593 @@ window.DiscoverManager = (function () {
             state.qishuiHub.songs = Array.isArray(data.list) ? data.list : [];
             state.qishuiHub.cursor = data.nextCursor || '';
             state.qishuiHub.hasMore = Boolean(data.hasMore);
+            // Backfill playlist cover from first loaded song if missing
+            if (matchedPl && !matchedPl.img) {
+                const firstImg = state.qishuiHub.songs.find(s => s?.img)?.img;
+                if (firstImg) {
+                    matchedPl.img = firstImg;
+                    renderQishuiHubPlaylists();
+                }
+            }
         } catch (err) {
             window.showError?.(err.message || '加载歌单详情失败');
         } finally {
             state.qishuiHub.loading = false;
             renderQishuiHubSongs();
+            if (state.qishuiHub.songs.length) {
+                void runProgressiveConversion('qishuiHub', state.qishuiHub.songs, {
+                    listRefName: 'qishuiHub',
+                    containerId: 'qishui-hub-songs-grid',
+                    renderList: renderQishuiHubSongs,
+                    updateHeader: renderQishuiHubTitle,
+                });
+            }
+        }
+    }
+
+    let _qishuiSyncMatched = [];
+    let _qishuiSyncUnmatched = [];
+    let _qishuiSyncFilter = 'all';
+    let _qishuiSyncChecked = new Set();
+    let _qishuiSyncSourceChecked = new Set();
+    let _qishuiSyncSourceKeyword = '';
+    let _qishuiSyncSourceFilter = 'all';
+    let _qishuiSyncSourceCollapsed = false;
+    let _qishuiSyncResultKeyword = '';
+    let _qishuiSyncImportedMap = new Map();
+    let _qishuiSyncSourceMetaMap = new Map();
+    let _qishuiSyncStep = 1;
+
+    function getSelectedLxSyncSongs() {
+        const lxSel = document.getElementById('qishui-sync-lx-select');
+        const listId = lxSel?.value;
+        const data = window.myPersonalListData || window.currentListData;
+        if (listId === '__love__') return data?.loveList || [];
+        if (listId === '__default__') return data?.defaultList || [];
+        return (data?.userList || []).find(l => l.id === listId)?.list || [];
+    }
+
+    function syncQishuiStepsUI(step = _qishuiSyncStep) {
+        _qishuiSyncStep = step;
+        document.querySelectorAll('#qishui-sync-steps [data-sync-step]').forEach(el => {
+            const s = Number(el.dataset.syncStep);
+            const active = s === step;
+            const done = s < step;
+            el.className = active
+                ? 'px-2.5 py-1 rounded-full font-semibold bg-cyan-500 text-white shadow-sm'
+                : (done
+                    ? 'px-2.5 py-1 rounded-full font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30'
+                    : 'px-2.5 py-1 rounded-full font-medium t-bg-main t-text-muted border t-border-main');
+        });
+    }
+
+    function normalizeQishuiCompareText(str) {
+        return String(str || '').toLowerCase().replace(/[（(\[【].*?[）)\]】]/g, '').replace(/[\s\-_·.,，!！?？'"]/g, '').trim();
+    }
+
+    function isExactQishuiMatch(m) {
+        if (!m?.sourceSong || !m?.qishuiSong) return false;
+        return normalizeQishuiCompareText(m.sourceSong.name) === normalizeQishuiCompareText(m.qishuiSong.name);
+    }
+
+    function getQishuiSyncFilteredSourceItems(songs) {
+        const kw = _qishuiSyncSourceKeyword.trim().toLowerCase();
+        return songs
+            .map((song, idx) => ({ song, idx }))
+            .filter(({ song }) => {
+                if (_qishuiSyncSourceFilter !== 'all' && (song.source || 'other') !== _qishuiSyncSourceFilter) return false;
+                if (!kw) return true;
+                const text = `${song.name || ''} ${song.singer || ''} ${song.albumName || ''}`.toLowerCase();
+                return text.includes(kw);
+            });
+    }
+
+    function renderQishuiSyncSourceBox() {
+        const box = document.getElementById('qishui-sync-source-box');
+        const metaEl = document.getElementById('qishui-sync-lx-meta');
+        if (!box) return;
+        const songs = getSelectedLxSyncSongs();
+        if (metaEl) {
+            metaEl.textContent = songs.length ? `共 ${songs.length} 首曲目` : '空歌单';
+        }
+        if (!songs.length) {
+            box.innerHTML = '<div class="py-6 text-center text-xs t-text-muted">所选本地歌单暂无歌曲，请先收藏或添加曲目</div>';
+            return;
+        }
+
+        const sourceCounts = new Map();
+        for (const s of songs) {
+            const src = s?.source || 'other';
+            sourceCounts.set(src, (sourceCounts.get(src) || 0) + 1);
+        }
+        const filtered = getQishuiSyncFilteredSourceItems(songs);
+        const batchCount = Math.ceil(songs.length / 100);
+        const selectedCount = _qishuiSyncSourceChecked.size;
+
+        const srcChipCls = (src) => _qishuiSyncSourceFilter === src
+            ? 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500 text-white'
+            : 'px-2 py-0.5 rounded-full text-[11px] t-bg-panel border t-border-main t-text-muted hover:border-emerald-500';
+
+        box.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span class="font-bold t-text-main flex items-center gap-1.5">
+                        <i class="fas fa-list-check text-emerald-500"></i>
+                        歌单曲目预览
+                    </span>
+                    <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 font-semibold">共 ${songs.length} 首</span>
+                    <span class="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 font-semibold">已选 ${selectedCount} 首${selectedCount > 100 ? '（本次将匹配前 100 首）' : ''}</span>
+                    ${[...sourceCounts.entries()].map(([src, cnt]) => `
+                        <button type="button" onclick="window.DiscoverManager?.setQishuiSyncSourceFilter('${esc(src)}')" class="${srcChipCls(src)}">
+                            ${esc(SOURCE_NAMES[src] || src)} ${cnt}
+                        </button>`).join('')}
+                    ${_qishuiSyncSourceFilter !== 'all' ? `<button type="button" onclick="window.DiscoverManager?.setQishuiSyncSourceFilter('all')" class="text-[11px] text-cyan-500 hover:underline ml-0.5">重置来源</button>` : ''}
+                </div>
+                <button type="button" onclick="window.DiscoverManager?.toggleQishuiSyncSourceCollapsed()"
+                    class="px-2.5 py-1 rounded-lg border t-border-main t-bg-panel text-[11px] t-text-muted hover:text-cyan-500 hover:border-cyan-500 transition-colors">
+                    <i class="fas fa-chevron-${_qishuiSyncSourceCollapsed ? 'down' : 'up'} mr-1"></i>${_qishuiSyncSourceCollapsed ? '展开曲目列表' : '收起列表'}
+                </button>
+            </div>
+            ${_qishuiSyncSourceCollapsed ? '' : `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="relative flex-1 min-w-[180px] max-w-xs">
+                    <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] t-text-muted"></i>
+                    <input type="text" id="qishui-sync-source-search" value="${esc(_qishuiSyncSourceKeyword)}"
+                        oninput="window.DiscoverManager?.onQishuiSyncSourceSearch(this.value)"
+                        placeholder="搜索歌单内歌名 / 歌手..."
+                        class="w-full pl-7 pr-2.5 py-1.5 rounded-lg border t-border-main t-bg-panel text-xs t-text-main focus:outline-none focus:border-cyan-500">
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    ${batchCount > 1 ? Array.from({ length: batchCount }, (_, bi) => {
+            const start = bi * 100 + 1;
+            const end = Math.min((bi + 1) * 100, songs.length);
+            return `<button type="button" onclick="window.DiscoverManager?.selectQishuiSyncSourceBatch(${bi})"
+                            class="px-2 py-1 rounded-lg border t-border-main t-bg-panel t-text-main hover:border-cyan-500 hover:text-cyan-500">第 ${start}~${end} 首</button>`;
+        }).join('') : `<button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSourceSelect('all')" class="px-2 py-1 rounded-lg border t-border-main t-bg-panel t-text-main hover:border-cyan-500">全选当前</button>`}
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSourceSelect('invert')" class="px-2 py-1 rounded-lg border t-border-main t-bg-panel t-text-main hover:border-cyan-500">反选</button>
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSourceSelect('none')" class="px-2 py-1 rounded-lg border t-border-main t-bg-panel t-text-muted hover:border-rose-500">清空</button>
+                </div>
+            </div>
+            <div class="max-h-64 overflow-y-auto space-y-1.5 pr-1">
+                ${filtered.length ? filtered.map(({ song, idx }) => {
+            const checked = _qishuiSyncSourceChecked.has(idx);
+            const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(song) : '') || song.img || song.meta?.picUrl || '';
+            return `
+                    <label class="flex items-center gap-2.5 p-2 rounded-xl border transition-colors cursor-pointer ${checked ? 't-bg-panel border-cyan-500/40' : 't-bg-panel/60 t-border-main opacity-75 hover:opacity-100'}">
+                        <input type="checkbox" class="accent-cyan-500 shrink-0" ${checked ? 'checked' : ''}
+                            onchange="window.DiscoverManager?.toggleQishuiSyncSourceItem(${idx}, this.checked)">
+                        <span class="w-6 text-center font-mono text-[10px] t-text-muted shrink-0">${idx + 1}</span>
+                        ${img
+                    ? `<img src="${esc(img)}" alt="" onerror="this.style.display='none'" class="w-8 h-8 rounded-lg object-cover shrink-0 bg-gray-200 dark:bg-gray-800">`
+                    : `<span class="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-500 flex items-center justify-center shrink-0 text-xs"><i class="fas fa-music"></i></span>`}
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="font-medium text-xs t-text-main truncate">${esc(song.name || '未知歌曲')}</span>
+                                ${song.source ? renderSourceTag(song.source) : ''}
+                            </div>
+                            <div class="text-[11px] t-text-muted truncate">${esc(song.singer || '未知歌手')}${song.albumName ? ` · ${esc(song.albumName)}` : ''}</div>
+                        </div>
+                        ${song.interval ? `<span class="px-1.5 py-0.5 rounded bg-slate-500/10 text-[10px] font-mono t-text-muted shrink-0">${esc(song.interval)}</span>` : ''}
+                    </label>`;
+        }).join('') : '<div class="py-6 text-center text-xs t-text-muted">当前筛选下没有匹配的曲目</div>'}
+            </div>`}
+        `;
+    }
+
+    function updateQishuiSyncSourcePreview() {
+        const previewEl = document.getElementById('qishui-sync-source-preview');
+        const matchBtn = document.getElementById('qishui-sync-match-btn');
+        const songs = getSelectedLxSyncSongs();
+        const selectedCount = _qishuiSyncSourceChecked.size;
+        const willMatch = Math.min(selectedCount, 100);
+        if (previewEl) {
+            if (!songs.length) {
+                previewEl.textContent = '所选本地歌单暂无歌曲';
+            } else if (!selectedCount) {
+                previewEl.innerHTML = `当前歌单共 <b>${songs.length}</b> 首，请至少勾选 1 首歌曲进行匹配`;
+            } else {
+                previewEl.innerHTML = `当前歌单共 <b>${songs.length}</b> 首，已勾选 <b>${selectedCount}</b> 首${selectedCount > 100 ? '（受单次接口限制，本次将匹配勾选的前 <b>100</b> 首）' : ''}`;
+            }
+        }
+        if (matchBtn) {
+            matchBtn.disabled = willMatch === 0;
+            matchBtn.innerHTML = willMatch > 0
+                ? `<i class="fas fa-wand-magic-sparkles mr-1"></i>开始匹配汽水曲库（${willMatch} 首）`
+                : '<i class="fas fa-wand-magic-sparkles mr-1"></i>开始匹配汽水曲库';
+        }
+        renderQishuiSyncSourceBox();
+    }
+
+    function resetQishuiSyncSourceSelection() {
+        const songs = getSelectedLxSyncSongs();
+        _qishuiSyncSourceChecked = new Set();
+        const limit = Math.min(songs.length, 100);
+        for (let i = 0; i < limit; i++) _qishuiSyncSourceChecked.add(i);
+        _qishuiSyncSourceKeyword = '';
+        _qishuiSyncSourceFilter = 'all';
+        _qishuiSyncSourceCollapsed = false;
+        updateQishuiSyncSourcePreview();
+    }
+
+    function updateQishuiSyncConfirmLabel() {
+        const confirmBtn = document.getElementById('qishui-sync-confirm-btn');
+        const countBadge = document.getElementById('qishui-sync-checked-count');
+        const targetBadge = document.getElementById('qishui-sync-target-badge');
+        const targetSel = document.getElementById('qishui-sync-target-select');
+        const targetName = targetSel?.selectedOptions?.[0]?.textContent?.trim() || '汽水歌单';
+        const cnt = _qishuiSyncChecked.size;
+        if (countBadge) countBadge.textContent = `已勾选待写入 ${cnt} 首`;
+        if (targetBadge) targetBadge.textContent = targetName;
+        const confirmBtns = [confirmBtn, document.getElementById('qishui-sync-footer-confirm-btn')].filter(Boolean);
+        for (const btn of confirmBtns) {
+            btn.classList.toggle('hidden', !_qishuiSyncMatched.length);
+            btn.disabled = cnt === 0;
+            btn.innerHTML = `<i class="fas fa-check mr-1"></i>确认将 ${cnt} 首加入「${esc(targetName)}」`;
+        }
+    }
+
+    function renderQishuiSyncResult() {
+        const resBox = document.getElementById('qishui-sync-result');
+        if (!resBox) return;
+        resBox.classList.remove('hidden');
+        syncQishuiStepsUI(3);
+        const filterBtnCls = (f) => _qishuiSyncFilter === f
+            ? 'px-2.5 py-1 rounded-lg bg-cyan-500 text-white text-[11px] font-semibold shadow-sm'
+            : 'px-2.5 py-1 rounded-lg t-bg-main border t-border-main t-text-muted hover:border-cyan-500 text-[11px]';
+
+        const totalAttempted = _qishuiSyncMatched.length + _qishuiSyncUnmatched.length;
+        const matchRate = totalAttempted ? Math.round((_qishuiSyncMatched.length / totalAttempted) * 100) : 0;
+        const exactCount = _qishuiSyncMatched.filter(isExactQishuiMatch).length;
+        const importedCount = _qishuiSyncMatched.filter(m => (_qishuiSyncImportedMap.get(m.qishuiSong?.songId)?.size || 0) > 0).length;
+        const kw = _qishuiSyncResultKeyword.trim().toLowerCase();
+
+        const matchedRows = _qishuiSyncMatched
+            .map((m, idx) => ({ m, idx, exact: isExactQishuiMatch(m), importedTo: _qishuiSyncImportedMap.get(m.qishuiSong?.songId) }))
+            .filter(({ m, exact, importedTo }) => {
+                if (_qishuiSyncFilter === 'unmatched') return false;
+                if (_qishuiSyncFilter === 'exact' && !exact) return false;
+                if (_qishuiSyncFilter === 'pending' && importedTo && importedTo.size > 0) return false;
+                if (!kw) return true;
+                const text = `${m.sourceSong?.name || ''} ${m.sourceSong?.singer || ''} ${m.qishuiSong?.name || ''} ${m.qishuiSong?.singer || ''}`.toLowerCase();
+                return text.includes(kw);
+            });
+
+        const unmatchedRows = (_qishuiSyncFilter === 'all' || _qishuiSyncFilter === 'unmatched')
+            ? _qishuiSyncUnmatched.filter(u => {
+                if (!kw) return true;
+                return `${u.name || ''} ${u.singer || ''}`.toLowerCase().includes(kw);
+            })
+            : [];
+
+        const targetSel = document.getElementById('qishui-sync-target-select');
+        const targetOptionsHtml = targetSel ? targetSel.innerHTML : '';
+        const targetValue = targetSel?.value || '';
+
+        resBox.innerHTML = `
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+                    <span class="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25">匹配成功 ${_qishuiSyncMatched.length} 首</span>
+                    <span class="px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-500 border border-rose-500/25">未匹配 ${_qishuiSyncUnmatched.length} 首</span>
+                    <span class="px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25">匹配率 ${matchRate}%</span>
+                    <span id="qishui-sync-checked-count" class="px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/25">已勾选待写入 ${_qishuiSyncChecked.size} 首</span>
+                    ${importedCount ? `<span class="px-2.5 py-0.5 rounded-full bg-emerald-500 text-white">已写入 ${importedCount} 首</span>` : ''}
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="window.DiscoverManager?.setQishuiSyncFilter('all')" class="${filterBtnCls('all')}">全部 (${totalAttempted})</button>
+                    <button type="button" onclick="window.DiscoverManager?.setQishuiSyncFilter('matched')" class="${filterBtnCls('matched')}">仅成功 (${_qishuiSyncMatched.length})</button>
+                    <button type="button" onclick="window.DiscoverManager?.setQishuiSyncFilter('exact')" class="${filterBtnCls('exact')}">精准匹配 (${exactCount})</button>
+                    <button type="button" onclick="window.DiscoverManager?.setQishuiSyncFilter('pending')" class="${filterBtnCls('pending')}">未写入</button>
+                    <button type="button" onclick="window.DiscoverManager?.setQishuiSyncFilter('unmatched')" class="${filterBtnCls('unmatched')}">未匹配 (${_qishuiSyncUnmatched.length})</button>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="relative flex-1 min-w-[180px] max-w-xs">
+                    <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] t-text-muted"></i>
+                    <input type="text" id="qishui-sync-result-search" value="${esc(_qishuiSyncResultKeyword)}"
+                        oninput="window.DiscoverManager?.onQishuiSyncResultSearch(this.value)"
+                        placeholder="在转换结果中搜索歌名 / 歌手..."
+                        class="w-full pl-7 pr-2.5 py-1.5 rounded-lg border t-border-main t-bg-main text-xs t-text-main focus:outline-none focus:border-cyan-500">
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSelect('all')" class="px-2.5 py-1 rounded-lg border t-border-main t-bg-main text-[11px] t-text-main hover:border-cyan-500">全选成功</button>
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSelect('exact')" class="px-2.5 py-1 rounded-lg border t-border-main t-bg-main text-[11px] text-emerald-600 dark:text-emerald-300 hover:border-emerald-500">仅选精准</button>
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSelect('pending')" class="px-2.5 py-1 rounded-lg border t-border-main t-bg-main text-[11px] t-text-main hover:border-cyan-500">仅选未写入</button>
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSelect('invert')" class="px-2.5 py-1 rounded-lg border t-border-main t-bg-main text-[11px] t-text-main hover:border-cyan-500">反选</button>
+                    <button type="button" onclick="window.DiscoverManager?.batchQishuiSyncSelect('none')" class="px-2.5 py-1 rounded-lg border t-border-main t-bg-main text-[11px] t-text-muted hover:border-rose-500">清空</button>
+                </div>
+            </div>
+
+            <div class="max-h-96 overflow-y-auto space-y-1.5 text-xs pr-1">
+                ${matchedRows.map(({ m, idx, exact, importedTo }) => {
+            const meta = _qishuiSyncSourceMetaMap.get(String(m.sourceSong?.id || `${m.sourceSong?.name}::${m.sourceSong?.singer}`)) || {};
+            const srcBadge = meta.source ? renderSourceTag(meta.source) : '';
+            const importedTags = importedTo && importedTo.size
+                ? [...importedTo].map(pl => `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">已加入「${esc(pl)}」</span>`).join('')
+                : '';
+            const checked = _qishuiSyncChecked.has(idx);
+            return `
+                    <label class="flex items-center gap-2.5 p-2.5 rounded-xl border transition-colors cursor-pointer ${checked ? 't-bg-main border-cyan-500/50 shadow-sm' : 't-bg-main/60 t-border-main hover:border-cyan-500/30'}">
+                        <input type="checkbox" class="qishui-sync-chk accent-cyan-500 shrink-0" data-idx="${idx}" ${checked ? 'checked' : ''}
+                            onchange="window.DiscoverManager?.toggleQishuiSyncItem(${idx}, this.checked)">
+                        <div class="min-w-0 flex-1 grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2 items-center">
+                            <div class="min-w-0 space-y-0.5">
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                    ${srcBadge}
+                                    <span class="truncate font-semibold t-text-main" title="${esc(m.sourceSong.name)}">${esc(m.sourceSong.name)}</span>
+                                    ${meta.interval ? `<span class="px-1.5 py-0.5 rounded bg-slate-500/10 text-[10px] font-mono t-text-muted shrink-0">${esc(meta.interval)}</span>` : ''}
+                                </div>
+                                <div class="text-[11px] t-text-muted truncate">${esc(m.sourceSong.singer || '未知歌手')}${meta.albumName ? ` · ${esc(meta.albumName)}` : ''}</div>
+                            </div>
+                            <div class="flex items-center gap-1.5 justify-start md:justify-center">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${exact ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'}">
+                                    ${exact ? '精准匹配' : '相似匹配'}
+                                </span>
+                                <i class="fas fa-arrow-right text-[10px] text-cyan-500 shrink-0"></i>
+                            </div>
+                            <div class="flex items-center gap-2 min-w-0">
+                                <img src="${esc(m.qishuiSong.img || '/music/assets/logo.svg')}" alt="" referrerpolicy="no-referrer"
+                                    onerror="this.src='/music/assets/logo.svg'" class="w-9 h-9 rounded-lg object-cover shrink-0 bg-gray-200 dark:bg-gray-800">
+                                <div class="min-w-0 flex-1 space-y-0.5">
+                                    <div class="flex items-center gap-1.5 min-w-0">
+                                        <span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30 shrink-0">汽水</span>
+                                        <span class="font-semibold text-cyan-600 dark:text-cyan-300 truncate">${esc(m.qishuiSong.name)}</span>
+                                        ${m.qishuiSong.interval ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/10 text-[10px] font-mono text-cyan-600 dark:text-cyan-300 shrink-0">${esc(m.qishuiSong.interval)}</span>` : ''}
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-1.5 text-[11px] t-text-muted">
+                                        <span class="truncate">${esc(m.qishuiSong.singer || '未知歌手')}${m.qishuiSong.albumName ? ` · ${esc(m.qishuiSong.albumName)}` : ''}</span>
+                                        ${importedTags}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </label>`;
+        }).join('')}
+                ${unmatchedRows.map(u => {
+            const meta = _qishuiSyncSourceMetaMap.get(String(u.id || `${u.name}::${u.singer}`)) || {};
+            const q = `${u.name || ''} ${u.singer || ''}`.trim();
+            return `
+                    <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-rose-500/5 border border-rose-500/20">
+                        <div class="flex items-center gap-2 min-w-0 flex-1">
+                            <span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-500 text-[10px] font-semibold shrink-0">未匹配</span>
+                            ${meta.source ? renderSourceTag(meta.source) : ''}
+                            <span class="truncate text-rose-600 dark:text-rose-300 font-medium">${esc(u.name)}</span>
+                            <span class="truncate text-[11px] t-text-muted">- ${esc(u.singer || '未知')}</span>
+                        </div>
+                        <button type="button" onclick="window.DiscoverManager?.searchQishuiSyncUnmatched('${esc(q)}')"
+                            class="px-2.5 py-1 rounded-lg border border-rose-500/30 text-[11px] text-rose-500 hover:bg-rose-500/10 shrink-0">
+                            <i class="fas fa-magnifying-glass mr-1"></i>去汽水搜原曲
+                        </button>
+                    </div>`;
+        }).join('')}
+                ${!matchedRows.length && !unmatchedRows.length ? '<div class="py-8 text-center t-text-muted text-xs">当前筛选条件下暂无结果</div>' : ''}
+            </div>
+
+            ${_qishuiSyncMatched.length ? `
+            <div class="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/25">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="font-semibold t-text-main">目标汽水歌单：</span>
+                    <select onchange="window.DiscoverManager?.syncQishuiTargetFromFooter(this.value)" class="lm-select text-xs py-1">
+                        ${targetOptionsHtml}
+                    </select>
+                    <span class="text-[11px] t-text-muted">可分批勾选不同歌曲写入不同歌单</span>
+                </div>
+                <button type="button" id="qishui-sync-footer-confirm-btn"
+                    onclick="window.DiscoverManager?.confirmQishuiSyncAdd()"
+                    class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                    <i class="fas fa-check mr-1"></i>确认加入目标汽水歌单
+                </button>
+            </div>` : ''}
+        `;
+        const footerSel = resBox.querySelector('select[onchange*="syncQishuiTargetFromFooter"]');
+        if (footerSel && targetValue) footerSel.value = targetValue;
+        updateQishuiSyncConfirmLabel();
+    }
+
+    async function loadQishuiSyncTargetPlaylists(preserveValue = '') {
+        const targetSel = document.getElementById('qishui-sync-target-select');
+        if (!targetSel) return;
+        if (!state.qishuiProfile?.enabled || state.qishuiProfile?.mode !== 'account') {
+            targetSel.innerHTML = '<option value="">请先扫码登录汽水账号</option>';
+            return;
+        }
+        try {
+            const res = await fetch('/api/music/qishui/playlists', { headers: authHeaders() });
+            const data = await res.json();
+            if (res.ok && data?.success) state.qishuiHub.playlists = data.list || [];
+        } catch (_) { }
+        const editable = (state.qishuiHub.playlists || []).filter(p => p.isOwned || p.isLiked);
+        targetSel.innerHTML = editable.length
+            ? editable.map(p => `<option value="${esc(p.id)}" data-liked="${p.isLiked ? '1' : '0'}">${esc(p.name)}${p.isLiked ? ' (我喜欢)' : ' (自建)'}${p.total ? ` · ${p.total}首` : ''}</option>`).join('')
+            : '<option value="">暂无可写入的自建汽水歌单</option>';
+        if (preserveValue && editable.some(p => String(p.id) === String(preserveValue))) {
+            targetSel.value = preserveValue;
+        }
+        updateQishuiSyncConfirmLabel();
+    }
+
+    async function initQishuiSyncPanel() {
+        const lxSel = document.getElementById('qishui-sync-lx-select');
+        const targetSel = document.getElementById('qishui-sync-target-select');
+        const resBox = document.getElementById('qishui-sync-result');
+        const confirmBtn = document.getElementById('qishui-sync-confirm-btn');
+        if (resBox) resBox.classList.add('hidden');
+        if (confirmBtn) confirmBtn.classList.add('hidden');
+        _qishuiSyncMatched = [];
+        _qishuiSyncUnmatched = [];
+        _qishuiSyncChecked = new Set();
+        _qishuiSyncImportedMap = new Map();
+        _qishuiSyncResultKeyword = '';
+        syncQishuiStepsUI(1);
+
+        if (lxSel) {
+            const data = window.myPersonalListData || window.currentListData;
+            const lists = [];
+            if (data?.loveList?.length) lists.push({ id: '__love__', name: `我的喜爱 (${data.loveList.length} 首)`, songs: data.loveList });
+            if (data?.defaultList?.length) lists.push({ id: '__default__', name: `试听列表 (${data.defaultList.length} 首)`, songs: data.defaultList });
+            for (const ul of data?.userList || []) {
+                lists.push({ id: ul.id, name: `${ul.name} (${(ul.list || []).length} 首)`, songs: ul.list || [] });
+            }
+            lxSel.innerHTML = lists.length
+                ? lists.map(l => `<option value="${esc(l.id)}">${esc(l.name)}</option>`).join('')
+                : '<option value="">暂无本地歌单</option>';
+        }
+        resetQishuiSyncSourceSelection();
+
+        if (targetSel) {
+            if (!state.qishuiProfile?.enabled || state.qishuiProfile?.mode !== 'account') {
+                targetSel.innerHTML = '<option value="">请先扫码登录汽水账号</option>';
+                return;
+            }
+            if (!state.qishuiHub.playlists?.length) {
+                await loadQishuiSyncTargetPlaylists();
+            } else {
+                const editable = (state.qishuiHub.playlists || []).filter(p => p.isOwned || p.isLiked);
+                targetSel.innerHTML = editable.length
+                    ? editable.map(p => `<option value="${esc(p.id)}" data-liked="${p.isLiked ? '1' : '0'}">${esc(p.name)}${p.isLiked ? ' (我喜欢)' : ' (自建)'}${p.total ? ` · ${p.total}首` : ''}</option>`).join('')
+                    : '<option value="">暂无可写入的自建汽水歌单</option>';
+                updateQishuiSyncConfirmLabel();
+            }
+        }
+    }
+
+    async function runQishuiSyncMatchImpl() {
+        const matchBtn = document.getElementById('qishui-sync-match-btn');
+        const resBox = document.getElementById('qishui-sync-result');
+        if (!state.qishuiProfile?.enabled || state.qishuiProfile?.mode !== 'account') {
+            window.showError?.('请先扫码登录汽水账号');
+            return;
+        }
+        const allSongs = getSelectedLxSyncSongs();
+        if (!allSongs.length) {
+            window.showInfo?.('所选 lx 歌单为空');
+            return;
+        }
+        const selectedSongs = [..._qishuiSyncSourceChecked]
+            .sort((a, b) => a - b)
+            .map(idx => allSongs[idx])
+            .filter(Boolean);
+        if (!selectedSongs.length) {
+            window.showInfo?.('请先在上方列表中勾选至少一首歌曲');
+            return;
+        }
+        const batchSongs = selectedSongs.slice(0, 100);
+        _qishuiSyncSourceMetaMap = new Map();
+        for (const s of batchSongs) {
+            const key = String(s.id || `${s.name}::${s.singer}`);
+            _qishuiSyncSourceMetaMap.set(key, {
+                source: s.source || '',
+                albumName: s.albumName || '',
+                interval: s.interval || '',
+            });
+        }
+        syncQishuiStepsUI(2);
+        if (matchBtn) { matchBtn.disabled = true; matchBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-1"></i>正在匹配汽水曲库...'; }
+        if (resBox) {
+            resBox.classList.remove('hidden');
+            resBox.innerHTML = renderCenteredLoading(`正在并发匹配 ${batchSongs.length} 首歌曲到汽水曲库，请稍候...`);
+        }
+        try {
+            const payloadSongs = batchSongs.map(s => ({ id: s.id, name: s.name, singer: s.singer, interval: s.interval }));
+            const res = await fetch('/api/music/qishui/match', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ songs: payloadSongs }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json?.success) throw new Error(json?.message || '匹配失败');
+            _qishuiSyncMatched = json.matched || [];
+            _qishuiSyncUnmatched = json.unmatched || [];
+            _qishuiSyncFilter = 'all';
+            _qishuiSyncResultKeyword = '';
+            _qishuiSyncChecked = new Set(_qishuiSyncMatched.map((_, i) => i));
+            _qishuiSyncSourceCollapsed = true;
+            renderQishuiSyncSourceBox();
+            renderQishuiSyncResult();
+        } catch (err) {
+            syncQishuiStepsUI(1);
+            if (resBox) resBox.innerHTML = renderDiscoverError(err.message || '匹配汽水曲库失败', 'window.DiscoverManager?.runQishuiSyncMatch()', 'py-8');
+            window.showError?.(err.message || '匹配汽水曲库失败');
+        } finally {
+            if (matchBtn) {
+                matchBtn.disabled = false;
+                updateQishuiSyncSourcePreview();
+            }
+        }
+    }
+
+    async function confirmQishuiSyncAddImpl() {
+        const targetSel = document.getElementById('qishui-sync-target-select');
+        const confirmBtn = document.getElementById('qishui-sync-confirm-btn');
+        const footerBtn = document.getElementById('qishui-sync-footer-confirm-btn');
+        const playlistId = targetSel?.value;
+        const targetName = targetSel?.selectedOptions?.[0]?.textContent?.replace(/\s*\((我喜欢|自建)\).*$/, '').trim() || '汽水歌单';
+        const isLiked = targetSel?.selectedOptions?.[0]?.dataset?.liked === '1';
+        if (!playlistId) {
+            window.showError?.('请选择目标汽水歌单');
+            return;
+        }
+        const selectedEntries = [..._qishuiSyncChecked]
+            .map(idx => ({ idx, songId: _qishuiSyncMatched[idx]?.qishuiSong?.songId }))
+            .filter(item => Boolean(item.songId));
+        const selectedIds = selectedEntries.map(item => item.songId);
+        if (!selectedIds.length) {
+            window.showInfo?.('请至少勾选一首歌曲');
+            return;
+        }
+        for (const btn of [confirmBtn, footerBtn]) {
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-circle-notch fa-spin mr-1"></i>正在写入汽水歌单...';
+            }
+        }
+        try {
+            for (let i = 0; i < selectedIds.length; i += 50) {
+                const chunk = selectedIds.slice(i, i + 50);
+                const res = await fetch('/api/music/qishui/playlist/edit', {
+                    method: 'POST',
+                    headers: authHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ playlistId, trackIds: chunk, operation: 'add', isLiked }),
+                });
+                const json = await res.json();
+                if (!res.ok || !json?.success) throw new Error(json?.message || '写入失败');
+            }
+            for (const { idx, songId } of selectedEntries) {
+                if (!_qishuiSyncImportedMap.has(songId)) _qishuiSyncImportedMap.set(songId, new Set());
+                _qishuiSyncImportedMap.get(songId).add(targetName);
+                _qishuiSyncChecked.delete(idx);
+            }
+            window.showSuccess?.(`已成功将 ${selectedIds.length} 首歌曲加入「${targetName}」`);
+            state.qishuiHub.loadedKey = '';
+            renderQishuiSyncResult();
+        } catch (err) {
+            window.showError?.(err.message || '加入汽水歌单失败');
+        } finally {
+            updateQishuiSyncConfirmLabel();
+        }
+    }
+
+    async function removeFromQishuiPlaylistImpl(idx) {
+        const visible = filterPlayableConverted(state.qishuiHub.songs);
+        const song = visible[idx];
+        if (!song) return;
+        const trackId = song?.meta?.qishuiTrackId || (song?.source === 'qishui' ? String(song.songId || song.id || '').replace(/^qishui_/, '') : '');
+        if (!trackId) return;
+        const isLiked = state.qishuiHub.tab === 'liked' || Boolean(state.qishuiHub.activePlaylist?.isLiked);
+        const playlistId = state.qishuiHub.activePlaylist?.id || '';
+        try {
+            const res = await fetch('/api/music/qishui/playlist/edit', {
+                method: 'POST',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ playlistId, trackIds: [trackId], operation: 'remove', isLiked }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json?.success) throw new Error(json?.message || '移除失败');
+            state.qishuiHub.songs = state.qishuiHub.songs.filter(s => s !== song);
+            renderQishuiHubSongs();
+            window.showSuccess?.(`已从汽水${isLiked ? '我喜欢' : '歌单'}移除「${song.name}」`);
+        } catch (err) {
+            window.showError?.(err.message || '从汽水歌单移除失败');
         }
     }
 
@@ -2260,10 +3559,12 @@ window.DiscoverManager = (function () {
             return;
         }
         const cfg = getDiscoverConfig();
-        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=${cfg.autoConvert ? '1' : '0'}`;
+        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=0`;
 
         // Detect share link or numeric ID
         if (/https?:\/\//i.test(q) || /^\d{10,30}$/.test(q)) {
+            cancelProgressiveConversion('qishuiHub');
+            state.qishuiHub.searchHasResult = true;
             state.qishuiHub.loading = true;
             state.qishuiHub.playlists = [];
             state.qishuiHub.activePlaylist = null;
@@ -2274,7 +3575,7 @@ window.DiscoverManager = (function () {
                 const res = await fetch('/api/music/qishui/share/resolve', {
                     method: 'POST',
                     headers: authHeaders({ 'Content-Type': 'application/json' }),
-                    body: JSON.stringify({ input: q, convertOrder: cfg.convertOrder, autoConvert: cfg.autoConvert }),
+                    body: JSON.stringify({ input: q, convertOrder: cfg.convertOrder, autoConvert: false }),
                 });
                 const data = await res.json();
                 if (!res.ok || !data?.success) throw new Error(data?.message || '解析失败');
@@ -2292,12 +3593,22 @@ window.DiscoverManager = (function () {
             } finally {
                 state.qishuiHub.loading = false;
                 renderQishuiHubSongs();
+                if (state.qishuiHub.songs.length) {
+                    void runProgressiveConversion('qishuiHub', state.qishuiHub.songs, {
+                        listRefName: 'qishuiHub',
+                        containerId: 'qishui-hub-songs-grid',
+                        renderList: renderQishuiHubSongs,
+                        updateHeader: renderQishuiHubTitle,
+                    });
+                }
             }
             return;
         }
 
         const type = typeEl?.value === 'playlist' ? 'playlist' : 'track';
+        state.qishuiHub.searchHasResult = true;
         if (!append) {
+            cancelProgressiveConversion('qishuiHub');
             state.qishuiHub.loading = true;
             state.qishuiHub.searchCursor = 0;
             state.qishuiHub.songs = [];
@@ -2331,6 +3642,14 @@ window.DiscoverManager = (function () {
             state.qishuiHub.loadingMore = false;
             renderQishuiHubPlaylists();
             renderQishuiHubSongs();
+            if (type === 'track' && state.qishuiHub.songs.length) {
+                void runProgressiveConversion('qishuiHub', state.qishuiHub.songs, {
+                    listRefName: 'qishuiHub',
+                    containerId: 'qishui-hub-songs-grid',
+                    renderList: renderQishuiHubSongs,
+                    updateHeader: renderQishuiHubTitle,
+                });
+            }
         }
     }
 
@@ -2343,7 +3662,7 @@ window.DiscoverManager = (function () {
         state.qishuiHub.loadingMore = true;
         renderQishuiHubSongs();
         const cfg = getDiscoverConfig();
-        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=${cfg.autoConvert ? '1' : '0'}`;
+        const convParams = `convertOrder=${encodeURIComponent(cfg.convertOrder.join(','))}&autoConvert=0`;
         const ps = state.qishuiHub.pageSize || '50';
         const roamCount = ps === 'all' ? 30 : Math.min(Number(ps) || 20, 30);
         const listCount = ps === 'all' ? 100 : (Number(ps) || 50);
@@ -2380,6 +3699,14 @@ window.DiscoverManager = (function () {
         } finally {
             state.qishuiHub.loadingMore = false;
             renderQishuiHubSongs();
+            if (state.qishuiHub.songs.length) {
+                void runProgressiveConversion('qishuiHub', state.qishuiHub.songs, {
+                    listRefName: 'qishuiHub',
+                    containerId: 'qishui-hub-songs-grid',
+                    renderList: renderQishuiHubSongs,
+                    updateHeader: renderQishuiHubTitle,
+                });
+            }
         }
     }
 
@@ -2405,14 +3732,6 @@ window.DiscoverManager = (function () {
     }
 
     function bindDiscoverUxListeners() {
-        const scroller = document.getElementById('discover-scroll-container');
-        const topBtn = document.getElementById('discover-scroll-top-btn');
-        if (scroller && topBtn && scroller.dataset.topBound !== '1') {
-            scroller.dataset.topBound = '1';
-            scroller.addEventListener('scroll', () => {
-                topBtn.classList.toggle('hidden', scroller.scrollTop < 320);
-            }, { passive: true });
-        }
         const banner = document.getElementById('discover-banner-carousel');
         if (banner && banner.dataset.swipeBound !== '1') {
             banner.dataset.swipeBound = '1';
@@ -2447,6 +3766,8 @@ window.DiscoverManager = (function () {
             sec.classList.toggle('hidden', !show);
         });
         updateRefreshButtonLabel();
+        syncRetryFailedButton();
+        syncModalActionButtons();
         if (state.subTab === 'qishui') {
             renderQishuiHubAccountBar();
             if (!state.qishuiHub.loadedKey) {
@@ -2481,6 +3802,10 @@ window.DiscoverManager = (function () {
         authHeaders,
         getDiscoverConfig,
         renderLoadingSkeletons,
+        renderCenteredLoading,
+        isSectionLoading,
+        markSectionsLoading,
+        clearSectionsLoading,
         renderCoverWithTextFallback,
         renderSourceTag,
         syncFilterPills,
@@ -2517,6 +3842,7 @@ window.DiscoverManager = (function () {
         refresh() {
             const tab = state.subTab || 'overview';
             if (tab === 'overview') {
+                modalCache.clear();
                 void loadOverview(true);
                 return;
             }
@@ -2598,6 +3924,22 @@ window.DiscoverManager = (function () {
             const b = getBanners()[idx];
             if (b?.song) void addSongToPlaylist(b.song);
         },
+        async toggleBannerAlbum(idx) {
+            const b = getBanners()[idx];
+            if (!b || b.targetType !== 'album' || !b.targetId) return;
+            if (typeof window.toggleAlbumFavorite !== 'function') {
+                window.showError?.('当前环境暂不支持收藏专辑');
+                return;
+            }
+            await window.toggleAlbumFavorite(
+                b.targetId,
+                b.source,
+                b.title || '未知专辑',
+                b.img || '',
+                b.subtitle || ''
+            );
+            renderBanner();
+        },
         async swipeKugou() {
             window.showInfo?.('正在从酷狗刷歌流获取最新推荐...');
             try {
@@ -2621,21 +3963,25 @@ window.DiscoverManager = (function () {
             state.songFilter = 'tx';
             syncFilterPills();
             const seq = ++exploreSeq.songs;
-            renderLoadingSkeletons(['songs']);
+            markSectionsLoading(['songs']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=tx_newsong&type=${type}`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.songs) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     const others = (state.overview.songs || []).filter(s => s.source !== 'tx');
                     state.overview.songs = [...data.list, ...others];
-                    renderSongs();
-                    syncFilterPills();
                 }
             } catch (err) {
                 if (seq !== exploreSeq.songs) return;
                 window.showError?.('切换 QQ 新歌分区失败');
-                renderSongs();
+            } finally {
+                if (seq === exploreSeq.songs) {
+                    clearSectionsLoading(['songs']);
+                    renderSongs();
+                    syncFilterPills();
+                }
             }
         },
         async exploreWyTag(cat) {
@@ -2645,21 +3991,25 @@ window.DiscoverManager = (function () {
             renderHqTags();
             syncFilterPills();
             const seq = ++exploreSeq.playlists;
-            renderLoadingSkeletons(['playlists']);
+            markSectionsLoading(['playlists']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=wy_hq_playlists&cat=${encodeURIComponent(cat)}`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.playlists) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     const others = (state.overview.playlists || []).filter(p => p.source !== 'wy');
                     state.overview.playlists = [...data.list, ...others];
-                    renderPlaylists();
-                    syncFilterPills();
                 }
             } catch (err) {
                 if (seq !== exploreSeq.playlists) return;
                 window.showError?.('加载网易精品标签失败');
-                renderPlaylists();
+            } finally {
+                if (seq === exploreSeq.playlists) {
+                    clearSectionsLoading(['playlists']);
+                    renderPlaylists();
+                    syncFilterPills();
+                }
             }
         },
         async exploreAlbums(area) {
@@ -2667,19 +4017,23 @@ window.DiscoverManager = (function () {
             state.albumsPage = 1;
             syncFilterPills();
             const seq = ++exploreSeq.albums;
-            renderLoadingSkeletons(['albums']);
+            markSectionsLoading(['albums']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=albums&area=${encodeURIComponent(area)}&page=1`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.albums) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     state.overview.albums = data.list;
-                    renderAlbums();
                 }
             } catch (err) {
                 if (seq !== exploreSeq.albums) return;
                 window.showError?.('切换新碟地区失败');
-                renderAlbums();
+            } finally {
+                if (seq === exploreSeq.albums) {
+                    clearSectionsLoading(['albums']);
+                    renderAlbums();
+                }
             }
         },
         setAlbumFilter(src) {
@@ -2748,7 +4102,7 @@ window.DiscoverManager = (function () {
             if (target) void openScene(target.source, target.id, target.name);
         },
         loadMoreScene,
-        closeScene() { state.activeScene = null; renderScenes(); syncFilterPills(); renderScenePanel(); },
+        closeScene() { cancelProgressiveConversion('scene'); state.activeScene = null; renderScenes(); syncFilterPills(); renderScenePanel(); },
         playSceneAll() { void playAllList(getFilteredSceneSongs(), 'scene'); },
         saveSceneAll() { void saveListToPlaylist(getFilteredSceneSongs()); },
         toggleHideUnconverted() {
@@ -2758,6 +4112,17 @@ window.DiscoverManager = (function () {
             renderScenePanel();
             renderSongs();
             renderQishuiHubSongs();
+            renderModalSongs();
+        },
+        retryFailedConversions,
+        retryModalFailedConversions,
+        refreshModal() {
+            const ctx = state.modalContext;
+            if (!ctx) return;
+            if (ctx.type === 'playlist') return void openPlaylist(ctx.source, ctx.id, ctx.name, { forceRefresh: true });
+            if (ctx.type === 'album') return void openAlbum(ctx.source, ctx.id, ctx.name, ctx.singer, ctx.img, { forceRefresh: true });
+            if (ctx.type === 'artist') return void this.openArtist(ctx.id, ctx.name, ctx.source, { forceRefresh: true });
+            if (ctx.type === 'toplist') return void this.openToplist(ctx.source, ctx.id, ctx.name, { forceRefresh: true });
         },
         loadMoreSongs,
         playSongsAll() { void playAllList(getFilteredSongs(), 'songs'); },
@@ -2765,7 +4130,7 @@ window.DiscoverManager = (function () {
         loadMoreAlbums,
         loadMoreArtists,
         openPlaylist,
-        closePlaylistModal() { document.getElementById('discover-playlist-modal')?.classList.add('hidden'); },
+        closePlaylistModal() { cancelProgressiveConversion('modal'); document.getElementById('discover-playlist-modal')?.classList.add('hidden'); },
         playModalAll() { void playAllList(state.modalSongs, 'modal'); },
         saveModalAll() { void saveListToPlaylist(state.modalSongs); },
         setQishuiHubTab(tab) { void loadQishuiHubTab(tab, true); },
@@ -2787,6 +4152,96 @@ window.DiscoverManager = (function () {
             }
         },
         runQishuiHubSearch() { void runQishuiHubSearchImpl(false); },
+        onQishuiSyncSourceChange() { resetQishuiSyncSourceSelection(); },
+        onQishuiSyncTargetChange() { updateQishuiSyncConfirmLabel(); },
+        syncQishuiTargetFromFooter(val) {
+            const targetSel = document.getElementById('qishui-sync-target-select');
+            if (targetSel) targetSel.value = val;
+            updateQishuiSyncConfirmLabel();
+        },
+        async refreshQishuiSyncTargets() {
+            const cur = document.getElementById('qishui-sync-target-select')?.value || '';
+            await loadQishuiSyncTargetPlaylists(cur);
+            window.showSuccess?.('已刷新汽水目标歌单');
+        },
+        setQishuiSyncSourceFilter(src) {
+            _qishuiSyncSourceFilter = src || 'all';
+            renderQishuiSyncSourceBox();
+        },
+        onQishuiSyncSourceSearch(val) {
+            const pos = document.getElementById('qishui-sync-source-search')?.selectionStart ?? (val || '').length;
+            _qishuiSyncSourceKeyword = val || '';
+            renderQishuiSyncSourceBox();
+            const inp = document.getElementById('qishui-sync-source-search');
+            if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) { } }
+        },
+        toggleQishuiSyncSourceCollapsed() {
+            _qishuiSyncSourceCollapsed = !_qishuiSyncSourceCollapsed;
+            renderQishuiSyncSourceBox();
+        },
+        toggleQishuiSyncSourceItem(idx, checked) {
+            if (checked) _qishuiSyncSourceChecked.add(idx);
+            else _qishuiSyncSourceChecked.delete(idx);
+            updateQishuiSyncSourcePreview();
+        },
+        selectQishuiSyncSourceBatch(batchIdx) {
+            const songs = getSelectedLxSyncSongs();
+            const start = batchIdx * 100;
+            const end = Math.min(start + 100, songs.length);
+            _qishuiSyncSourceChecked = new Set();
+            for (let i = start; i < end; i++) _qishuiSyncSourceChecked.add(i);
+            updateQishuiSyncSourcePreview();
+        },
+        batchQishuiSyncSourceSelect(mode) {
+            const songs = getSelectedLxSyncSongs();
+            const visible = getQishuiSyncFilteredSourceItems(songs);
+            if (mode === 'all') {
+                for (const { idx } of visible) _qishuiSyncSourceChecked.add(idx);
+            } else if (mode === 'none') {
+                for (const { idx } of visible) _qishuiSyncSourceChecked.delete(idx);
+            } else if (mode === 'invert') {
+                for (const { idx } of visible) {
+                    if (_qishuiSyncSourceChecked.has(idx)) _qishuiSyncSourceChecked.delete(idx);
+                    else _qishuiSyncSourceChecked.add(idx);
+                }
+            }
+            updateQishuiSyncSourcePreview();
+        },
+        setQishuiSyncFilter(f) { _qishuiSyncFilter = f || 'all'; renderQishuiSyncResult(); },
+        onQishuiSyncResultSearch(val) {
+            const pos = document.getElementById('qishui-sync-result-search')?.selectionStart ?? (val || '').length;
+            _qishuiSyncResultKeyword = val || '';
+            renderQishuiSyncResult();
+            const inp = document.getElementById('qishui-sync-result-search');
+            if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) { } }
+        },
+        searchQishuiSyncUnmatched(keyword) {
+            const inp = document.getElementById('qishui-hub-search-input');
+            if (inp) inp.value = keyword || '';
+            void loadQishuiHubTab('search', true).then(() => {
+                if (keyword) void runQishuiHubSearchImpl(false);
+            });
+        },
+        toggleQishuiSyncItem(idx, checked) {
+            if (checked) _qishuiSyncChecked.add(idx);
+            else _qishuiSyncChecked.delete(idx);
+            updateQishuiSyncConfirmLabel();
+        },
+        batchQishuiSyncSelect(mode) {
+            if (mode === 'all') _qishuiSyncChecked = new Set(_qishuiSyncMatched.map((_, i) => i));
+            else if (mode === 'exact') _qishuiSyncChecked = new Set(_qishuiSyncMatched.map((m, i) => isExactQishuiMatch(m) ? i : -1).filter(i => i >= 0));
+            else if (mode === 'pending') _qishuiSyncChecked = new Set(_qishuiSyncMatched.map((m, i) => (_qishuiSyncImportedMap.get(m.qishuiSong?.songId)?.size || 0) === 0 ? i : -1).filter(i => i >= 0));
+            else if (mode === 'none') _qishuiSyncChecked.clear();
+            else if (mode === 'invert') {
+                const next = new Set();
+                _qishuiSyncMatched.forEach((_, i) => { if (!_qishuiSyncChecked.has(i)) next.add(i); });
+                _qishuiSyncChecked = next;
+            }
+            renderQishuiSyncResult();
+        },
+        runQishuiSyncMatch() { void runQishuiSyncMatchImpl(); },
+        confirmQishuiSyncAdd() { void confirmQishuiSyncAddImpl(); },
+        removeFromQishuiPlaylist(idx) { void removeFromQishuiPlaylistImpl(idx); },
         openQishuiHubPlaylist(id, ownerId, name) { void openQishuiHubPlaylistImpl(id, ownerId, name); },
         loadMoreQishuiHub() { void loadMoreQishuiHubImpl(); },
         refreshQishuiHub() { void loadQishuiHubTab(state.qishuiHub.tab, true); },
@@ -2798,11 +4253,10 @@ window.DiscoverManager = (function () {
                 window.showInfo?.('当前没有可作为种子的歌曲');
                 return;
             }
-            const seeds = list.slice(0, 5).map(s => ({ name: s.name, singer: s.singer, source: s.source, songId: s.songId, id: s.id }));
-            state.radarMode = 'song';
-            state.customSongSeeds = seeds;
-            this.setSubTab('radar');
-            void generateRadar();
+            this.openSeedPicker('current', {
+                songs: list,
+                label: state.qishuiHub.title || '汽水专栏列表',
+            });
         },
         toggleQishuiHubFilterPanel() {
             state.qishuiHub.filterOpen = !state.qishuiHub.filterOpen;
@@ -2853,20 +4307,24 @@ window.DiscoverManager = (function () {
                 return;
             }
             const seq = ++exploreSeq.artists;
-            renderLoadingSkeletons(['artists']);
+            markSectionsLoading(['artists']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=artists&source=${encodeURIComponent(state.artistFilter)}&area=${state.artistArea}&type=${state.artistType}&initial=${state.artistInitial}&page=1`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.artists) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     const others = (state.overview.artists || []).filter(a => (a.source || 'wy') !== state.artistFilter);
                     state.overview.artists = [...data.list, ...others];
-                    renderArtists();
                 }
             } catch (_) {
                 if (seq !== exploreSeq.artists) return;
                 window.showError?.('加载歌手列表失败');
-                renderArtists();
+            } finally {
+                if (seq === exploreSeq.artists) {
+                    clearSectionsLoading(['artists']);
+                    renderArtists();
+                }
             }
         },
         async exploreArtists(area, type, initial) {
@@ -2877,48 +4335,48 @@ window.DiscoverManager = (function () {
             syncFilterPills();
             const src = state.artistFilter === 'all' ? 'wy' : (state.artistFilter || 'wy');
             const seq = ++exploreSeq.artists;
-            renderLoadingSkeletons(['artists']);
+            markSectionsLoading(['artists']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=artists&source=${encodeURIComponent(src)}&area=${state.artistArea}&type=${state.artistType}&initial=${state.artistInitial}&page=1`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.artists) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     const others = (state.overview.artists || []).filter(a => (a.source || 'wy') !== src);
                     state.overview.artists = [...data.list, ...others];
-                    renderArtists();
                 }
             } catch (_) {
                 if (seq !== exploreSeq.artists) return;
                 window.showError?.('筛选歌手失败');
-                renderArtists();
+            } finally {
+                if (seq === exploreSeq.artists) {
+                    clearSectionsLoading(['artists']);
+                    renderArtists();
+                }
             }
         },
-        async openArtist(id, name, source = 'wy') {
-            const modal = document.getElementById('discover-playlist-modal');
-            const titleEl = document.getElementById('discover-modal-title');
-            const listEl = document.getElementById('discover-modal-songs');
-            if (!id || !modal || !listEl) return;
-            state.modalPlaylist = { source, id, name: name || '歌手热门曲目' };
-            state.modalSongs = [];
-            if (titleEl) titleEl.textContent = name ? `歌手 · ${name}` : '歌手热门曲目';
-            listEl.innerHTML = '<div class="py-12 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>正在加载歌手热门歌曲...</div>';
-            modal.classList.remove('hidden');
-            try {
+        async openArtist(id, name, source = 'wy', { forceRefresh = false } = {}) {
+            if (!id) return;
+            const ctx = {
+                type: 'artist',
+                source,
+                id,
+                name: name || '歌手热门曲目',
+                titleText: name ? `歌手 · ${name}` : '歌手热门曲目',
+                cacheKey: `artist:${source}:${id}`,
+            };
+            await openModalWithCache(ctx, async () => {
                 const params = new URLSearchParams({ kind: 'artist_songs', source, id });
                 const res = await fetch(`/api/music/discover/explore?${params}`, { headers: authHeaders() });
                 const data = await res.json();
-                state.modalSongs = Array.isArray(data?.list) ? data.list : [];
-                listEl.innerHTML = state.modalSongs.length
-                    ? state.modalSongs.map((s, i) => renderSongCard(s, i, 'modal')).join('')
-                    : '<div class="py-12 text-center t-text-muted text-sm">该歌手暂无可显示曲目</div>';
-                attachCardRatings(listEl);
-            } catch (_) {
-                listEl.innerHTML = renderDiscoverError(
-                    '获取歌手歌曲失败',
-                    `window.DiscoverManager.openArtist('${esc(id)}', '${esc(name)}', '${esc(source)}')`,
-                    'py-12'
-                );
-            }
+                return Array.isArray(data?.list) ? data.list : [];
+            }, {
+                loadingText: '正在加载歌手热门歌曲...',
+                errorTitle: '获取歌手歌曲失败',
+                retryExpr: `window.DiscoverManager.openArtist('${esc(id)}', '${esc(name)}', '${esc(source)}', { forceRefresh: true })`,
+                autoConvert: false,
+                forceRefresh,
+            });
         },
         async explorePodcasts(type = null, cateId = undefined) {
             if (type !== null && type !== undefined) state.podcastType = type === 'new' ? 'new' : 'hot';
@@ -2927,20 +4385,24 @@ window.DiscoverManager = (function () {
             renderPodcastCategories();
             syncFilterPills();
             const seq = ++exploreSeq.podcasts;
-            renderLoadingSkeletons(['podcasts']);
+            markSectionsLoading(['podcasts']);
             try {
                 const cateQuery = state.podcastCateId ? `&cateId=${encodeURIComponent(state.podcastCateId)}` : '';
                 const res = await fetch(`/api/music/discover/explore?kind=wy_dj&type=${encodeURIComponent(state.podcastType)}&page=1&limit=12${cateQuery}`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.podcasts) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     state.overview.podcasts = data.list;
-                    renderPodcasts();
                 }
             } catch (_) {
                 if (seq !== exploreSeq.podcasts) return;
                 window.showError?.('切换播客榜单失败');
-                renderPodcasts();
+            } finally {
+                if (seq === exploreSeq.podcasts) {
+                    clearSectionsLoading(['podcasts']);
+                    renderPodcasts();
+                }
             }
         },
         async loadMorePodcasts() {
@@ -2980,21 +4442,25 @@ window.DiscoverManager = (function () {
             renderMgTags();
             syncFilterPills();
             const seq = ++exploreSeq.playlists;
-            renderLoadingSkeletons(['playlists']);
+            markSectionsLoading(['playlists']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=mg_tag_playlists&cat=${encodeURIComponent(tagId)}&page=1`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.playlists) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     const others = (state.overview.playlists || []).filter(p => p.source !== 'mg');
                     state.overview.playlists = [...data.list, ...others];
-                    renderPlaylists();
-                    syncFilterPills();
                 }
             } catch (_) {
                 if (seq !== exploreSeq.playlists) return;
                 window.showError?.('加载咪咕分类歌单失败');
-                renderPlaylists();
+            } finally {
+                if (seq === exploreSeq.playlists) {
+                    clearSectionsLoading(['playlists']);
+                    renderPlaylists();
+                    syncFilterPills();
+                }
             }
         },
         openPrivateContent(idx) {
@@ -3042,55 +4508,59 @@ window.DiscoverManager = (function () {
             renderTxTags();
             syncFilterPills();
             const seq = ++exploreSeq.playlists;
-            renderLoadingSkeletons(['playlists']);
+            markSectionsLoading(['playlists']);
             try {
                 const res = await fetch(`/api/music/discover/explore?kind=tx_cat_playlists&cat=${encodeURIComponent(catId)}&page=1`, { headers: authHeaders() });
                 const data = await res.json();
                 if (seq !== exploreSeq.playlists) return;
-                if (Array.isArray(data?.list) && state.overview) {
+                if (Array.isArray(data?.list)) {
+                    if (!state.overview) state.overview = {};
                     const others = (state.overview.playlists || []).filter(p => p.source !== 'tx');
                     state.overview.playlists = [...data.list, ...others];
-                    renderPlaylists();
-                    syncFilterPills();
                 }
             } catch (_) {
                 if (seq !== exploreSeq.playlists) return;
                 window.showError?.('加载 QQ 分类歌单失败');
-                renderPlaylists();
+            } finally {
+                if (seq === exploreSeq.playlists) {
+                    clearSectionsLoading(['playlists']);
+                    renderPlaylists();
+                    syncFilterPills();
+                }
             }
         },
         setToplistFilter(src) { state.toplistFilter = src; state.toplistsLimit = 12; renderToplists(); syncFilterPills(); },
         loadMoreToplists() { state.toplistsLimit = (Number(state.toplistsLimit) || 12) + 18; renderToplists(); },
-        async openToplist(source, id, name) {
-            if (source === 'apple' || source === 'deezer') {
-                const modal = document.getElementById('discover-playlist-modal');
-                const titleEl = document.getElementById('discover-modal-title');
-                const listEl = document.getElementById('discover-modal-songs');
-                if (!modal || !listEl) return;
-                const defaultName = source === 'deezer' ? 'Deezer 榜单' : 'Apple Music 榜单';
-                state.modalPlaylist = { source, id, name: name || defaultName };
-                state.modalSongs = [];
-                if (titleEl) titleEl.textContent = name || defaultName;
-                listEl.innerHTML = '<div class="py-12 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>正在加载榜单并匹配可播音源...</div>';
-                modal.classList.remove('hidden');
-                try {
+        async openToplist(source, id, name, { forceRefresh = false } = {}) {
+            if (source === 'apple' || source === 'deezer' || source === 'ytm') {
+                const defaultName = source === 'deezer' ? 'Deezer 榜单' : (source === 'ytm' ? 'YT Music 榜单' : 'Apple Music 榜单');
+                const ctx = {
+                    type: 'toplist',
+                    source,
+                    id,
+                    name: name || defaultName,
+                    titleText: name || defaultName,
+                    cacheKey: `toplist:${source}:${id}`,
+                };
+                await openModalWithCache(ctx, async () => {
                     const cfg = getDiscoverConfig();
-                    const kind = source === 'deezer' ? 'deezer_toplist_songs' : 'apple_toplist_songs';
-                    const params = new URLSearchParams({ kind, id, appleCountry: cfg.appleCountry || 'cn' });
-                    const res = await fetch(`/api/music/discover/explore?${params}`, { headers: authHeaders() });
+                    let res;
+                    if (source === 'ytm') {
+                        const params = new URLSearchParams({ source: 'ytm', id, autoConvert: '0' });
+                        res = await fetch(`/api/music/discover/playlist?${params}`, { headers: authHeaders() });
+                    } else {
+                        const kind = source === 'deezer' ? 'deezer_toplist_songs' : 'apple_toplist_songs';
+                        const params = new URLSearchParams({ kind, id, appleCountry: cfg.appleCountry || 'cn', autoConvert: '0' });
+                        res = await fetch(`/api/music/discover/explore?${params}`, { headers: authHeaders() });
+                    }
                     const data = await res.json();
-                    state.modalSongs = Array.isArray(data?.list) ? data.list : [];
-                    listEl.innerHTML = state.modalSongs.length
-                        ? state.modalSongs.map((s, i) => renderSongCard(s, i, 'modal')).join('')
-                        : '<div class="py-12 text-center t-text-muted text-sm">榜单暂无可显示曲目</div>';
-                    attachCardRatings(listEl);
-                } catch (_) {
-                    listEl.innerHTML = renderDiscoverError(
-                        '获取榜单详情失败',
-                        `window.DiscoverManager.openToplist('${esc(source)}', '${esc(id)}', '${esc(name)}')`,
-                        'py-12'
-                    );
-                }
+                    return Array.isArray(data?.list) ? data.list : [];
+                }, {
+                    loadingText: '正在加载榜单...',
+                    errorTitle: '获取榜单详情失败',
+                    retryExpr: `window.DiscoverManager.openToplist('${esc(source)}', '${esc(id)}', '${esc(name)}', { forceRefresh: true })`,
+                    forceRefresh,
+                });
                 return;
             }
             window.switchTab?.('leaderboard');
@@ -3109,18 +4579,18 @@ window.DiscoverManager = (function () {
             const countrySel = document.getElementById('discover-quick-apple-country');
             if (countrySel) countrySel.value = s.discoverAppleCountry || 'cn';
             if (typeof window.renderFixedDiscoverSourceBadge === 'function') {
-                window.renderFixedDiscoverSourceBadge('discover-quick-podcast-sources', ['wy'], '固定单源');
                 window.renderFixedDiscoverSourceBadge('discover-quick-private-sources', ['wy'], '固定单源');
             }
             if (typeof window.renderDiscoverSourcePills === 'function') {
-                window.renderDiscoverSourcePills('discoverRadarSources', 'discover-quick-radar-sources', ['tx', 'wy', 'kg', 'kw', 'qishui', 'ytm']);
+                window.renderDiscoverSourcePills('discoverRadarSources', 'discover-quick-radar-sources', ['tx', 'wy', 'kg', 'kw', 'qishui', 'ytm', 'deezer']);
                 window.renderDiscoverSourcePills('discoverSongSources', 'discover-quick-song-sources', ['kg', 'tx', 'wy', 'kw', 'mg', 'qishui', 'apple', 'deezer', 'ytm', 'bili']);
                 window.renderDiscoverSourcePills('discoverPlaylistSources', 'discover-quick-playlist-sources', ['tx', 'wy', 'kg', 'kw', 'mg', 'qishui', 'ytm']);
-                window.renderDiscoverSourcePills('discoverSceneSources', 'discover-quick-scene-sources', ['qishui', 'tx', 'ytm']);
-                window.renderDiscoverSourcePills('discoverAlbumSources', 'discover-quick-album-sources', ['wy', 'tx', 'apple', 'deezer', 'ytm']);
+                window.renderDiscoverSourcePills('discoverSceneSources', 'discover-quick-scene-sources', ['qishui', 'tx', 'kg', 'ytm', 'listenbrainz']);
+                window.renderDiscoverSourcePills('discoverAlbumSources', 'discover-quick-album-sources', ['wy', 'tx', 'kg', 'apple', 'deezer', 'ytm', 'listenbrainz']);
+                window.renderDiscoverSourcePills('discoverPodcastSources', 'discover-quick-podcast-sources', ['wy', 'kg']);
                 window.renderDiscoverSourcePills('discoverArtistSources', 'discover-quick-artist-sources', ['wy', 'tx', 'kg', 'kw', 'deezer']);
-                window.renderDiscoverSourcePills('discoverMvSources', 'discover-quick-mv-sources', ['wy', 'tx', 'kw']);
-                window.renderDiscoverSourcePills('discoverToplistSources', 'discover-quick-toplist-sources', ['wy', 'tx', 'kg', 'kw', 'mg', 'apple', 'deezer']);
+                window.renderDiscoverSourcePills('discoverMvSources', 'discover-quick-mv-sources', ['wy', 'tx', 'kw', 'ytm']);
+                window.renderDiscoverSourcePills('discoverToplistSources', 'discover-quick-toplist-sources', ['wy', 'tx', 'kg', 'kw', 'mg', 'apple', 'deezer', 'ytm']);
                 window.renderDiscoverSourcePills('discoverExtraModules', 'discover-quick-extra-modules', ['podcasts', 'private', 'artists', 'mvs', 'toplists']);
             }
             modal.classList.remove('hidden');
@@ -3153,21 +4623,30 @@ window.DiscoverManager = (function () {
             syncFilterPills();
             void loadOverview(true);
         },
+        applyCoverFallback(imgEl, width = 300, height = 300) {
+            applyCoverFallback(imgEl, width, height);
+        },
         jumpToFullSettings() {
             this.closeQuickSettings();
+            this._jumpToSettingsSection('logic', 'discover-settings-section', ['ring-2', 'ring-emerald-500', 'shadow-lg', 'shadow-emerald-500/20']);
+        },
+        jumpToQishuiSettings() {
+            this._jumpToSettingsSection('system', 'qishui-profile-section', ['ring-2', 'ring-cyan-500', 'rounded-xl', 'shadow-lg', 'shadow-cyan-500/20']);
+        },
+        _jumpToSettingsSection(tabName, sectionId, highlightClasses) {
             window.switchTab?.('settings');
             if (typeof window.switchSettingsTab === 'function') {
-                window.switchSettingsTab('logic');
+                window.switchSettingsTab(tabName);
             } else {
-                document.getElementById('settings-tab-logic')?.click();
+                document.getElementById(`settings-tab-${tabName}`)?.click();
             }
             setTimeout(() => {
-                const sec = document.getElementById('discover-settings-section');
+                const sec = document.getElementById(sectionId);
                 if (!sec) return;
                 sec.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                sec.classList.add('ring-2', 'ring-emerald-500', 'shadow-lg', 'shadow-emerald-500/20');
+                sec.classList.add(...highlightClasses);
                 setTimeout(() => {
-                    sec.classList.remove('ring-2', 'ring-emerald-500', 'shadow-lg', 'shadow-emerald-500/20');
+                    sec.classList.remove(...highlightClasses);
                 }, 2600);
             }, 220);
         },

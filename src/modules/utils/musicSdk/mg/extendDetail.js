@@ -1,6 +1,5 @@
 import { httpFetch } from '../../request'
-import { filterMusicInfoList } from './musicInfo'
-import musicSearch from './musicSearch'
+import { filterMusicInfoList, filterMusicInfoListV5 } from './musicInfo'
 import extendSearch from './extendSearch'
 
 const MG_HEADERS = {
@@ -17,19 +16,29 @@ const fetchMg = (url) =>
 const unwrapData = (body) => (body && body.data && typeof body.data === 'object' ? body.data : body)
 
 export default {
-  getArtistDetail(id) {
-    return fetchMg(`https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceType=2002&resourceId=${encodeURIComponent(id)}`).then((body) => {
-      const r = (body.resource && body.resource[0]) || {}
-      return {
-        source: 'mg',
-        id: String(r.singerId || id),
-        name: r.singer || '未知歌手',
-        desc: r.summary || '',
-        avatar: r.imgs?.[0]?.img || '',
-        musicSize: Number(r.songCount || 0) || 0,
-        albumSize: Number(r.albumCount || 0) || 0,
-      }
-    })
+  async getArtistDetail(id) {
+    const [resBody, infoBody] = await Promise.all([
+      fetchMg(`https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceType=2002&resourceId=${encodeURIComponent(id)}`).catch(() => ({})),
+      fetchMg(`https://app.c.nf.migu.cn/pc/bmw/singer/info/v1.0?singerId=${encodeURIComponent(id)}`).catch(() => ({})),
+    ])
+    const r = (resBody.resource && resBody.resource[0]) || {}
+    const infoContents = infoBody?.data?.contents || []
+    const detailSection = infoContents.find((c) => c?.view === 'ZJ-SingerDetail-Scroll') || infoContents[0]
+    const detailItem = detailSection?.contents?.[0] || {}
+    const tabSection = infoContents.find((c) => c?.view === 'ZJ-Tab-Scroll')
+    const tabs = Array.isArray(tabSection?.contents) ? tabSection.contents : []
+    const songTab = tabs.find((t) => t?.action === 'song')
+    const albumTab = tabs.find((t) => t?.action === 'album')
+
+    return {
+      source: 'mg',
+      id: String(r.singerId || id),
+      name: r.singer || detailItem.txt || '未知歌手',
+      desc: r.summary || '',
+      avatar: r.imgs?.[0]?.img || detailItem.img || detailItem.img2 || detailItem.img3 || '',
+      musicSize: Number(songTab?.txt2 || r.songCount || 0) || 0,
+      albumSize: Number(albumTab?.txt2 || r.albumCount || 0) || 0,
+    }
   },
 
   async getArtistAlbums(id, page = 1, limit = 50) {
@@ -52,13 +61,40 @@ export default {
     }
   },
 
-  async getArtistSongs(id, page = 1, limit = 100) {
-    const detail = await this.getArtistDetail(id).catch(() => ({ name: '' }))
-    if (!detail.name || detail.name === '未知歌手') return { source: 'mg', list: [], total: 0 }
-    const res = await musicSearch.search(detail.name, page, Math.min(limit, 30))
+  async getArtistSongs(id, page = 1, limit = 100, order = 'hot') {
+    const mgType = order === 'time' ? 2 : 1
+    const pagesPerCall = Math.max(1, Math.ceil(limit / 50))
+    const startMgPage = (page - 1) * pagesPerCall + 1
+    const rawItems = []
+    for (let i = 0; i < pagesPerCall; i++) {
+      const mgPage = startMgPage + i
+      const body = await fetchMg(
+        `https://app.c.nf.migu.cn/pc/bmw/singer/song/v1.0?singerId=${encodeURIComponent(id)}&pageNo=${mgPage}&type=${mgType}`
+      ).catch(() => null)
+      const contents = body?.data?.contents || []
+      const songSection = contents.find((c) => Array.isArray(c?.contents)) || contents[0]
+      const items = Array.isArray(songSection?.contents) ? songSection.contents : []
+      if (!items.length) break
+      rawItems.push(...items)
+      if (!body?.data?.header?.nextPageUrl || items.length < 50) break
+    }
+    const songItems = rawItems
+      .map((item) => item?.songItem)
+      .filter((s) => s && s.songId)
+      .map((s) => ({
+        ...s,
+        audioFormats: Array.isArray(s.audioFormats)
+          ? s.audioFormats.map((af) => ({
+              ...af,
+              formatType: af.formatType === 'ZQ24' ? 'ZQ' : af.formatType,
+              size: af.size ?? af.androidSize ?? (af.isize != null ? Number(af.isize) : null) ?? (af.asize != null ? Number(af.asize) : null),
+            }))
+          : [],
+      }))
+    const list = filterMusicInfoListV5(songItems)
     return {
-      list: res.list || [],
-      total: res.total || 0,
+      list,
+      total: 0,
       source: 'mg',
     }
   },

@@ -6,7 +6,7 @@ import {
   resolveProxyAddress,
   resolveSmartProxyAgent,
 } from '@/modules/utils/proxy.js'
-import type { DiscoverAlbum, DiscoverPlaylist, DiscoverScene, DiscoverSong } from './types'
+import type { DiscoverAlbum, DiscoverMv, DiscoverPlaylist, DiscoverScene, DiscoverSong, DiscoverToplist } from './types'
 
 const YTM_HOST = 'music.youtube.com'
 const YTM_CLIENT_VERSION = '1.20261101.01.00'
@@ -459,4 +459,66 @@ export async function fetchYtmSceneTracks(sceneId: string, limit = 20): Promise<
   if (!playlists.length) return []
   const detail = await fetchYtmPlaylistDetail(playlists[0].id, limit)
   return detail.list
+}
+
+export async function fetchYtmToplists(country = 'ZZ'): Promise<DiscoverToplist[]> {
+  if (!(await isYtmAvailable())) return []
+  const json = await postYtm('browse', {
+    browseId: 'FEmusic_charts',
+    formData: { selectedValues: [String(country || 'ZZ').toUpperCase()] },
+  })
+  const out: DiscoverToplist[] = []
+  const seen = new Set<string>()
+  for (const sec of getBrowseSections(json)) {
+    const shelf = sec?.musicCarouselShelfRenderer || sec?.musicShelfRenderer
+    if (!shelf) continue
+    for (const item of shelf.contents || []) {
+      if (item?.musicTwoRowItemRenderer) {
+        const parsed = parseTwoRowItem(item.musicTwoRowItemRenderer)
+        if (parsed.kind === 'playlist' && parsed.playlist && !seen.has(parsed.playlist.id)) {
+          seen.add(parsed.playlist.id)
+          out.push({
+            id: parsed.playlist.id,
+            name: parsed.playlist.name,
+            img: parsed.playlist.img,
+            updateFrequency: '每周更新',
+            tracks: [],
+            source: 'ytm',
+          })
+        }
+      }
+    }
+  }
+  return out
+}
+
+export async function fetchYtmMvs(limit = 20): Promise<DiscoverMv[]> {
+  if (!(await isYtmAvailable())) return []
+  const json = await postYtm('browse', { browseId: 'FEmusic_explore' })
+  const out: DiscoverMv[] = []
+  const seen = new Set<string>()
+  for (const sec of getBrowseSections(json)) {
+    const shelf = sec?.musicCarouselShelfRenderer || sec?.musicShelfRenderer
+    if (!shelf) continue
+    for (const item of shelf.contents || []) {
+      const twoRow = item?.musicTwoRowItemRenderer
+      if (!twoRow) continue
+      const videoId = String(twoRow?.navigationEndpoint?.watchEndpoint?.videoId || '').trim()
+      const name = textOf(twoRow?.title).trim()
+      if (!videoId || !name || seen.has(videoId)) continue
+      seen.add(videoId)
+      const subtitle = textOf(twoRow?.subtitle)
+      const artist = subtitle.split('•')[0]?.trim() || subtitle
+      const img = pickThumb(twoRow?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails)
+      out.push({
+        id: videoId,
+        name,
+        artist,
+        img,
+        source: 'ytm',
+      })
+      if (out.length >= limit) return out
+    }
+  }
+  return out
 }

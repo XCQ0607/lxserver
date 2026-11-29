@@ -166,6 +166,8 @@ export default {
         albumMid: item.album?.mid ?? '',
         strMediaMid: item.file.media_mid,
         songmid: item.mid,
+        mvId: item.mv?.vid ? String(item.mv.vid) : undefined,
+        hasMv: Boolean(item.mv?.vid),
         img: (albumId === '' || albumId === '空')
           ? item.singer?.length ? `https://y.gtimg.cn/music/photo_new/T001R800x800M000${item.singer[0].mid}.jpg` : ''
           : `https://y.gtimg.cn/music/photo_new/T002R800x800M000${albumId}.jpg`,

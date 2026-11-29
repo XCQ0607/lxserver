@@ -66,16 +66,12 @@ const buildHttpPromose = (url, options) => {
         obj.cancelFn = reject
         debugRequest && console.log(`\n---send request------${url}------------`)
         const runAttempt = (attemptOpts, wasAutoDirect) => {
-            fetchData(url, attemptOpts.method, attemptOpts, (err, resp, body) => {
+            return fetchData(url, attemptOpts.method, attemptOpts, (err, resp, body) => {
                 debugRequest && console.log(`\n---response------${url}------------`)
                 debugRequest && console.log(body)
                 if (err && wasAutoDirect && !attemptOpts.__proxyRetry && isNetworkFailureError(err)) {
                     markHostProxyResult(url, 'music', 'proxy')
                     runAttempt({ ...attemptOpts, __proxyRetry: true, __forceProxy: true }, false)
-                        .then(ro => {
-                            obj.requestObj = ro
-                            if (obj.isCancelled) obj.cancelHttp()
-                        })
                     return
                 }
                 if (!err && wasAutoDirect) {
@@ -88,6 +84,7 @@ const buildHttpPromose = (url, options) => {
             }).then(ro => {
                 obj.requestObj = ro
                 if (obj.isCancelled) obj.cancelHttp()
+                return ro
             })
         }
         resolveSmartProxyAgent(url, 'music').then(({ agent, mode }) => {

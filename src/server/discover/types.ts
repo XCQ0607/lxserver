@@ -1,8 +1,8 @@
 export type PlayableSourceId = 'tx' | 'wy' | 'kg' | 'kw' | 'mg'
-export type DiscoverSourceId = PlayableSourceId | 'qishui' | 'ytm' | 'apple' | 'deezer'
+export type DiscoverSourceId = PlayableSourceId | 'qishui' | 'ytm' | 'apple' | 'deezer' | 'listenbrainz'
 
 export const PLAYABLE_SOURCES: readonly PlayableSourceId[] = ['tx', 'wy', 'kg', 'kw', 'mg']
-export const ALL_DISCOVER_SOURCES: readonly DiscoverSourceId[] = ['tx', 'wy', 'kg', 'kw', 'mg', 'qishui', 'ytm', 'apple', 'deezer']
+export const ALL_DISCOVER_SOURCES: readonly DiscoverSourceId[] = ['tx', 'wy', 'kg', 'kw', 'mg', 'qishui', 'ytm', 'apple', 'deezer', 'listenbrainz']
 
 export interface DiscoverSong {
   id: string
@@ -25,8 +25,10 @@ export interface DiscoverSong {
   _discoverSource?: string
   /** Alternative playable candidates across other platforms for auto-switch / user selection. */
   _alternates?: DiscoverSong[]
-  /** Human-readable recommendation reason (e.g. for Radar). */
+  /** Human-readable recommendation reason (e.g. seed song name for Radar). */
   reason?: string
+  /** Which recommendation engine produced this track (e.g. 'tx', 'ytm', 'deezer', 'wy'). */
+  _recommendEngine?: string
   [key: string]: any
 }
 
@@ -79,7 +81,7 @@ export interface DiscoverPodcast {
   desc?: string
   img?: string
   playCount?: number
-  source: 'wy'
+  source: 'wy' | 'kg'
 }
 
 export interface DiscoverTag {
@@ -104,7 +106,7 @@ export interface DiscoverMv {
   img?: string
   playCount?: number
   duration?: number
-  source: 'wy' | 'kw' | 'tx'
+  source: 'wy' | 'kw' | 'tx' | 'ytm'
 }
 
 export interface DiscoverToplist {

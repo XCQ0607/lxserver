@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lx-music-web-v75-discover';
+const CACHE_NAME = 'lx-music-web-v76-aggregate-entity';
 // Refresh cached assets for continuity-first cache playback and UI updates.
 const ASSETS_TO_CACHE = [
     './',
@@ -11,6 +11,7 @@ const ASSETS_TO_CACHE = [
     './css/app.css',
     './js/library/search_requests.js',
     './js/library/song_merge.js',
+    './js/library/entity_merge.js',
     './js/library/paged_music_search.js',
     './js/library/search_suggestions.js',
     './js/ui/ui_accessibility.js',
@@ -26,6 +27,7 @@ const ASSETS_TO_CACHE = [
     './js/library/songlist_manager.js',
     './js/library/discover_radar.js',
     './js/library/discover_mv.js',
+    './js/library/song_mv.js',
     './js/library/discover_manager.js',
     './js/library/list_search.js',
     './js/library/leaderboard_manager.js',
@@ -45,7 +47,9 @@ const ASSETS_TO_CACHE = [
     './js/vendor/NoSleep.min.js',
     './js/vendor/Sortable.min.js',
     './js/vendor/marked.min.js',
-    './js/vendor/artplayer.js',
+    './js/vendor/hls.min.js',
+    './js/vendor/plyr.min.js',
+    './js/vendor/plyr.css',
     // 音频效果
     './js/player/sound-effects.js',
     './js/player/visualizer.js',

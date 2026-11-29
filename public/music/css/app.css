@@ -657,6 +657,46 @@
     text-shadow: 0 2px 10px rgba(249, 115, 22, 0.2);
 }
 
+/* Lyric Scroll Indicator - 右侧渐变细线 + 磨砂胶囊时间标签 */
+#lyric-scroll-indicator {
+    justify-content: flex-end;
+}
+
+.lyric-indicator-line {
+    width: clamp(48px, 18%, 140px);
+    height: 1px;
+    margin-right: 10px;
+    background: linear-gradient(
+        to left,
+        color-mix(in srgb, var(--player-active, var(--c-500, #10b981)) 38%, transparent),
+        transparent
+    );
+}
+
+.lyric-indicator-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.75rem;
+    line-height: 1;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--player-active, var(--c-500, #10b981));
+    background: color-mix(in srgb, var(--player-active, var(--c-500, #10b981)) 12%, rgba(255, 255, 255, 0.55));
+    border: 1px solid color-mix(in srgb, var(--player-active, var(--c-500, #10b981)) 22%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.dark .lyric-indicator-pill {
+    background: color-mix(in srgb, var(--player-active, var(--c-500, #10b981)) 16%, rgba(15, 23, 42, 0.55));
+    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+
 /* Mobile Sidebar Transition */
 #mobile-sidebar-backdrop {
     transition: opacity 0.3s ease-in-out;
@@ -796,9 +836,10 @@ input.peer[type="checkbox"]:checked + .peer[class~="peer-checked:bg-emerald-500"
     animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Lyric Font Size Variable */
+/* Lyric Font Size & Layout Clearance Variables */
 :root {
     --lyric-font-size: 1.25rem;
+    --player-bar-clearance: 96px;
 }
 
 .lyric-line .font-lrc {
@@ -2621,7 +2662,8 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
 /* ==================== Modern Discover Page ==================== */
 .discover-hero {
     position: relative;
-    overflow: hidden;
+    overflow: visible;
+    z-index: 20;
     background:
         radial-gradient(120% 140% at 0% 0%, rgba(16, 185, 129, 0.20), transparent 55%),
         radial-gradient(100% 120% at 100% 10%, rgba(6, 182, 212, 0.18), transparent 55%),
@@ -2631,7 +2673,16 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
     -webkit-backdrop-filter: blur(18px);
 }
 
-.discover-hero::before {
+.discover-hero-ambient {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.discover-hero-ambient::before {
     content: "";
     position: absolute;
     inset: -40%;
@@ -2646,9 +2697,13 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
     z-index: 0;
 }
 
-.discover-hero > * {
+.discover-hero > :not(.discover-hero-ambient) {
     position: relative;
     z-index: 1;
+}
+
+.discover-hero > .discover-radar-controls {
+    z-index: 30;
 }
 
 @keyframes discoverAmbientSpin {
@@ -2782,7 +2837,7 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .discover-hero::before,
+    .discover-hero-ambient::before,
     .discover-skeleton::after {
         animation: none !important;
     }
@@ -2831,4 +2886,206 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
     color: #fff;
     border-color: transparent;
     box-shadow: 0 8px 20px -8px rgba(16, 185, 129, 0.55);
+}
+
+/* Discover Progressive Source Conversion Bar */
+.discover-convert-progress-wrap {
+    border-radius: 0.75rem;
+    padding: 0.55rem 0.75rem;
+    background: rgba(16, 185, 129, 0.06);
+    border: 1px solid rgba(16, 185, 129, 0.22);
+}
+.discover-convert-progress-track {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    border-radius: 9999px;
+    overflow: hidden;
+    background: rgba(148, 163, 184, 0.22);
+}
+.discover-convert-progress-fill {
+    position: relative;
+    height: 100%;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, #06b6d4, #10b981, #34d399);
+    background-size: 200% 100%;
+    transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    overflow: hidden;
+}
+.discover-convert-progress-fill.is-active {
+    animation: discoverConvertFlow 1.6s linear infinite;
+}
+.discover-convert-progress-fill.is-active::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.38), transparent);
+    transform: translateX(-100%);
+    animation: discoverShimmer 1.3s infinite;
+}
+
+@keyframes discoverConvertFlow {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .discover-convert-progress-fill.is-active,
+    .discover-convert-progress-fill.is-active::after {
+        animation: none !important;
+    }
+}
+
+/* Modern cinema-style Plyr overrides inside MV modal */
+#discover-mv-modal .mv-modal-panel {
+    background: rgba(14, 15, 20, 0.96);
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+#discover-mv-player {
+    --plyr-color-main: #10b981;
+    --plyr-video-background: #000;
+    --plyr-control-radius: 8px;
+    --plyr-menu-background: rgba(18, 20, 26, 0.94);
+    --plyr-menu-color: #f4f4f5;
+    --plyr-menu-border-color: rgba(255, 255, 255, 0.12);
+    --plyr-menu-radius: 10px;
+    --plyr-tooltip-background: rgba(18, 20, 26, 0.92);
+    --plyr-tooltip-color: #fff;
+
+    width: 100%;
+    height: 100%;
+}
+
+#discover-mv-player .plyr {
+    width: 100%;
+    height: 100%;
+}
+
+#discover-mv-player .plyr__video-wrapper {
+    height: 100%;
+}
+
+#discover-mv-player video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+#discover-mv-variants.mv-variants-scroll {
+    scrollbar-width: thin !important;
+    scrollbar-color: rgba(16, 185, 129, 0.55) rgba(255, 255, 255, 0.06) !important;
+}
+
+#discover-mv-variants.mv-variants-scroll::-webkit-scrollbar {
+    display: block !important;
+    height: 6px !important;
+}
+
+#discover-mv-variants.mv-variants-scroll::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 9999px;
+}
+
+#discover-mv-variants.mv-variants-scroll::-webkit-scrollbar-thumb {
+    background: rgba(16, 185, 129, 0.55);
+    border-radius: 9999px;
+}
+
+#discover-mv-variants.mv-variants-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(16, 185, 129, 0.85);
+}
+
+/* ============================================================
+   Layout Clearance, Scroll Edge Fades & Global Back-to-Top
+   ============================================================ */
+@media (max-width: 767px) {
+    :root {
+        --player-bar-clearance: 148px;
+    }
+}
+
+.player-clearance-pb {
+    padding-bottom: var(--player-bar-clearance, 96px);
+}
+
+.player-scroll-pb {
+    padding-bottom: calc(var(--player-bar-clearance, 96px) + 1.5rem);
+}
+
+.scroll-edge-fade-both {
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0,
+        #000 14px,
+        #000 calc(100% - 26px),
+        transparent 100%
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent 0,
+        #000 14px,
+        #000 calc(100% - 26px),
+        transparent 100%
+    );
+}
+
+.scroll-edge-fade-subtle {
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0,
+        #000 10px,
+        #000 calc(100% - 14px),
+        transparent 100%
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent 0,
+        #000 10px,
+        #000 calc(100% - 14px),
+        transparent 100%
+    );
+}
+
+.global-scroll-top-btn {
+    position: fixed;
+    right: 1.25rem;
+    bottom: calc(var(--player-bar-clearance, 96px) + 1rem);
+    z-index: 65;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 9999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+    pointer-events: none;
+    transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 0.2s ease, box-shadow 0.2s ease, bottom 0.25s ease;
+}
+
+@media (min-width: 768px) {
+    .global-scroll-top-btn {
+        right: 1.5rem;
+    }
+}
+
+.global-scroll-top-btn.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+}
+
+.global-scroll-top-btn.is-visible:hover {
+    transform: translateY(-2px) scale(1.05);
+}
+
+.global-scroll-top-btn.is-visible:active {
+    transform: translateY(0) scale(0.95);
+}
+
+body.player-panel-collapsed .global-scroll-top-btn {
+    bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
 }

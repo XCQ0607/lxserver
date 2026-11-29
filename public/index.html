@@ -77,6 +77,7 @@
     </script>
     <link rel="stylesheet" href="music/assets/fontawesome/css/all.min.css">
     <script src="js/ui-utils.js"></script>
+    <script>window.LX_APP_ROLE = 'admin';</script>
     <script src="js/notification-engine.js"></script>
     <link href="vendor/fonts/inter.css" rel="stylesheet">
 </head>
@@ -940,15 +941,27 @@
                                                 </button>
                                             </div>
                                         </div>
-                                        <div class="config-toggle-card subsonic-item-card subsonic-span-2" id="proxy-all-auto-field">
+                                        <div class="config-toggle-row subsonic-item-card" id="proxy-all-auto-field">
                                             <div class="config-toggle-info">
-                                                <span class="config-toggle-title">智能自动代理 <button type="button" class="help-icon"
+                                                <span class="config-toggle-label">智能自动代理 <button type="button" class="help-icon"
                                                         aria-label="查看帮助说明" onclick="app.toggleHelp(this)"
                                                         data-help="默认开启：优先尝试直连，直连超时或网络失败时自动切换代理并按域名缓存结果。下方策略除「直连（不走代理）」外均受此模式控制；关闭则强制全部走代理。">?</button></span>
                                                 <span class="config-toggle-desc">优先直连，直连不通时自动切换代理（下方选择“直连”的分类除外）</span>
                                             </div>
                                             <label class="toggle-switch">
                                                 <input type="checkbox" name="proxy.all.auto" checked />
+                                                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                            </label>
+                                        </div>
+                                        <div class="config-toggle-row subsonic-item-card" id="proxy-cover-auto-field">
+                                            <div class="config-toggle-info">
+                                                <span class="config-toggle-label">智能代理封面 <button type="button" class="help-icon"
+                                                        aria-label="查看帮助说明" onclick="app.toggleHelp(this)"
+                                                        data-help="默认开启：当配置了应用出站代理时，对 YT Music、Deezer、Apple Music 等海外来源或需走代理的封面图片自动经服务端代理并缓存，解决国内浏览器无法直接加载海外封面问题。">?</button></span>
+                                                <span class="config-toggle-desc">海外/走代理接口返回的封面自动经服务端代理并缓存，避免客户端裂图</span>
+                                            </div>
+                                            <label class="toggle-switch">
+                                                <input type="checkbox" name="proxy.cover.auto" checked />
                                                 <span class="toggle-track"><span class="toggle-thumb"></span></span>
                                             </label>
                                         </div>

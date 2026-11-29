@@ -64,6 +64,8 @@ export default {
       albumId: rawData.AlbumID,
       songmid: rawData.Audioid,
       albumAudioId: rawData.MixSongID,
+      mvId: rawData.MvHash ? String(rawData.MvHash) : undefined,
+      hasMv: Boolean(rawData.MvHash),
       source: 'kg',
       interval: formatPlayTime(rawData.Duration),
       _interval: rawData.Duration,

@@ -69,6 +69,7 @@ export function safeCoverUrl(url: unknown): string {
   if (!raw) return ''
   // kwcdn.kuwo.cn 证书不支持 https，强制转 https 会导致浏览器加载失败
   if (/^http:\/\/[^/]*kwcdn\.kuwo\.cn\//i.test(raw)) return raw
+  // 酷狗 http 封面部分允许 https，统一保留
   return raw.replace(/^http:/, 'https:')
 }
 

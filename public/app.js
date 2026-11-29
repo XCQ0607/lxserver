@@ -457,6 +457,9 @@ class App {
                 setTimeout(() => {
                     this.showApp();
                     this.loadDashboard();
+                    if (window.LxNotification && window.LxNotification.checkBackendUpdates) {
+                        window.LxNotification.checkBackendUpdates(false);
+                    }
                 }, 260);
             } else {
                 showError('密码错误，请重新输入');
@@ -2998,6 +3001,9 @@ class App {
             if (form.elements['proxy.all.auto']) {
                 form.elements['proxy.all.auto'].checked = config['proxy.all.auto'] !== false;
             }
+            if (form.elements['proxy.cover.auto']) {
+                form.elements['proxy.cover.auto'].checked = config['proxy.cover.auto'] !== false;
+            }
             if (form.elements['proxy.all.address']) {
                 form.elements['proxy.all.address'].value = config['proxy.all.address'] || '';
             }
@@ -3556,6 +3562,7 @@ class App {
             'proxy.header': formData.get('proxy.header'),
             'proxy.all.enabled': formData.get('proxy.all.enabled') === 'on',
             'proxy.all.auto': formData.get('proxy.all.auto') === 'on',
+            'proxy.cover.auto': formData.get('proxy.cover.auto') === 'on',
             'proxy.all.address': formData.get('proxy.all.address'),
             ...(() => {
                 const out = {};
@@ -6038,12 +6045,17 @@ class App {
         if (!form) return;
         const allField = document.getElementById('proxy-all-address-field');
         const allAutoField = document.getElementById('proxy-all-auto-field');
+        const coverAutoField = document.getElementById('proxy-cover-auto-field');
         const allEnabled = !!form.elements['proxy.all.enabled']?.checked;
+        const appMode = form.elements['proxy.app.mode']?.value;
         if (allField) {
             allField.style.display = allEnabled ? '' : 'none';
         }
         if (allAutoField) {
             allAutoField.style.display = allEnabled ? '' : 'none';
+        }
+        if (coverAutoField) {
+            coverAutoField.style.display = (allEnabled || appMode === 'on') ? '' : 'none';
         }
         ['music', 'customSource', 'app'].forEach(cat => {
             const field = document.getElementById(`proxy-${cat}-address-field`);

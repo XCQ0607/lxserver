@@ -300,6 +300,11 @@ declare namespace LX {
     'proxy.all.auto'?: boolean
 
     /**
+     * 智能代理封面：开启后对海外/走代理接口返回的封面自动经服务端代理并缓存（默认 true）
+     */
+    'proxy.cover.auto'?: boolean
+
+    /**
      * 音乐平台(内置音源 SDK)请求是否单独走代理；undefined 表示沿用 proxy.all.*
      */
     'proxy.music.enabled'?: boolean

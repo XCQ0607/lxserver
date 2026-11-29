@@ -89,6 +89,8 @@ export default {
         //   ? `http://player.kuwo.cn/webmusic/sj/dtflagdate?flag=6&rid=MUSIC_160911.jpg`
         //   : `https://y.gtimg.cn/music/photo_new/T002R500x500M000${info.album.mid}.jpg`
         songmid: songId,
+        mvId: (info.MVFLAG == '1' || info.HASMV == '1') ? songId : undefined,
+        hasMv: info.MVFLAG == '1' || info.HASMV == '1',
         albumId: decodeName(info.ALBUMID || ''),
         interval: Number.isNaN(interval) ? 0 : formatPlayTime(interval),
         albumName: info.ALBUM ? decodeName(info.ALBUM) : '',

@@ -16,6 +16,11 @@ window.DiscoverRadarModule = (function () {
             setSubTab,
         } = ctx;
 
+        let songSearchTimer = null;
+        let songSearchSeq = 0;
+        let songDropdownResults = [];
+        let songDropdownBound = false;
+
         function renderRadarSongs() {
             const el = document.getElementById('discover-radar-songs');
             const moreWrap = document.getElementById('discover-radar-more-wrap');
@@ -84,8 +89,27 @@ window.DiscoverRadarModule = (function () {
             return seeds;
         }
 
+        function getRadarSongInputMode() {
+            return state.radarSongInputMode === 'text' ? 'text' : 'tag';
+        }
+
+        function setRadarSongInputMode(mode) {
+            state.radarSongInputMode = mode === 'text' ? 'text' : 'tag';
+            const isText = state.radarSongInputMode === 'text';
+            document.querySelectorAll('[data-radar-song-mode]').forEach(btn => {
+                const active = btn.dataset.radarSongMode === state.radarSongInputMode;
+                btn.classList.toggle('bg-emerald-500', active);
+                btn.classList.toggle('text-white', active);
+                btn.classList.toggle('t-text-muted', !active);
+            });
+            if (isText) {
+                closeRadarSongDropdown();
+            }
+            renderRadarSongTags();
+        }
+
         function parseMultiSongSeeds(rawText) {
-            return rawText
+            return String(rawText || '')
                 .split(/[,，;；\n]+/)
                 .map(part => part.trim())
                 .filter(Boolean)
@@ -139,17 +163,16 @@ window.DiscoverRadarModule = (function () {
         function renderRadarSeedsBar(seeds) {
             const bar = document.getElementById('discover-radar-seeds-bar');
             if (!bar) return;
-            if (!Array.isArray(seeds) || !seeds.length) {
+            if (state.radarMode === 'song' || !Array.isArray(seeds) || !seeds.length) {
                 bar.classList.add('hidden');
                 bar.innerHTML = '';
                 return;
             }
             bar.classList.remove('hidden');
-            const canRemove = (state.radarMode === 'playlist' && state.customPlaylistSeeds.length > 0)
-                || (state.radarMode === 'song' && state.customSongSeeds.length > 0);
+            const canRemove = state.radarMode === 'playlist' && state.customPlaylistSeeds.length > 0;
             const prefix = state.radarMode === 'playlist'
                 ? (state.customPlaylistSeeds.length ? '自选歌单种子：' : '随机抽样种子：')
-                : (state.radarMode === 'song' && state.customSongSeeds.length ? '已选单曲种子：' : '本次种子：');
+                : '本次种子：';
             bar.innerHTML = `<span class="opacity-80">${prefix}</span>` + seeds.map((s, idx) => {
                 const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '';
                 return `
@@ -162,6 +185,161 @@ window.DiscoverRadarModule = (function () {
             }).join('') + (canRemove
                 ? `<button type="button" onclick="window.DiscoverManager?.clearCustomSeeds()" class="text-[11px] text-emerald-500 hover:underline ml-1">清空自选</button>`
                 : '');
+        }
+
+        function renderRadarSongTags() {
+            const tagsEl = document.getElementById('discover-radar-song-tags');
+            const inp = document.getElementById('discover-radar-song-input');
+            const clearBtn = document.getElementById('discover-radar-song-clear-btn');
+            const isText = getRadarSongInputMode() === 'text';
+            const seeds = Array.isArray(state.customSongSeeds) ? state.customSongSeeds : [];
+            if (tagsEl) {
+                tagsEl.classList.toggle('hidden', isText || seeds.length === 0);
+                tagsEl.innerHTML = isText ? '' : seeds.map((s, idx) => {
+                    const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '';
+                    return `
+                    <span class="inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium max-w-[210px] flex-shrink-0"
+                        title="${esc(s.name)}${s.singer ? ' - ' + esc(s.singer) : ''}">
+                        ${img ? `<img src="${esc(img)}" alt="${esc(s.name)}" onerror="this.remove()" class="w-3.5 h-3.5 rounded object-cover flex-shrink-0">` : ''}
+                        ${s.source ? `<span class="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 flex-shrink-0">${esc(SOURCE_NAMES[s.source] || s.source)}</span>` : ''}
+                        <span class="truncate">${esc(s.name)}${s.singer ? ` - ${esc(s.singer)}` : ''}</span>
+                        <button type="button" onclick="event.stopPropagation(); window.DiscoverManager?.removeCustomSeed(${idx})"
+                            class="ml-0.5 w-4 h-4 inline-flex items-center justify-center rounded hover:bg-rose-500/20 text-emerald-600 dark:text-emerald-300 hover:text-rose-500 flex-shrink-0"
+                            title="删除此标签">&times;</button>
+                    </span>`;
+                }).join('');
+            }
+            if (clearBtn) clearBtn.classList.toggle('hidden', isText || seeds.length === 0);
+            if (inp) {
+                if (isText) {
+                    inp.placeholder = '输入歌名或歌手关键词，如：晴天 - 周杰伦, 夜曲';
+                } else {
+                    inp.placeholder = seeds.length >= 5
+                        ? '已选满 5 首标签'
+                        : (seeds.length > 0 ? '继续搜歌添加标签...' : '搜索歌名/歌手添加为标签（最多5首）...');
+                }
+            }
+        }
+
+        function bindRadarSongDropdownOutsideClick() {
+            if (songDropdownBound) return;
+            songDropdownBound = true;
+            document.addEventListener('click', (e) => {
+                const wrap = document.getElementById('discover-radar-song-wrap');
+                if (wrap && !wrap.contains(e.target)) {
+                    closeRadarSongDropdown();
+                }
+            });
+        }
+
+        function closeRadarSongDropdown() {
+            document.getElementById('discover-radar-song-dropdown')?.classList.add('hidden');
+        }
+
+        function renderRadarSongDropdown(loading = false, query = '') {
+            const dropdown = document.getElementById('discover-radar-song-dropdown');
+            const listEl = document.getElementById('discover-radar-song-dropdown-list');
+            if (!dropdown || !listEl) return;
+            bindRadarSongDropdownOutsideClick();
+            dropdown.classList.remove('hidden');
+            if (loading) {
+                listEl.innerHTML = '<div class="py-5 text-center t-text-muted text-xs"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-1.5"></i>正在搜索歌曲...</div>';
+                return;
+            }
+            if (!songDropdownResults.length) {
+                listEl.innerHTML = `<div class="py-5 text-center t-text-muted text-xs">未找到与「${esc(query)}」相关的歌曲</div>`;
+                return;
+            }
+            const pickedKeys = new Set((state.customSongSeeds || []).map(trackExcludeKey));
+            listEl.innerHTML = songDropdownResults.map((s, idx) => {
+                const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '/music/assets/logo.svg';
+                const picked = pickedKeys.has(trackExcludeKey(s));
+                return `
+                <button type="button" onclick="window.DiscoverManager?.addRadarSongTag(${idx})"
+                    class="w-full flex items-center gap-2.5 p-1.5 rounded-lg text-left transition-colors ${picked ? 'bg-emerald-500/10 opacity-70' : 'hover:bg-emerald-500/10'}">
+                    <img src="${esc(img)}" alt="${esc(s.name)}" onerror="this.src='/music/assets/logo.svg'"
+                        class="w-8 h-8 rounded object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-medium text-xs t-text-main truncate">${esc(s.name)}</span>
+                            ${s.source ? renderSourceTag(s.source) : ''}
+                        </div>
+                        <div class="text-[11px] t-text-muted truncate">${esc(s.singer || '未知歌手')}</div>
+                    </div>
+                    <span class="text-[11px] font-medium flex-shrink-0 ${picked ? 'text-emerald-500' : 't-text-muted'}">
+                        ${picked ? '已添加' : '+ 添加'}
+                    </span>
+                </button>`;
+            }).join('');
+        }
+
+        async function searchRadarSongDropdown(rawQuery) {
+            const q = String(rawQuery || '').trim();
+            if (!q) {
+                closeRadarSongDropdown();
+                return;
+            }
+            const seq = ++songSearchSeq;
+            renderRadarSongDropdown(true, q);
+            try {
+                const apiBase = typeof window.API_BASE === 'string' ? window.API_BASE : '/api/music';
+                const cfg = getDiscoverConfig();
+                const searchable = (cfg.radarSources || []).filter(s => ['tx', 'wy', 'kg', 'kw', 'mg'].includes(s));
+                const sources = (searchable.length ? searchable : ['tx', 'wy', 'kg']).slice(0, 3);
+                const buckets = await Promise.all(sources.map(async (p) => {
+                    try {
+                        const r = await fetch(`${apiBase}/search?name=${encodeURIComponent(q)}&source=${p}&page=1&limit=8&type=song`, { headers: authHeaders() });
+                        const d = await r.json();
+                        const list = Array.isArray(d?.list) ? d.list : (Array.isArray(d) ? d : []);
+                        return list.map(item => ({ ...item, source: item.source || p }));
+                    } catch (_) {
+                        return [];
+                    }
+                }));
+                if (seq !== songSearchSeq) return;
+                const merged = [];
+                const seen = new Set();
+                const maxLen = buckets.reduce((m, a) => Math.max(m, a.length), 0);
+                for (let i = 0; i < maxLen; i++) {
+                    for (const arr of buckets) {
+                        const item = arr[i];
+                        if (!item?.name) continue;
+                        const k = trackExcludeKey(item) || `${item.source}:${item.songmid || item.id || item.name}`;
+                        if (seen.has(k)) continue;
+                        seen.add(k);
+                        merged.push(item);
+                        if (merged.length >= 15) break;
+                    }
+                    if (merged.length >= 15) break;
+                }
+                songDropdownResults = merged;
+                renderRadarSongDropdown(false, q);
+            } catch (_) {
+                if (seq !== songSearchSeq) return;
+                songDropdownResults = [];
+                renderRadarSongDropdown(false, q);
+            }
+        }
+
+        function addRadarSongTag(idx) {
+            const s = songDropdownResults[idx];
+            if (!s) return;
+            const exists = state.customSongSeeds.some(x => trackExcludeKey(x) === trackExcludeKey(s));
+            if (!exists) {
+                if (state.customSongSeeds.length >= 5) {
+                    window.showInfo?.('最多选择 5 首衍生种子');
+                    return;
+                }
+                state.customSongSeeds.push(s);
+            }
+            const inp = document.getElementById('discover-radar-song-input');
+            if (inp) {
+                inp.value = '';
+                inp.focus();
+            }
+            closeRadarSongDropdown();
+            renderRadarSongTags();
+            renderRadarSeedsBar(state.customSongSeeds);
         }
 
         function getSeedHistory() {
@@ -267,6 +445,15 @@ window.DiscoverRadarModule = (function () {
         }
 
         function getSeedPickerCandidateList() {
+            if (state.seedPickerTab === 'current') {
+                const list = state.seedPickerExternal?.songs || [];
+                const q = (document.getElementById('discover-seed-picker-current-filter')?.value || '').trim().toLowerCase();
+                if (!q) return list;
+                return list.filter(s => {
+                    const hay = `${s.name || ''} ${s.singer || ''} ${s.albumName || s.meta?.albumName || ''}`.toLowerCase();
+                    return hay.includes(q);
+                });
+            }
             if (state.seedPickerTab === 'search') {
                 return state.seedPickerSearchResults || [];
             }
@@ -343,12 +530,22 @@ window.DiscoverRadarModule = (function () {
                 return pickRepresentativeSeeds(list, 5);
             }
             if (state.radarMode === 'song') {
+                if (getRadarSongInputMode() === 'text') {
+                    const input = document.getElementById('discover-radar-song-input')?.value.trim() || '';
+                    if (input) return parseMultiSongSeeds(input);
+                    if (window.currentPlayingSong?.name) return [window.currentPlayingSong];
+                    return [];
+                }
                 if (state.customSongSeeds.length) {
                     return state.customSongSeeds.slice(0, 5);
                 }
                 const input = document.getElementById('discover-radar-song-input')?.value.trim() || '';
-                if (input) return parseMultiSongSeeds(input);
-                if (window.currentPlayingSong?.name) return [window.currentPlayingSong];
+                if (input) return [];
+                if (window.currentPlayingSong?.name) {
+                    state.customSongSeeds = [window.currentPlayingSong];
+                    renderRadarSongTags();
+                    return [window.currentPlayingSong];
+                }
                 return [];
             }
             const auto = await collectAutoSeeds();
@@ -367,7 +564,19 @@ window.DiscoverRadarModule = (function () {
                     renderRadarSeedHistory();
                 }
                 if (!seeds.length) {
-                    window.showInfo?.(state.radarMode === 'playlist' ? '所选歌单为空，请先选择有歌曲的歌单' : '请输入歌名，或先播放一首歌曲');
+                    if (state.radarMode === 'song') {
+                        const q = document.getElementById('discover-radar-song-input')?.value.trim() || '';
+                        if (getRadarSongInputMode() === 'text') {
+                            window.showInfo?.('请输入歌名或歌手关键词，或先播放一首歌曲');
+                        } else if (q) {
+                            void searchRadarSongDropdown(q);
+                            window.showInfo?.('请从搜索结果中选择歌曲标签，再生成推荐');
+                        } else {
+                            window.showInfo?.('请先搜索并选择 1~5 首歌曲标签，或先播放一首歌曲');
+                        }
+                    } else {
+                        window.showInfo?.(state.radarMode === 'playlist' ? '所选歌单为空，请先选择有歌曲的歌单' : '请输入歌名，或先播放一首歌曲');
+                    }
                     state.radarLoading = false;
                     renderRadarSongs();
                     return;
@@ -450,20 +659,73 @@ window.DiscoverRadarModule = (function () {
             }
             if (mode === 'song') {
                 const inp = document.getElementById('discover-radar-song-input');
-                if (window.currentPlayingSong?.name && !state.customSongSeeds.length && (!inp || !inp.value.trim())) {
+                if (getRadarSongInputMode() === 'tag' && window.currentPlayingSong?.name && !state.customSongSeeds.length && (!inp || !inp.value.trim())) {
                     state.customSongSeeds = [window.currentPlayingSong];
-                    if (inp) inp.value = `${window.currentPlayingSong.name}${window.currentPlayingSong.singer ? ' - ' + window.currentPlayingSong.singer : ''}`;
                 }
+                renderRadarSongTags();
                 renderRadarSeedsBar(state.customSongSeeds);
-            } else if (mode === 'auto') {
-                renderRadarSeedsBar(state.radarSeeds);
+            } else {
+                closeRadarSongDropdown();
+                if (mode === 'auto') renderRadarSeedsBar(state.radarSeeds);
             }
             renderRadarSeedHistory();
         }
 
         function onRadarSongInputChange() {
-            state.customSongSeeds = [];
-            renderRadarSeedsBar([]);
+            clearTimeout(songSearchTimer);
+            if (getRadarSongInputMode() === 'text') {
+                closeRadarSongDropdown();
+                return;
+            }
+            const q = document.getElementById('discover-radar-song-input')?.value.trim() || '';
+            if (!q) {
+                closeRadarSongDropdown();
+                return;
+            }
+            songSearchTimer = setTimeout(() => {
+                void searchRadarSongDropdown(q);
+            }, 320);
+        }
+
+        function onRadarSongKeydown(e) {
+            if (!e) return;
+            const inp = document.getElementById('discover-radar-song-input');
+            const isText = getRadarSongInputMode() === 'text';
+            if (!isText && e.key === 'Backspace') {
+                const val = inp?.value || '';
+                if (!val && state.customSongSeeds.length > 0) {
+                    e.preventDefault();
+                    removeCustomSeed(state.customSongSeeds.length - 1);
+                }
+                return;
+            }
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                clearTimeout(songSearchTimer);
+                if (isText) {
+                    void generateRadar();
+                    return;
+                }
+                const q = (inp?.value || '').trim();
+                if (q) {
+                    void searchRadarSongDropdown(q);
+                } else if (state.customSongSeeds.length > 0) {
+                    closeRadarSongDropdown();
+                    void generateRadar();
+                }
+                return;
+            }
+            if (e.key === 'Escape') {
+                closeRadarSongDropdown();
+            }
+        }
+
+        function onRadarSongFocus() {
+            if (getRadarSongInputMode() === 'text') return;
+            const q = document.getElementById('discover-radar-song-input')?.value.trim() || '';
+            if (q) {
+                void searchRadarSongDropdown(q);
+            }
         }
 
         function onRadarPlaylistChange() {
@@ -482,8 +744,7 @@ window.DiscoverRadarModule = (function () {
                 renderRadarSeedsBar(state.customPlaylistSeeds);
             } else if (state.radarMode === 'song') {
                 state.customSongSeeds.splice(idx, 1);
-                const inp = document.getElementById('discover-radar-song-input');
-                if (inp) inp.value = state.customSongSeeds.map(s => `${s.name}${s.singer ? ' - ' + s.singer : ''}`).join(', ');
+                renderRadarSongTags();
                 renderRadarSeedsBar(state.customSongSeeds);
             }
         }
@@ -494,6 +755,8 @@ window.DiscoverRadarModule = (function () {
                 state.customSongSeeds = [];
                 const inp = document.getElementById('discover-radar-song-input');
                 if (inp) inp.value = '';
+                closeRadarSongDropdown();
+                renderRadarSongTags();
             }
             renderRadarSeedsBar([]);
         }
@@ -506,14 +769,14 @@ window.DiscoverRadarModule = (function () {
                 if (state.customSongSeeds.length >= 5) state.customSongSeeds.shift();
                 state.customSongSeeds.push(item);
             }
-            const inp = document.getElementById('discover-radar-song-input');
-            if (inp) inp.value = state.customSongSeeds.map(s => `${s.name}${s.singer ? ' - ' + s.singer : ''}`).join(', ');
+            setRadarSongInputMode('tag');
+            renderRadarSongTags();
             renderRadarSeedsBar(state.customSongSeeds);
             void generateRadar();
         }
 
         function setSeedPickerTab(tab) {
-            state.seedPickerTab = tab === 'search' ? 'search' : 'playlist';
+            state.seedPickerTab = ['search', 'current'].includes(tab) ? tab : 'playlist';
             document.querySelectorAll('[data-seed-picker-tab]').forEach(btn => {
                 const active = btn.dataset.seedPickerTab === state.seedPickerTab;
                 btn.classList.toggle('bg-emerald-500', active);
@@ -523,20 +786,41 @@ window.DiscoverRadarModule = (function () {
                 btn.classList.toggle('border', !active);
                 btn.classList.toggle('t-border-main', !active);
             });
+            document.getElementById('discover-seed-picker-current-bar')?.classList.toggle('hidden', state.seedPickerTab !== 'current');
             document.getElementById('discover-seed-picker-pl-bar')?.classList.toggle('hidden', state.seedPickerTab !== 'playlist');
             document.getElementById('discover-seed-picker-search-bar')?.classList.toggle('hidden', state.seedPickerTab !== 'search');
             renderSeedPickerList();
         }
 
-        function openSeedPicker(tab = 'playlist') {
+        function openSeedPicker(tab = 'playlist', externalOptions = null) {
             const modal = document.getElementById('discover-seed-picker-modal');
             if (!modal) return;
             syncUserPlaylistSelect();
             syncPickerPlaylistSelect();
-            state.seedPickerDraft = state.radarMode === 'playlist'
-                ? [...state.customPlaylistSeeds]
-                : [...state.customSongSeeds];
-            setSeedPickerTab(tab);
+            const currentTabBtn = document.querySelector('[data-seed-picker-tab="current"]');
+            if (externalOptions && Array.isArray(externalOptions.songs)) {
+                state.seedPickerExternal = {
+                    songs: externalOptions.songs,
+                    label: externalOptions.label || '当前列表',
+                };
+                state.seedPickerDraft = [];
+                if (currentTabBtn) currentTabBtn.classList.remove('hidden');
+                const filterInp = document.getElementById('discover-seed-picker-current-filter');
+                if (filterInp) filterInp.value = '';
+                const tagsEl = document.getElementById('discover-seed-picker-current-tags');
+                if (tagsEl) {
+                    tagsEl.innerHTML = `
+                        <span class="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold">${esc(state.seedPickerExternal.label)}</span>
+                        <span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[11px] font-medium">共 ${externalOptions.songs.length} 首</span>`;
+                }
+                setSeedPickerTab('current');
+            } else {
+                if (currentTabBtn) currentTabBtn.classList.toggle('hidden', !(state.seedPickerExternal?.songs?.length));
+                state.seedPickerDraft = state.radarMode === 'playlist'
+                    ? [...state.customPlaylistSeeds]
+                    : [...state.customSongSeeds];
+                setSeedPickerTab(tab);
+            }
             renderSeedPickerSelected();
             modal.classList.remove('hidden');
         }
@@ -571,6 +855,18 @@ window.DiscoverRadarModule = (function () {
 
         function clearSeedPicker() {
             state.seedPickerDraft = [];
+            renderSeedPickerSelected();
+            renderSeedPickerList();
+        }
+
+        function randomReplaceSeedPicker() {
+            const pool = getSeedPickerCandidateList();
+            if (!pool.length) {
+                window.showInfo?.('当前列表暂无可抽样歌曲');
+                return;
+            }
+            const shuffled = [...pool].sort(() => Math.random() - 0.5);
+            state.seedPickerDraft = shuffled.slice(0, 5);
             renderSeedPickerSelected();
             renderSeedPickerList();
         }
@@ -671,18 +967,23 @@ window.DiscoverRadarModule = (function () {
                 window.showInfo?.('请至少选择 1 首种子歌曲');
                 return;
             }
-            if (state.radarMode === 'playlist') {
+            if (state.seedPickerTab !== 'current' && state.radarMode === 'playlist') {
                 state.customPlaylistSeeds = picked;
                 const pickerPl = document.getElementById('discover-seed-picker-pl-select')?.value;
                 const mainPl = document.getElementById('discover-radar-playlist-select');
                 if (pickerPl && mainPl) mainPl.value = pickerPl;
             } else {
-                setRadarMode('song');
                 state.customSongSeeds = picked;
+                setRadarMode('song');
+                setRadarSongInputMode('tag');
                 const inp = document.getElementById('discover-radar-song-input');
-                if (inp) inp.value = picked.map(s => `${s.name}${s.singer ? ' - ' + s.singer : ''}`).join(', ');
+                if (inp) inp.value = '';
+                renderRadarSongTags();
             }
             closeSeedPicker();
+            if (state.subTab !== 'radar' && typeof window.DiscoverManager?.setSubTab === 'function') {
+                window.DiscoverManager.setSubTab('radar');
+            }
             renderRadarSeedsBar(picked);
             void generateRadar();
         }
@@ -691,10 +992,19 @@ window.DiscoverRadarModule = (function () {
             window.switchTab?.('discover');
             setSubTab('radar');
             const isLinkedSong = !!(song && (song.id || song.songId || song.songmid || song.source || song.img));
-            state.customSongSeeds = isLinkedSong ? [song] : [];
-            setRadarMode('song');
             const inp = document.getElementById('discover-radar-song-input');
-            if (inp && song?.name) inp.value = `${song.name}${song.singer ? ' - ' + song.singer : ''}`;
+            closeRadarSongDropdown();
+            if (isLinkedSong) {
+                state.customSongSeeds = [song];
+                setRadarSongInputMode('tag');
+                if (inp) inp.value = '';
+            } else {
+                state.customSongSeeds = [];
+                setRadarSongInputMode('text');
+                if (inp) inp.value = song?.name ? `${song.name}${song.singer ? ' - ' + song.singer : ''}` : '';
+            }
+            setRadarMode('song');
+            renderRadarSongTags();
             renderRadarSeedsBar(state.customSongSeeds);
             void generateRadar();
         }
@@ -705,7 +1015,12 @@ window.DiscoverRadarModule = (function () {
             generateRadar,
             loadMoreRadar,
             setRadarMode,
+            setRadarSongInputMode,
             onRadarSongInputChange,
+            onRadarSongKeydown,
+            onRadarSongFocus,
+            closeRadarSongDropdown,
+            addRadarSongTag,
             onRadarPlaylistChange,
             randomizePlaylistSeeds,
             removeCustomSeed,
@@ -721,6 +1036,7 @@ window.DiscoverRadarModule = (function () {
             removeDraftSeed,
             clearSeedPicker,
             randomFillSeedPicker,
+            randomReplaceSeedPicker,
             searchSeedPickerSongs,
             confirmSeedPicker,
             renderSeedPickerList,

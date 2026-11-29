@@ -38,7 +38,11 @@ import {
   fetchDiscoverAlbumSongs,
   fetchKgArtists,
   fetchKgArtistSongs,
+  fetchKgFmScenes,
+  fetchKgFmSongs,
   fetchKgHomeDiscover,
+  fetchKgLongAudioPodcasts,
+  fetchKgNewAlbums,
   fetchKgNewSongs,
   fetchKgThemePlaylists,
   fetchKgToplists,
@@ -97,12 +101,20 @@ import {
   fetchYtmHome,
   fetchYtmMoodCategories,
   fetchYtmMoodCategoryPlaylists,
+  fetchYtmMvs,
   fetchYtmPlaylistDetail,
   fetchYtmRadioByVideoId,
   fetchYtmSceneTracks,
+  fetchYtmToplists,
   isYtmAvailable,
   searchYtmVideoId,
 } from './ytmClient'
+import {
+  fetchListenBrainzNewAlbums,
+  fetchListenBrainzScenes,
+  fetchListenBrainzSceneTracks,
+  isListenBrainzAvailable,
+} from './listenbrainzClient'
 
 const musicSdk = musicSdkRaw as any
 
@@ -180,6 +192,7 @@ export interface DiscoverOverviewOptions {
   sceneSources?: DiscoverSourceId[]
   toplistSources?: DiscoverSourceId[]
   mvSources?: DiscoverSourceId[]
+  podcastSources?: DiscoverSourceId[]
   convertOrder?: PlayableSourceId[]
   autoConvert?: boolean
   refresh?: boolean
@@ -198,6 +211,7 @@ export async function streamDiscoverOverview(
   const sceneSources = normalizeSourceList(opts.sceneSources, ['qishui', 'tx'])
   const toplistSources = normalizeSourceList(opts.toplistSources, ['wy', 'tx'])
   const mvSources = normalizeSourceList(opts.mvSources, ['wy', 'tx', 'kw'])
+  const podcastSources = normalizeSourceList(opts.podcastSources, ['wy', 'kg'])
   const convertOrder = normalizeConvertOrder(opts.convertOrder)
   const autoConvert = opts.autoConvert !== false
   const appleCountry = String(opts.appleCountry || 'cn').trim().toLowerCase() || 'cn'
@@ -330,8 +344,13 @@ export async function streamDiscoverOverview(
       const albumBuckets = await Promise.all(albumSources.map((src) => safe('albums', src, async () => {
         if (src === 'wy') return cachedProvider('overview:albums:wy', () => fetchWyNewAlbums('ALL'))
         if (src === 'tx') return cachedProvider('overview:albums:tx', () => fetchTxNewAlbums(1))
+        if (src === 'kg') return cachedProvider('overview:albums:kg', () => fetchKgNewAlbums('ALL', 1))
         if (src === 'apple') return cachedProvider(`overview:albums:apple:${appleCountry}`, () => fetchAppleNewAlbums(appleCountry, 16))
         if (src === 'deezer') return cachedProvider('overview:albums:deezer', () => fetchDeezerNewAlbums(16))
+        if (src === 'listenbrainz') {
+          if (!(await isListenBrainzAvailable())) return [] as DiscoverAlbum[]
+          return cachedProvider('overview:albums:listenbrainz', () => fetchListenBrainzNewAlbums(16), 6 * 60 * 60 * 1000)
+        }
         if (src === 'ytm') {
           if (!(await isYtmAvailable())) return [] as DiscoverAlbum[]
           const explore = await cachedProvider('overview:ytm:explore', fetchYtmExplore, YTM_CACHE_TTL)
@@ -339,7 +358,7 @@ export async function streamDiscoverOverview(
         }
         return [] as DiscoverAlbum[]
       }, [])))
-      onSection('albums', interleaveArrays(albumBuckets).slice(0, 18))
+      onSection('albums', interleaveArrays(albumBuckets).slice(0, 24))
     })())
   }
 
@@ -348,13 +367,18 @@ export async function streamDiscoverOverview(
       const sceneBuckets = await Promise.all(sceneSources.map((src) => safe('scenes', src, async () => {
         if (src === 'qishui') return cachedProvider('overview:scenes:qishui', fetchQishuiFeedModes, 6 * 60 * 60 * 1000)
         if (src === 'tx') return cachedProvider('overview:scenes:tx', fetchTxRadioScenes, 6 * 60 * 60 * 1000)
+        if (src === 'kg') return cachedProvider('overview:scenes:kg', fetchKgFmScenes, 6 * 60 * 60 * 1000)
+        if (src === 'listenbrainz') {
+          if (!(await isListenBrainzAvailable())) return [] as DiscoverScene[]
+          return fetchListenBrainzScenes()
+        }
         if (src === 'ytm') {
           if (!(await isYtmAvailable())) return [] as DiscoverScene[]
           return cachedProvider('overview:scenes:ytm', fetchYtmMoodCategories, 6 * 60 * 60 * 1000)
         }
         return [] as DiscoverScene[]
       }, [])))
-      onSection('scenes', interleaveArrays(sceneBuckets).slice(0, 54))
+      onSection('scenes', interleaveArrays(sceneBuckets).slice(0, 64))
     })())
   }
 
@@ -368,6 +392,7 @@ export async function streamDiscoverOverview(
         if (src === 'mg') return cachedProvider('overview:toplists:mg', fetchMgToplists)
         if (src === 'apple') return cachedProvider(`overview:toplists:apple:${appleCountry}`, () => fetchAppleToplists([appleCountry, 'cn', 'us', 'jp', 'kr']))
         if (src === 'deezer') return cachedProvider('overview:toplists:deezer', () => fetchDeezerToplists(12))
+        if (src === 'ytm') return cachedProvider('overview:toplists:ytm', () => fetchYtmToplists('ZZ'), YTM_CACHE_TTL)
         return [] as DiscoverToplist[]
       }, [])))
       onSection('toplists', interleaveArrays(toplistBuckets))
@@ -380,6 +405,7 @@ export async function streamDiscoverOverview(
         if (src === 'wy') return cachedProvider('overview:mvs:wy', () => fetchWyMvs(0))
         if (src === 'tx') return cachedProvider('overview:mvs:tx', () => fetchTxMvs(0))
         if (src === 'kw') return cachedProvider('overview:mvs:kw', () => fetchKwMvs(1))
+        if (src === 'ytm') return cachedProvider('overview:mvs:ytm', () => fetchYtmMvs(20), YTM_CACHE_TTL)
         return [] as DiscoverMv[]
       }, [])))
       onSection('mvs', interleaveArrays(mvBuckets))
@@ -408,7 +434,14 @@ export async function streamDiscoverOverview(
     jobs.push(safe('mgTags', 'mg', () => cachedProvider('overview:tags:mg', fetchMgPlaylistTags, 6 * 60 * 60 * 1000), [] as DiscoverTag[]).then((d) => onSection('mgTags', d)))
   }
   if (need('podcasts')) {
-    jobs.push(safe('podcasts', 'wy', () => cachedProvider('overview:podcasts:wy', fetchWyDjPrograms), [] as DiscoverPodcast[]).then((d) => onSection('podcasts', d)))
+    jobs.push((async () => {
+      const podBuckets = await Promise.all(podcastSources.map((src) => safe('podcasts', src, async () => {
+        if (src === 'wy') return cachedProvider('overview:podcasts:wy', fetchWyDjPrograms)
+        if (src === 'kg') return cachedProvider('overview:podcasts:kg', () => fetchKgLongAudioPodcasts('hot', 1, 12))
+        return [] as DiscoverPodcast[]
+      }, [])))
+      onSection('podcasts', interleaveArrays(podBuckets))
+    })())
   }
   if (need('wyDjCatelist')) {
     jobs.push(safe('wyDjCatelist', 'wy', () => cachedProvider('explore:wy_dj_catelist', fetchWyDjCatelist, 6 * 60 * 60 * 1000), [] as DiscoverTag[]).then((d) => onSection('wyDjCatelist', d)))
@@ -422,7 +455,7 @@ export async function streamDiscoverOverview(
 
   await Promise.all(jobs)
   return {
-    sources: { songSources, playlistSources, albumSources, sceneSources, toplistSources, mvSources, convertOrder },
+    sources: { songSources, playlistSources, albumSources, sceneSources, toplistSources, mvSources, podcastSources, convertOrder },
     ...(warnings.length ? { warnings } : {}),
   }
 }
@@ -466,8 +499,10 @@ export async function exploreDiscoverSection(params: {
   initial?: string
   appleCountry?: string
   username?: string
+  autoConvert?: boolean
 }) {
   const kind = params.kind
+  const autoConvert = params.autoConvert !== false
   if (kind === 'tx_newsong') {
     const type = Number(params.type) || 5
     const list = await cachedProvider(`explore:tx_newsong:${type}`, () => fetchTxNewSongs(type))
@@ -489,7 +524,7 @@ export async function exploreDiscoverSection(params: {
     if (src === 'all' || src === 'qishui') {
       tasks.push(
         fetchQishuiFeed({ preference: 'fresh', count: 12, username: params.username })
-          .then((raw) => convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 12))
+          .then((raw) => (autoConvert ? convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 12) : raw.slice(0, 12)))
           .catch(() => [])
       )
     }
@@ -499,7 +534,7 @@ export async function exploreDiscoverSection(params: {
       const startIdx = (page - 1) * 25
       tasks.push(
         cachedProvider(`explore:apple_songs:${appleCountry}:${appleLimit}`, () => fetchAppleNewSongs(appleCountry, appleLimit))
-          .then((raw) => convertSongsBatch(raw.slice(startIdx, appleLimit), DEFAULT_CONVERT_ORDER, 5, 25))
+          .then((raw) => (autoConvert ? convertSongsBatch(raw.slice(startIdx, appleLimit), DEFAULT_CONVERT_ORDER, 5, 25) : raw.slice(startIdx, appleLimit)))
           .catch(() => [])
       )
     }
@@ -507,7 +542,7 @@ export async function exploreDiscoverSection(params: {
       const deezerLimit = Math.min(30 + Math.max(0, page - 1) * 20, 100)
       tasks.push(
         cachedProvider(`explore:deezer_songs:${deezerLimit}`, () => fetchDeezerNewSongs(deezerLimit))
-          .then((raw) => convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 40))
+          .then((raw) => (autoConvert ? convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 40) : raw.slice(0, 40)))
           .catch(() => [])
       )
     }
@@ -517,7 +552,7 @@ export async function exploreDiscoverSection(params: {
           ? fetchYtmExplore().then((r) => r.songs)
           : fetchYtmHome().then((r) => r.songs)
         )
-          .then((raw) => convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 25))
+          .then((raw) => (autoConvert ? convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 25) : raw.slice(0, 25)))
           .catch(() => [])
       )
     }
@@ -666,6 +701,11 @@ export async function exploreDiscoverSection(params: {
         tasks.push(cachedProvider(`explore:kw_mvs:${page}`, () => fetchKwMvs(page)).catch(() => []))
       }
     }
+    if (src === 'all' || src === 'ytm') {
+      if (!area && channel === 'first' && page === 1) {
+        tasks.push(cachedProvider('overview:mvs:ytm', () => fetchYtmMvs(20), YTM_CACHE_TTL).catch(() => []))
+      }
+    }
     const buckets = await Promise.all(tasks)
     return { kind, source: src, area, type: channel, page, list: interleaveArrays(buckets) }
   }
@@ -705,6 +745,14 @@ export async function exploreDiscoverSection(params: {
       const list = await cachedProvider('explore:albums:deezer', () => fetchDeezerNewAlbums(24))
       return { kind, source: 'deezer', page, list }
     }
+    if (src === 'kg') {
+      const list = await cachedProvider(`explore:albums:kg:${area}:${page}`, () => fetchKgNewAlbums(area, page))
+      return { kind, source: 'kg', area, page, list }
+    }
+    if (src === 'listenbrainz') {
+      const list = await cachedProvider('overview:albums:listenbrainz', () => fetchListenBrainzNewAlbums(30), 6 * 60 * 60 * 1000)
+      return { kind, source: 'listenbrainz', page, list }
+    }
     if (src === 'ytm') {
       const list = await cachedProvider('explore:albums:ytm', () => fetchYtmExplore().then((r) => r.albums))
       return { kind, source: 'ytm', page, list }
@@ -727,26 +775,26 @@ export async function exploreDiscoverSection(params: {
   if (kind === 'apple_songs') {
     const country = params.appleCountry || params.area || 'cn'
     const raw = await cachedProvider(`explore:apple_songs:${country}`, () => fetchAppleNewSongs(country, 30))
-    const list = await convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 25)
+    const list = autoConvert ? await convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 25) : raw.slice(0, 25)
     return { kind, appleCountry: country, list }
   }
   if (kind === 'apple_toplist_songs') {
     const idMatch = /^apple_([a-z]{2})_songs$/i.exec(params.id || '')
     const country = idMatch?.[1]?.toLowerCase() || params.appleCountry || params.area || 'cn'
     const raw = await cachedProvider(`explore:apple_toplist:${country}`, () => fetchAppleNewSongs(country, 50))
-    const list = await convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 30)
+    const list = autoConvert ? await convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 30) : raw.slice(0, 30)
     return { kind, id: params.id || `apple_${country}_songs`, appleCountry: country, list }
   }
   if (kind === 'deezer_songs') {
     const raw = await cachedProvider('explore:deezer_songs', () => fetchDeezerNewSongs(30))
-    const list = await convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 25)
+    const list = autoConvert ? await convertSongsBatch(raw, DEFAULT_CONVERT_ORDER, 5, 25) : raw.slice(0, 25)
     return { kind, list }
   }
   if (kind === 'deezer_toplist_songs') {
     const id = params.id || ''
     if (!id) throw new Error('Missing deezer toplist id')
     const detail = await cachedProvider(`explore:deezer_toplist:${id}`, () => fetchDeezerPlaylistDetail(id))
-    const list = await convertSongsBatch(detail.list, DEFAULT_CONVERT_ORDER, 5, 30)
+    const list = autoConvert ? await convertSongsBatch(detail.list, DEFAULT_CONVERT_ORDER, 5, 30) : detail.list.slice(0, 30)
     return { kind, id, info: detail.info, list }
   }
   if (kind === 'kg_home_rec') {
@@ -757,6 +805,12 @@ export async function exploreDiscoverSection(params: {
     const page = Math.max(Number(params.page) || 1, 1)
     const limit = Math.min(Math.max(Number(params.limit) || 12, 1), 50)
     const offset = params.offset !== undefined ? Math.max(Number(params.offset) || 0, 0) : (page - 1) * limit
+    const src = params.source || 'wy'
+    if (src === 'kg') {
+      const djType = params.type === 'new' ? 'new' : 'hot'
+      const list = await cachedProvider(`explore:kg_dj:${djType}:${page}:${limit}`, () => fetchKgLongAudioPodcasts(djType, page, limit))
+      return { kind, source: 'kg', type: djType, page, limit, list }
+    }
     if (params.cateId) {
       const cateId = String(params.cateId).trim()
       const list = await cachedProvider(`explore:wy_dj:cat:${cateId}:${limit}:${offset}`, () => fetchWyDjByCategory(cateId, limit, offset))
@@ -764,8 +818,11 @@ export async function exploreDiscoverSection(params: {
     }
     if (params.type === 'hot' || params.type === 'new' || page > 1 || params.offset !== undefined) {
       const djType = params.type === 'new' ? 'new' : 'hot'
-      const list = await cachedProvider(`explore:wy_dj:${djType}:${limit}:${offset}`, () => fetchWyDjToplist(djType, limit, offset))
-      return { kind, type: djType, page, limit, offset, list }
+      const [wyList, kgList] = await Promise.all([
+        cachedProvider(`explore:wy_dj:${djType}:${limit}:${offset}`, () => fetchWyDjToplist(djType, limit, offset)).catch(() => [] as DiscoverPodcast[]),
+        src === 'all' ? cachedProvider(`explore:kg_dj:${djType}:${page}:${limit}`, () => fetchKgLongAudioPodcasts(djType, page, limit)).catch(() => [] as DiscoverPodcast[]) : Promise.resolve([] as DiscoverPodcast[]),
+      ])
+      return { kind, type: djType, page, limit, offset, list: src === 'all' ? interleaveArrays([wyList, kgList]) : wyList }
     }
     const list = await cachedProvider('overview:podcasts:wy', fetchWyDjPrograms)
     return { kind, type: 'program', page: 1, limit: 12, list }
@@ -782,11 +839,11 @@ export async function exploreDiscoverSection(params: {
     const list = await cachedProvider(`explore:album_detail:${source}:${id}:${source === 'apple' ? appleCountry : ''}`, () =>
       fetchDiscoverAlbumSongs(source, id, appleCountry)
     )
-    if (source === 'apple' || source === 'deezer' || source === 'ytm') {
+    if (autoConvert && (source === 'apple' || source === 'deezer' || source === 'ytm')) {
       const converted = await convertSongsBatch(list, DEFAULT_CONVERT_ORDER, 5, 30)
       return { kind, source, id, list: converted }
     }
-    return { kind, source, id, list }
+    return { kind, source, id, list: list.slice(0, 30) }
   }
   throw new Error(`Unsupported explore kind: ${kind}`)
 }
@@ -804,16 +861,26 @@ export async function getSceneTracks(options: {
   const count = Math.min(Math.max(Number(options.count) || 20, 1), 30)
   const convertOrder = normalizeConvertOrder(options.convertOrder)
   const actualSceneId = options.sceneId === '__qishui_personal__' ? undefined : options.sceneId
+  if (actualSceneId?.startsWith('kg_fm:')) {
+    const list = await fetchKgFmSongs(actualSceneId, count)
+    return {
+      list: dedupeSongs(list),
+      rawCount: list.length,
+      convertedCount: list.length,
+    }
+  }
   const raw = actualSceneId?.startsWith('ytm_mood:')
     ? await fetchYtmSceneTracks(actualSceneId, count)
-    : await fetchQishuiFeed({
-        scene: actualSceneId,
-        preference: actualSceneId ? undefined : options.preference,
-        count,
-        playedIds: options.playedIds,
-        requestCount: options.page || 1,
-        username: options.username,
-      })
+    : actualSceneId?.startsWith('lb_tag:')
+      ? await fetchListenBrainzSceneTracks(actualSceneId, count)
+      : await fetchQishuiFeed({
+          scene: actualSceneId,
+          preference: actualSceneId ? undefined : options.preference,
+          count,
+          playedIds: options.playedIds,
+          requestCount: options.page || 1,
+          username: options.username,
+        })
   let list = raw
   let convertedCount = 0
   if (options.autoConvert !== false && raw.length) {
@@ -932,8 +999,12 @@ async function resolveTxNumericId(seed: DiscoverSeedInput): Promise<string | nul
   }
 }
 
-function withReason(songs: DiscoverSong[], reason: string): DiscoverSong[] {
-  return songs.map((s) => (s.reason ? s : { ...s, reason }))
+function withReason(songs: DiscoverSong[], reason: string, engine?: string): DiscoverSong[] {
+  return songs.map((s) => ({
+    ...s,
+    reason: s.reason || reason,
+    ...(engine && !s._recommendEngine ? { _recommendEngine: engine } : {}),
+  }))
 }
 
 export async function recommendFromSeeds(
@@ -954,125 +1025,134 @@ export async function recommendFromSeeds(
     excludeKeys.add(`${normalizeSongName(s.name)}::${lead}`)
   }
 
-  // L1 强相似层：真正针对种子歌曲做相似关联推荐（QQ 相似歌曲 + YTM 单曲电台 + Deezer 检索衍生）
-  const l1Tasks: Promise<DiscoverSong[]>[] = []
+  // 所有已勾选引擎并发工作，按配额交错混排，避免单一引擎（如 QQ）垄断全部结果
+  const engineBuckets: Promise<DiscoverSong[]>[] = []
+
+  // 1) QQ 相似推荐（单曲强相似）
   if (sources.includes('tx')) {
-    const txSeeds = validSeeds.slice(0, 3)
-    for (const seed of txSeeds) {
-      l1Tasks.push((async () => {
+    engineBuckets.push((async () => {
+      const txSeeds = validSeeds.slice(0, 3)
+      const perSeed = await Promise.all(txSeeds.map(async (seed) => {
         const txId = await resolveTxNumericId(seed)
         if (!txId) return [] as DiscoverSong[]
         const res = await fetchTxSimilarBySongId(txId).catch(() => [])
-        return withReason(res, `因《${seed.name}》相似推荐`)
-      })())
-    }
+        return withReason(res.slice(0, 8), seed.name, 'tx')
+      }))
+      return interleaveArrays(perSeed).slice(0, 12)
+    })())
   }
+
+  // 2) YT Music 单曲衍生电台
   if (sources.includes('ytm')) {
-    l1Tasks.push((async () => {
+    engineBuckets.push((async () => {
       if (!(await isYtmAvailable())) return [] as DiscoverSong[]
-      const seed = validSeeds[0]
-      const lead = String(seed.singer || '').split(/[、,，/&]/)[0]?.trim() || ''
-      const videoId = (seed.source === 'ytm' && seed.songId)
-        ? String(seed.songId)
-        : await searchYtmVideoId(seed.name, lead).catch(() => null)
-      if (!videoId) return [] as DiscoverSong[]
-      const ytmRaw = await fetchYtmRadioByVideoId(videoId, 18).catch(() => [])
-      const converted = ytmRaw.length ? await convertSongsBatch(ytmRaw, convertOrder, 5, 14) : []
-      return withReason(converted, `因《${seed.name}》电台推荐`)
+      for (const seed of validSeeds.slice(0, 2)) {
+        const lead = String(seed.singer || '').split(/[、,，/&]/)[0]?.trim() || ''
+        const videoId = (seed.source === 'ytm' && seed.songId)
+          ? String(seed.songId)
+          : await searchYtmVideoId(seed.name, lead).catch(() => null)
+        if (!videoId) continue
+        const ytmRaw = await fetchYtmRadioByVideoId(videoId, 16).catch(() => [])
+        if (!ytmRaw.length) continue
+        const converted = await convertSongsBatch(ytmRaw, convertOrder, 5, 10)
+        if (converted.length) return withReason(converted, seed.name, 'ytm')
+      }
+      return [] as DiscoverSong[]
     })())
   }
+
+  // 3) Deezer 检索衍生
   if (sources.includes('deezer')) {
-    l1Tasks.push((async () => {
-      const seed = validSeeds[0]
-      const lead = String(seed.singer || '').split(/[、,，/&]/)[0]?.trim() || ''
-      const dzRaw = await searchDeezerTracks(`${seed.name} ${lead}`.trim(), 10).catch(() => [])
-      const converted = dzRaw.length ? await convertSongsBatch(dzRaw, convertOrder, 5, 10) : []
-      return withReason(converted, `来自「${seed.name}」衍生推荐`)
+    engineBuckets.push((async () => {
+      for (const seed of validSeeds.slice(0, 2)) {
+        const lead = String(seed.singer || '').split(/[、,，/&]/)[0]?.trim() || ''
+        const dzRaw = await searchDeezerTracks(`${seed.name} ${lead}`.trim(), 10).catch(() => [])
+        if (!dzRaw.length) continue
+        const converted = await convertSongsBatch(dzRaw, convertOrder, 5, 8)
+        if (converted.length) return withReason(converted, seed.name, 'deezer')
+      }
+      return [] as DiscoverSong[]
     })())
   }
 
-  const l1Buckets = await Promise.all(l1Tasks)
-  let merged = dedupeSongs(interleaveArrays(l1Buckets), excludeKeys)
+  // 4) 网易云 / 酷我 / 酷狗 同种子主唱关联曲目（每个勾选引擎独立出桶）
+  const artistSeeds = validSeeds
+    .map((s) => ({
+      seedName: s.name,
+      artist: String(s.singer || '').split(/[、,，/&]/)[0]?.trim() || '',
+    }))
+    .filter((x) => x.artist)
+    .slice(0, 3)
 
-  // L1 二跳扩展：若结果不足且启用了 QQ，取前 2 首 QQ 结果继续找相似
+  for (const plat of ['wy', 'kw', 'kg'] as const) {
+    if (!sources.includes(plat) || !artistSeeds.length) continue
+    engineBuckets.push((async () => {
+      const perArtist = await Promise.all(artistSeeds.map(async ({ artist }) => {
+        try {
+          const res = await musicSdk?.[plat]?.musicSearch?.search(artist, 1, 6)
+          const rawList: any[] = Array.isArray(res?.list) ? res.list : []
+          const songs = rawList
+            .map((item: any) => normalizePlayableSong(item, plat))
+            .filter((s: DiscoverSong | null): s is DiscoverSong => s !== null)
+          return withReason(songs.slice(0, 4), artist, plat)
+        } catch {
+          return [] as DiscoverSong[]
+        }
+      }))
+      return interleaveArrays(perArtist).slice(0, 8)
+    })())
+  }
+
+  // 5) 汽水 / 酷狗 发现流补充
+  if (sources.includes('qishui')) {
+    engineBuckets.push(
+      fetchQishuiFeed({ preference: 'fresh', count: 8, username: options.username })
+        .then((qRaw) => (qRaw.length ? convertSongsBatch(qRaw, convertOrder, 5, 6) : []))
+        .then((res) => withReason(res, '汽水漫游', 'qishui'))
+        .catch(() => [])
+    )
+  }
+
+  const allBuckets = await Promise.all(engineBuckets)
+  let merged = dedupeSongs(interleaveArrays(allBuckets), excludeKeys)
+
+  // 若仍不足 limit 且勾选了酷狗，补充酷狗发现流；勾选了 QQ 则做二跳扩展
+  if (merged.length < limit && sources.includes('kg')) {
+    const kgRec = await fetchKgHomeDiscover()
+      .then((res) => withReason(res, '发现精选', 'kg'))
+      .catch(() => [])
+    merged = dedupeSongs([...merged, ...kgRec], excludeKeys)
+  }
   if (merged.length > 0 && merged.length < limit && sources.includes('tx')) {
     const hopSeeds = merged.filter((s) => s.source === 'tx' && s.songId).slice(0, 2)
     if (hopSeeds.length) {
       const hopResults = await Promise.all(
         hopSeeds.map(async (s) => {
           const res = await fetchTxSimilarBySongId(s.songId!).catch(() => [])
-          return withReason(res, `来自「${s.name}」衍生推荐`)
+          return withReason(res.slice(0, 6), s.name, 'tx')
         })
       )
       merged = dedupeSongs([...merged, ...interleaveArrays(hopResults)], excludeKeys)
     }
   }
 
-  // L2 多歌手关联扩展层：当强相似层不足时，取多个种子的主唱到用户启用的平台拉取同歌手热门歌曲
-  if (merged.length < limit) {
-    const artists = Array.from(
-      new Set(
-        validSeeds
-          .map((s) => String(s.singer || '').split(/[、,，/&]/)[0]?.trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 3)
-    const playableConfigured = sources.filter((s): s is PlayableSourceId => ['wy', 'tx', 'kg', 'kw'].includes(s))
-    const searchPlatforms = playableConfigured.length ? playableConfigured.slice(0, 3) : [convertOrder[0] || 'tx']
-    if (artists.length) {
-      const l2Buckets = await Promise.all(
-        artists.flatMap((artist) =>
-          searchPlatforms.map(async (plat) => {
-            try {
-              const res = await musicSdk?.[plat]?.musicSearch?.search(artist, 1, 8)
-              const rawList: any[] = Array.isArray(res?.list) ? res.list : []
-              const songs = rawList
-                .map((item: any) => normalizePlayableSong(item, plat))
-                .filter((s: DiscoverSong | null): s is DiscoverSong => s !== null)
-              return withReason(songs, `来自「${artist}」热门曲目`)
-            } catch {
-              return [] as DiscoverSong[]
-            }
-          })
-        )
-      )
-      merged = dedupeSongs([...merged, ...interleaveArrays(l2Buckets)], excludeKeys)
-    }
-  }
-
-  // L3 通用发现流兜底层：仅在 L1 + L2 仍不足且勾选了酷狗/汽水时补足末尾
-  if (merged.length < limit) {
-    const l3Tasks: Promise<DiscoverSong[]>[] = []
-    if (sources.includes('kg')) {
-      l3Tasks.push(
-        fetchKgHomeDiscover()
-          .then((res) => withReason(res, '雷达为你精选'))
-          .catch(() => [])
-      )
-    }
-    if (sources.includes('qishui')) {
-      l3Tasks.push(
-        fetchQishuiFeed({ preference: 'fresh', count: 10, username: options.username })
-          .then((qRaw) => (qRaw.length ? convertSongsBatch(qRaw, convertOrder, 5, 10) : []))
-          .then((res) => withReason(res, '雷达为你精选'))
-          .catch(() => [])
-      )
-    }
-    if (l3Tasks.length) {
-      const l3Buckets = await Promise.all(l3Tasks)
-      merged = dedupeSongs([...merged, ...interleaveArrays(l3Buckets)], excludeKeys)
-    }
+  const finalList = merged.slice(0, limit)
+  const engines: Record<string, number> = {}
+  for (const item of finalList) {
+    const eng = item._recommendEngine || item._discoverSource || item.source || 'unknown'
+    engines[eng] = (engines[eng] || 0) + 1
   }
 
   return {
-    list: merged.slice(0, limit),
-    strategy: merged.length ? 'multi-seed' : 'none',
+    list: finalList,
+    strategy: finalList.length ? 'multi-seed' : 'none',
     seedCount: validSeeds.length,
+    engines,
   }
 }
 
-export async function convertSingleSong(song: DiscoverSong, convertOrder?: PlayableSourceId[]) {
-  return convertSongToPlayable(song, normalizeConvertOrder(convertOrder), true)
+export async function convertSingleSong(song: DiscoverSong, convertOrder?: PlayableSourceId[], skipCache = false) {
+  return convertSongToPlayable(song, normalizeConvertOrder(convertOrder), true, skipCache)
 }
 
 /**

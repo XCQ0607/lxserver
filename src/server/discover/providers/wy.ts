@@ -13,6 +13,8 @@ export function normalizeWyTrack(raw: any): DiscoverSong | null {
   return normalizePlayableSong({
     id: String(song.id),
     songmid: String(song.id),
+    mvId: song.mv ? String(song.mv) : undefined,
+    hasMv: Boolean(song.mv),
     name: String(song.name),
     singer,
     albumName: String(album.name || ''),
