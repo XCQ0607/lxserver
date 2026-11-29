@@ -411,11 +411,11 @@ export default {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B143 Safari/601.1',
       },
     })
-    if (!songInfo.list) {
+    if (!songInfo.list || (songInfo.global_collection_id && songInfo.list.length <= 10)) {
       if (songInfo.global_collection_id) {
         return this.getListDetailByGcidChain(songInfo.global_collection_id, chain)
           .catch(() => this.getUserListDetail2(songInfo.global_collection_id))
-      } else return this.getUserListDetail4(songInfo, chain, page).catch(() => this.getUserListDetail5(chain))
+      } else if (!songInfo.list) return this.getUserListDetail4(songInfo, chain, page).catch(() => this.getUserListDetail5(chain))
     }
     let list = await this.getMusicInfos(songInfo.list)
     // console.log(info, songInfo)
@@ -503,20 +503,12 @@ export default {
   createGetListDetail2Task(id, total) {
     let tasks = []
     let page = 0
-    while (total) {
-      const limit = total > 300 ? 300 : total
-      total -= limit
+    while (total > 0) {
+      const pageSize = 300
+      total = Math.max(0, total - pageSize)
       page += 1
-      const params = 'appid=1058&global_specialid=' + id + '&specialid=0&plat=0&version=8000&page=' + page + '&pagesize=' + limit + '&srcappid=2919&clientver=20000&clienttime=1586163263991&mid=1586163263991&uuid=1586163263991&dfid=-'
-      tasks.push(this.createHttp(`https://mobiles.kugou.com/api/v5/special/song_v2?${params}&signature=${signatureParams(params, 'web')}`, {
-        headers: {
-          mid: '1586163263991',
-          Referer: 'https://m3ws.kugou.com/share/index.php',
-          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 11_0 like Mac OS X) AppleWebKit/604.1.38 (KHTML, like Gecko) Version/11.0 Mobile/15A372 Safari/604.1',
-          dfid: '-',
-          clienttime: '1586163263991',
-        },
-      }).then(data => data.info))
+      const params = `specialid=0&need_sort=1&module=CloudMusic&clientver=11409&pagesize=${pageSize}&global_collection_id=${id}&userid=0&page=${page}&type=1&area_code=1&appid=1005`
+      tasks.push(this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?${params}&signature=${signatureParams(params)}`).then(data => data.info || []))
     }
     return Promise.all(tasks).then(([...datas]) => datas.flat())
   },
@@ -551,6 +543,9 @@ export default {
       }).then(data => data.list.info))
     }
     const hashs = await Promise.all(tasks).then(([...datas]) => datas.flat())
+    if (info.count > 10 && hashs.length <= 10) {
+      return this.getUserListDetail2(id)
+    }
     let list = await this.getMusicInfos(hashs)
     return {
       list,

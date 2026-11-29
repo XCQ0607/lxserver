@@ -22,6 +22,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { registerLocalSyncEvent, callObj, sync } from './sync'
 import { authCode, authConnect } from './auth/auth'
 import { getAddress, sendStatus, decryptMsg, encryptMsg, getIP } from '@/utils/tools'
+import { createCpuMonitor, getMemoryStats } from '@/utils/cpuMonitor'
 import { accessLog, startupLog, syncLog, loginLog, tokenLog } from '@/utils/log4js'
 import {
   File,
@@ -1405,6 +1406,8 @@ const handleCastRequest = createCastHandler(req => {
   return { owner: verifyUserAuth(saved) || validSession?.user || (validSession ? sessionId : 'public'), headers, valid: allowed }
 })
 
+const cpuMonitor = createCpuMonitor()
+
 const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promise((resolve, reject) => {
   remasterStaging.initialize()
   const httpServer = http.createServer(async (req, res) => {
@@ -1706,50 +1709,26 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
 
-        const totalMem = os.totalmem()
-        const freeMem = os.freemem()
-
-        // 重新实现更准确的 CPU 使用率计算（支持 Windows）
-        const getSystemCpuUsage = () => {
-          const cpus = os.cpus()
-          let idle = 0; let total = 0
-          cpus.forEach(cpu => {
-            for (const type in cpu.times) { total += (cpu.times as any)[type] }
-            idle += cpu.times.idle
-          })
-          const last = global.lx.lastCpuSample || { idle: 0, total: 0 }
-          const deltaIdle = idle - last.idle
-          const deltaTotal = total - last.total
-          global.lx.lastCpuSample = { idle, total }
-          if (deltaTotal === 0) return '0.00'
-          return (100 * (1 - deltaIdle / deltaTotal)).toFixed(2)
-        }
-
-        const getProcessCpuUsage = () => {
-          const currentUsage = process.cpuUsage()
-          const currentTime = Date.now()
-          const last = global.lx.lastProcessSample || { cpu: process.cpuUsage(), time: Date.now() - 100 }
-          const deltaUsage = {
-            user: currentUsage.user - last.cpu.user,
-            system: currentUsage.system - last.cpu.system,
-          }
-          const deltaTime = (currentTime - last.time) * 1000 // microseconds
-          global.lx.lastProcessSample = { cpu: currentUsage, time: currentTime }
-          if (deltaTime === 0) return '0.00'
-          return ((deltaUsage.user + deltaUsage.system) / deltaTime / os.cpus().length * 100).toFixed(2)
-        }
+        const {
+          totalMemory: totalMem,
+          freeMemory: freeMem,
+          processRss,
+          systemMemoryUsage,
+          processMemoryUsage,
+        } = getMemoryStats()
+        const { cpuUsage, processCpuUsage } = cpuMonitor.sample()
 
         const status = {
           users: global.lx.config.users.length,
           devices: wss?.clients.size ?? 0,
           uptime: process.uptime(),
-          memory: process.memoryUsage().rss,
+          memory: processRss,
           totalMemory: totalMem,
           freeMemory: freeMem,
-          systemMemoryUsage: ((totalMem - freeMem) / totalMem * 100).toFixed(2),
-          processMemoryUsage: (process.memoryUsage().rss / totalMem * 100).toFixed(2),
-          cpuUsage: getSystemCpuUsage(),
-          processCpuUsage: getProcessCpuUsage(),
+          systemMemoryUsage,
+          processMemoryUsage,
+          cpuUsage,
+          processCpuUsage,
           osUptime: os.uptime(),
           cpus: os.cpus().length,
           cpuModel: os.cpus()[0]?.model || 'Unknown',

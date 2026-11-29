@@ -798,10 +798,10 @@ class App {
                 borderColor: themeColors().series[0],
                 backgroundColor: themeColors().series[0],
                 borderWidth: 2,
-                pointRadius: 2,
-                pointHoverRadius: 5,
-                tension: 0.35,
-                fill: false
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                tension: 0.38,
+                fill: true
             },
             {
                 label: '本服务 CPU (%)',
@@ -810,10 +810,10 @@ class App {
                 borderColor: themeColors().series[2],
                 backgroundColor: themeColors().series[2],
                 borderWidth: 2,
-                pointRadius: 2,
-                pointHoverRadius: 5,
-                tension: 0.35,
-                fill: false
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                tension: 0.38,
+                fill: true
             }
         ]);
 
@@ -861,10 +861,10 @@ class App {
                 borderColor: themeColors().series[1],
                 backgroundColor: themeColors().series[1],
                 borderWidth: 2,
-                pointRadius: 2,
-                pointHoverRadius: 5,
-                tension: 0.35,
-                fill: false
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                tension: 0.38,
+                fill: true
             },
             {
                 label: '本服务内存 (%)',
@@ -873,10 +873,10 @@ class App {
                 borderColor: themeColors().series[3],
                 backgroundColor: themeColors().series[3],
                 borderWidth: 2,
-                pointRadius: 2,
-                pointHoverRadius: 5,
-                tension: 0.35,
-                fill: false
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                tension: 0.38,
+                fill: true
             }
         ]);
 
@@ -938,11 +938,26 @@ class App {
 
         if (!chartInstance) {
             const ctx = canvas.getContext('2d');
+            const makeAreaGrad = (hexColor, alphaTop = 0.16) => {
+                if (!ctx || !hexColor) return hexColor;
+                const m = String(hexColor).trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+                if (!m) return 'transparent';
+                const hex = m[1].length === 3 ? m[1].split('').map(c => c + c).join('') : m[1];
+                const r = parseInt(hex.slice(0, 2), 16), gCol = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
+                const g = ctx.createLinearGradient(0, 0, 0, canvas.parentElement?.clientHeight || 190);
+                g.addColorStop(0, `rgba(${r}, ${gCol}, ${b}, ${alphaTop})`);
+                g.addColorStop(1, `rgba(${r}, ${gCol}, ${b}, 0)`);
+                return g;
+            };
+            const styledDatasets = datasets.map((ds, i) => ({
+                ...ds,
+                backgroundColor: ds.fill ? makeAreaGrad(ds.borderColor, i === 0 ? 0.16 : 0.08) : ds.backgroundColor
+            }));
             chartInstance = new Chart(ctx, {
                 type: 'line',
                 data: {
                     labels: [...labels],
-                    datasets: datasets
+                    datasets: styledDatasets
                 },
                 options: {
                     responsive: true,
@@ -975,9 +990,9 @@ class App {
                     scales: {
                         x: {
                             display: true,
+                            border: { display: false },
                             grid: {
-                                color: themeColors().grid,
-                                drawBorder: false
+                                display: false
                             },
                             ticks: {
                                 color: themeColors().tick,
@@ -990,9 +1005,10 @@ class App {
                             display: true,
                             suggestedMin: 0,
                             suggestedMax: suggestedMax,
+                            border: { display: false, dash: [3, 3] },
                             grid: {
                                 color: themeColors().grid,
-                                drawBorder: false
+                                tickLength: 0
                             },
                             ticks: {
                                 color: themeColors().tick,

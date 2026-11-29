@@ -666,10 +666,10 @@
                 <!-- Discover View -->
                 <div id="view-discover"
                     class="absolute inset-0 flex flex-col px-2 md:px-6 hidden opacity-0 transition-all duration-300 overflow-hidden">
-                    <div id="discover-scroll-container" class="flex-1 overflow-y-auto pr-1 pt-2 md:pt-6 player-scroll-pb scroll-edge-fade-both space-y-5">
+                    <div id="discover-scroll-container" class="flex-1 overflow-y-auto overflow-x-hidden pr-1 pt-2 md:pt-6 player-scroll-pb scroll-edge-fade-both space-y-5">
                         <!-- Top Bar & API Feature Dock -->
-                        <div class="flex items-center justify-between gap-2">
-                            <div class="min-w-0">
+                        <div class="flex items-center justify-between gap-2 min-w-0">
+                            <div class="min-w-0 flex-shrink-0">
                                 <h2 class="text-lg md:text-2xl font-bold t-text-main tracking-tight flex items-center gap-2">
                                     <span
                                         class="inline-flex w-7 h-7 md:w-8 md:h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-cyan-500 text-white items-center justify-center shadow-sm flex-shrink-0">
@@ -679,7 +679,7 @@
                                 </h2>
                                 <p class="hidden sm:block text-xs t-text-muted mt-0.5">多平台官方海报、场景电台、语种新歌、精品标签与跨平台衍生雷达</p>
                             </div>
-                            <div class="flex items-center gap-1.5 md:gap-2 flex-shrink-0">
+                            <div class="discover-filter-rail flex items-center gap-1.5 md:gap-2 min-w-0 flex-1 sm:flex-initial sm:justify-end whitespace-nowrap">
                                 <button type="button" id="discover-warnings-pill" onclick="window.DiscoverManager?.showWarningsDetail()"
                                     title="部分音源加载异常，点击查看详情"
                                     class="hidden px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-[11px] font-medium flex items-center gap-1 hover:bg-amber-500/25 transition-colors">
