@@ -1177,21 +1177,31 @@ export async function getToplistPreviews(
   const previews: Record<string, Array<{ name: string; singer: string }>> = {}
   if (!normalized.length) return previews
 
+  const toPreviewTracks = (list: any[]): Array<{ name: string; singer: string }> =>
+    (Array.isArray(list) ? list : [])
+      .slice(0, 3)
+      .map((tr: any) => ({
+        name: String(tr?.name || '').trim(),
+        singer: String(tr?.singer || '').trim(),
+      }))
+      .filter((tr) => tr.name)
+
   const fetchOne = async (source: string, id: string): Promise<Array<{ name: string; singer: string }>> => {
     if (source === 'kw') return fetchKwToplistPreviewById(id)
     if (source === 'mg') return fetchMgToplistPreviewById(id)
+    if (source === 'deezer') {
+      const detail = await fetchDeezerPlaylistDetail(id)
+      return toPreviewTracks(detail?.list)
+    }
+    if (source === 'ytm') {
+      const detail = await fetchYtmPlaylistDetail(id, 5)
+      return toPreviewTracks(detail?.list)
+    }
     if (source === 'wy' || source === 'tx' || source === 'kg') {
       const api = musicSdk?.[source]?.leaderboard
       if (!api || typeof api.getList !== 'function') return []
       const res = await api.getList(id, 1)
-      const list = Array.isArray(res?.list) ? res.list : []
-      return list
-        .slice(0, 3)
-        .map((tr: any) => ({
-          name: String(tr?.name || '').trim(),
-          singer: String(tr?.singer || '').trim(),
-        }))
-        .filter((tr: { name: string; singer: string }) => tr.name)
+      return toPreviewTracks(res?.list)
     }
     return []
   }

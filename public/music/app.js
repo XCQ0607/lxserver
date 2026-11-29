@@ -2168,33 +2168,27 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // 为歌词收起按钮添加交互恢复逻辑（支持桌面端悬停与移动端触屏操作唤醒）
-    const toggleLyricsBtn = document.getElementById('btn-toggle-lyrics');
-    if (toggleLyricsBtn) {
-        toggleLyricsBtn.addEventListener('mouseenter', () => {
+    // 为歌词页顶部导航按钮添加交互恢复逻辑（支持桌面端悬停与移动端触屏操作唤醒）
+    getDetailNavActionButtons().forEach(btn => {
+        btn.addEventListener('mouseenter', () => {
             if (toggleLyricsBtnTimeout) clearTimeout(toggleLyricsBtnTimeout);
-            toggleLyricsBtn.classList.remove('faint');
+            setDetailNavButtonsFaint(false);
         });
-        toggleLyricsBtn.addEventListener('mouseleave', () => {
+        btn.addEventListener('mouseleave', () => {
             const view = document.getElementById('view-player-detail');
             if (view && !view.classList.contains('translate-y-[100%]')) {
                 startToggleLyricsBtnTimer();
             }
         });
-    }
+    });
 
-    // 移动端/桌面端屏幕操作时唤醒收起按钮并重置自动隐藏倒计时
+    // 移动端/桌面端屏幕操作时唤醒顶部导航按钮并重置自动隐藏倒计时
     const viewPlayerDetail = document.getElementById('view-player-detail');
     if (viewPlayerDetail) {
         const wakeUpLyricsBtn = () => {
             if (!isLyricViewOpen) return;
-            const toggleBtn = document.getElementById('btn-toggle-lyrics');
-            if (toggleBtn) {
-                if (toggleBtn.classList.contains('faint')) {
-                    toggleBtn.classList.remove('faint');
-                }
-                startToggleLyricsBtnTimer();
-            }
+            setDetailNavButtonsFaint(false);
+            startToggleLyricsBtnTimer();
         };
 
         ['touchstart', 'touchmove', 'click', 'mousemove'].forEach(evt => {
@@ -2327,6 +2321,7 @@ function renderQueue() {
                     <div data-rating-badges class="flex items-center gap-1 mt-0.5 overflow-hidden whitespace-nowrap">
                         ${getSourceTags(song, { compact: true, queueIndex: index })}
                         ${getQualityTags(song)}
+                        <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(song) : ''}"></span>
                     </div>
                 </div>
 
@@ -2347,6 +2342,7 @@ function renderQueue() {
             </div>
         `;
     }).join('');
+    window.ServerFileState?.paintBadges(listContainer);
 
     // Initialize/Update Sortable (Supports Mobile Touch)
     if (typeof Sortable !== 'undefined' && listContainer) {
@@ -12712,8 +12708,7 @@ function toggleLyrics(fromPopState = false, trigger = null) {
     } else {
         view.classList.add('translate-y-[100%]', 'opacity-0');
         if (toggleLyricsBtnTimeout) clearTimeout(toggleLyricsBtnTimeout);
-        const toggleBtn = document.getElementById('btn-toggle-lyrics');
-        if (toggleBtn) toggleBtn.classList.remove('faint');
+        setDetailNavButtonsFaint(false);
 
         setTimeout(() => {
             view.classList.add('hidden');
@@ -20216,19 +20211,29 @@ function startExpandBtnTimer() {
     }, 3000);
 }
 
-// 启动歌词收起按钮淡化/隐藏计时器
+function getDetailNavActionButtons() {
+    return document.querySelectorAll('#btn-toggle-lyrics, .detail-search-action');
+}
+
+function setDetailNavButtonsFaint(faint) {
+    getDetailNavActionButtons().forEach(btn => {
+        btn.classList.toggle('faint', faint);
+    });
+}
+
+// 启动歌词页顶部导航按钮淡化/隐藏计时器
 function startToggleLyricsBtnTimer() {
-    const toggleBtn = document.getElementById('btn-toggle-lyrics');
-    if (!toggleBtn) return;
+    const buttons = getDetailNavActionButtons();
+    if (!buttons.length) return;
 
     if (toggleLyricsBtnTimeout) clearTimeout(toggleLyricsBtnTimeout);
-    toggleBtn.classList.remove('faint');
+    setDetailNavButtonsFaint(false);
 
     toggleLyricsBtnTimeout = setTimeout(() => {
         // 只有当歌词页面处于显示状态才淡化/隐藏
         const view = document.getElementById('view-player-detail');
         if (view && !view.classList.contains('translate-y-[100%]')) {
-            toggleBtn.classList.add('faint');
+            setDetailNavButtonsFaint(true);
         }
     }, 3500);
 }

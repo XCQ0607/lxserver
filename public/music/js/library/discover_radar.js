@@ -9,6 +9,7 @@ window.DiscoverRadarModule = (function () {
             authHeaders,
             getDiscoverConfig,
             renderSongCard,
+            getFilteredRadarSongs,
             attachCardRatings,
             renderSourceTag,
             dedupeAppend,
@@ -31,15 +32,29 @@ window.DiscoverRadarModule = (function () {
                 el.innerHTML = '<div class="col-span-full py-8 text-center t-text-muted text-sm"><i class="fas fa-circle-notch fa-spin text-emerald-500 mr-2"></i>正在根据你的曲库/多种子生成专属推荐...</div>';
                 return;
             }
-            if (!state.radarSongs.length) {
+            const displaySongs = typeof getFilteredRadarSongs === 'function' ? getFilteredRadarSongs() : state.radarSongs;
+            if (!displaySongs.length) {
                 if (moreWrap) moreWrap.classList.add('hidden');
                 el.innerHTML = '<div class="col-span-full py-6 text-center t-text-muted text-xs">选择上方模式或输入 1~5 首歌曲，点击「生成推荐」即可衍生专属歌单</div>';
                 return;
             }
-            el.innerHTML = state.radarSongs.map((s, i) => renderSongCard(s, i, 'radar')).join('');
+            const isOverview = state.subTab === 'overview';
+            const previewLimit = 8;
+            const visibleSongs = isOverview ? displaySongs.slice(0, previewLimit) : displaySongs;
+            el.innerHTML = visibleSongs.map((s, i) => renderSongCard(s, i, 'radar')).join('');
             attachCardRatings(el);
-            if (moreWrap) moreWrap.classList.remove('hidden');
-            if (moreLabel) moreLabel.textContent = `继续加载更多推荐（已加载 ${state.radarSongs.length} 首）`;
+            if (moreWrap) {
+                const moreBtn = moreWrap.querySelector('button');
+                if (isOverview) {
+                    moreWrap.classList.toggle('hidden', displaySongs.length <= previewLimit);
+                    if (moreLabel) moreLabel.textContent = `查看全部推荐（共 ${displaySongs.length} 首）›`;
+                    if (moreBtn) moreBtn.onclick = () => window.DiscoverManager?.setSubTab('radar');
+                } else {
+                    moreWrap.classList.remove('hidden');
+                    if (moreLabel) moreLabel.textContent = `继续加载更多推荐（已加载 ${state.radarSongs.length} 首）`;
+                    if (moreBtn) moreBtn.onclick = () => window.DiscoverManager?.loadMoreRadar();
+                }
+            }
         }
 
         function dislikeRadarSong(idx) {

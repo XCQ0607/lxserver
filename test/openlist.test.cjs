@@ -855,9 +855,9 @@ test('OpenList backup, restore and synchronization against an HTTP storage serve
     await sync('cache')
     assert.equal(remote.has(rp('cache', 'prefetch.mp3')), false)
     // 收到播放上报（scrobble 落盘）后补传
-    const scrobbleFile = path.join(temp, 'alice', 'subsonic-scrobbles.json')
+    const scrobbleFile = path.join(temp, 'alice', 'subsonic.json')
     fs.mkdirSync(path.dirname(scrobbleFile), { recursive: true })
-    fs.writeFileSync(scrobbleFile, JSON.stringify([{ id: 'tx_song123', time: Date.now() }]))
+    fs.writeFileSync(scrobbleFile, JSON.stringify({ scrobbles: [{ id: 'tx_song123', time: Date.now() }] }))
     api.onSongPlayed('alice', ['tx_song123'])
     await sync('cache')
     assert.equal(remote.has(rp('cache', 'prefetch.mp3')), true)
@@ -883,16 +883,16 @@ test('OpenList backup, restore and synchronization against an HTTP storage serve
     config['openlist.onlyPlayedCompleted'] = true
     const preview = putLocal('cache', 'preview.mp3', 'preview-audio')
     state.items.set('preview.mp3', { id: 'kw_preview', songmid: 'kw_preview', source: 'kw', quality: '128k', name: 'P', singer: 'S' })
-    const scrobbleFile = path.join(temp, 'alice', 'subsonic-scrobbles.json')
+    const scrobbleFile = path.join(temp, 'alice', 'subsonic.json')
     fs.mkdirSync(path.dirname(scrobbleFile), { recursive: true })
     // 只起了个头：submission=false 写入的记录没有 completed 字段
-    fs.writeFileSync(scrobbleFile, JSON.stringify([{ id: 'kw_preview', time: Date.now() }]))
+    fs.writeFileSync(scrobbleFile, JSON.stringify({ scrobbles: [{ id: 'kw_preview', time: Date.now() }] }))
     api.onFileCached('alice', 'cache', preview, { songmid: 'kw_preview' })
     api.onSongPlayed('alice', ['kw_preview'])
     await sync('cache')
     assert.equal(remote.has(rp('cache', 'preview.mp3')), false)
     // 完成播放：submission=true 写入 completed=true
-    fs.writeFileSync(scrobbleFile, JSON.stringify([{ id: 'kw_preview', time: Date.now(), completed: true }]))
+    fs.writeFileSync(scrobbleFile, JSON.stringify({ scrobbles: [{ id: 'kw_preview', time: Date.now(), completed: true }] }))
     api.onSongPlayed('alice', ['kw_preview'])
     await sync('cache')
     assert.equal(remote.has(rp('cache', 'preview.mp3')), true)

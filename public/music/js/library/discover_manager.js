@@ -12,7 +12,10 @@ window.DiscoverManager = (function () {
         bannerTimer: null,
         bannerPaused: false,
         songFilter: 'all',
-        songMergeEnabled: false,
+        songMergeEnabled: (() => { try { return (localStorage.getItem('lx_discover_merge') ?? '1') !== '0'; } catch (_) { return true; } })(),
+        _renderedArtists: [],
+        _renderedAlbums: [],
+        manualSongSource: new Map(),
         sceneFilter: 'all',
         playlistFilter: 'all',
         albumFilter: 'all',
@@ -612,25 +615,109 @@ window.DiscoverManager = (function () {
 
     async function pickAlternateSource(song) {
         if (!song?._alternates?.length) return;
+        const modal = document.getElementById('merged-sources-modal');
+        const titleEl = document.getElementById('merged-sources-modal-title');
+        const subtitleEl = document.getElementById('merged-sources-modal-subtitle');
+        const listEl = document.getElementById('merged-sources-modal-list');
+        if (!modal || !listEl) return;
+
         const candidates = [song, ...song._alternates];
-        const options = candidates.map((c, idx) => ({
-            label: `${SOURCE_NAMES[c.source] || c.source} · ${c.name} - ${c.singer}${idx === 0 ? ' (当前)' : ''}`,
-            value: idx,
-        }));
-        if (typeof window.showOptions === 'function') {
-            const picked = await window.showOptions('选择播放音源', `为「${song.name}」切换平台版本：`, options.map(o => o.label));
-            if (!picked) return;
-            const idx = options.findIndex(o => o.label === picked);
-            if (idx > 0) {
-                const chosen = candidates[idx];
-                const rest = candidates.filter((_, i) => i !== idx);
-                Object.assign(song, chosen, { _alternates: rest, _discoverSource: song._discoverSource || chosen._discoverSource });
-                renderSongs();
-                renderRadarSongs();
-                renderScenePanel();
-                window.showSuccess?.(`已切换为 ${SOURCE_NAMES[chosen.source] || chosen.source} 音源`);
-            }
+        if (titleEl) {
+            titleEl.innerHTML = `<span class="inline-flex items-center gap-2 min-w-0"><span class="truncate">${esc(song.name || '多平台版本')}</span><span class="song-tag t-badge-green border-emerald-200 dark:border-emerald-500/30">歌曲</span></span>`;
         }
+        if (subtitleEl) {
+            subtitleEl.textContent = `${song.singer || '未知歌手'} · 共 ${candidates.length} 个平台 · 点击切换或播放`;
+        }
+
+        const mergeKey = `${normalizeMergeName(song.name)}::${normalizeMergeSinger(song.singer)}`;
+        const switchToCandidate = (chosen) => {
+            if (mergeKey) state.manualSongSource.set(mergeKey, chosen.source);
+            const rest = candidates.filter(c => c !== chosen);
+            Object.assign(song, chosen, { _alternates: rest, _discoverSource: song._discoverSource || chosen._discoverSource });
+            window.closeMergedSourcesModal?.();
+            renderSongs();
+            renderRadarSongs();
+            renderScenePanel();
+            window.showSuccess?.(`已切换为 ${SOURCE_NAMES[chosen.source] || chosen.source} 音源`);
+        };
+
+        listEl.innerHTML = '';
+        candidates.forEach((c, idx) => {
+            const single = { ...c };
+            delete single._alternates;
+            delete single._mergedSources;
+            const thumbUrl = esc(single.img || (window.getThumbnailUrl ? window.getThumbnailUrl(single) : '') || '/music/assets/logo.svg');
+            const albumName = single.albumName || single.meta?.albumName || '-';
+            const duration = single.interval || '--:--';
+            const currentBadge = idx === 0
+                ? '<span class="song-tag t-badge-green border-emerald-200 dark:border-emerald-500/30">当前</span>'
+                : '';
+            const qualityTags = window.getQualityTags ? window.getQualityTags(single) : '';
+            const row = document.createElement('div');
+            row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover hover:border-emerald-500/40 transition-all cursor-pointer';
+            row.innerHTML = `
+                <div class="w-11 h-11 rounded-lg overflow-hidden flex-shrink-0 border t-border-main bg-gray-200 dark:bg-gray-800">
+                    <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-1 flex-wrap">
+                        ${renderSourceTag(single.source)}
+                        ${currentBadge}
+                        ${qualityTags}
+                    </div>
+                    <div class="text-xs t-text-muted truncate mt-1">
+                        <span>${esc(single.singer || song.singer || '未知歌手')}</span>
+                        <span class="mx-1 opacity-50">·</span>
+                        <span>${esc(albumName)}</span>
+                        <span class="mx-1 opacity-50">·</span>
+                        <span class="font-mono">${esc(duration)}</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1 flex-shrink-0">
+                    <button type="button" data-action="play" title="播放此平台"
+                        class="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors">
+                        <i class="fas fa-play text-xs"></i>
+                    </button>
+                    ${idx > 0 ? `<button type="button" data-action="switch" title="切换为此平台"
+                        class="px-2 h-8 rounded-lg flex items-center justify-center gap-1 text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 hover:bg-cyan-500/20 transition-colors">
+                        <i class="fas fa-arrow-right-arrow-left text-[10px]"></i><span>切换</span>
+                    </button>` : ''}
+                    <button type="button" data-action="add" title="添加到歌单"
+                        class="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 dark:text-emerald-400 hover:bg-emerald-500/15 transition-colors">
+                        <i class="fas fa-plus text-xs"></i>
+                    </button>
+                </div>
+            `;
+            row.addEventListener('click', () => {
+                if (idx > 0) switchToCandidate(c);
+                else {
+                    window.closeMergedSourcesModal?.();
+                    void playSongItem(single);
+                }
+            });
+            row.querySelector('[data-action="play"]')?.addEventListener('click', e => {
+                e.stopPropagation();
+                window.closeMergedSourcesModal?.();
+                void playSongItem(single);
+            });
+            row.querySelector('[data-action="switch"]')?.addEventListener('click', e => {
+                e.stopPropagation();
+                switchToCandidate(c);
+            });
+            row.querySelector('[data-action="add"]')?.addEventListener('click', e => {
+                e.stopPropagation();
+                window.closeMergedSourcesModal?.();
+                if (typeof window.openPlaylistAddModalForSongObject === 'function') {
+                    window.openPlaylistAddModalForSongObject(single);
+                } else {
+                    window.openPlaylistAddModal?.(single);
+                }
+            });
+            listEl.appendChild(row);
+        });
+
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
     }
 
     function getBanners() {
@@ -1050,18 +1137,22 @@ window.DiscoverManager = (function () {
         const mergedList = Array.isArray(song._mergedSources) && song._mergedSources.length > 1
             ? song._mergedSources
             : null;
-        const srcBadge = mergedList
-            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30'
-            : (SOURCE_BADGES[song.source] || 't-bg-main t-text-muted t-border-main');
-        const srcName = mergedList
-            ? mergedList.map(m => SOURCE_NAMES[m.source] || m.source).join(' + ')
-            : (SOURCE_NAMES[song.source] || song.source);
+        const srcBadge = SOURCE_BADGES[song.source] || 't-bg-main t-text-muted t-border-main';
+        const srcName = SOURCE_NAMES[song.source] || song.source;
+        const sourceBadgesHtml = mergedList
+            ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager.pickAlternate('${listRefName}', ${idx})"
+                    title="已聚合 ${mergedList.length} 个平台：${esc(mergedList.map(m => SOURCE_NAMES[m.source] || m.source).join('、'))}，点击切换"
+                    class="inline-flex items-center gap-1 flex-shrink-0 ml-auto hover:opacity-85 transition-opacity">
+                    ${mergedList.slice(0, 2).map(m => renderSourceTag(m.source)).join('')}
+                    ${mergedList.length > 2 ? `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30">+${mergedList.length - 2}</span>` : ''}
+               </button>`
+            : `<span class="text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 whitespace-nowrap ml-auto ${srcBadge}">${esc(srcName)}</span>`;
         const recEngine = song._recommendEngine || '';
-        const recEngineBadge = recEngine
+        const recEngineBadge = recEngine && recEngine !== song.source
             ? `<span class="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded border whitespace-nowrap flex-shrink-0 ${SOURCE_BADGES[recEngine] || 't-bg-main t-text-muted t-border-main'}" title="由 ${esc(SOURCE_NAMES[recEngine] || recEngine)} 推荐引擎推荐"><i class="fas fa-compass text-[9px] opacity-80"></i><span>${esc(SOURCE_NAMES[recEngine] || recEngine)}</span></span>`
             : '';
         const reasonBadge = song.reason
-            ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 truncate max-w-[110px] whitespace-nowrap flex-shrink-0" title="${esc(song.reason)}">${esc(song.reason)}</span>`
+            ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 truncate min-w-0 flex-1" title="${esc(song.reason)}">${esc(song.reason)}</span>`
             : '';
         const originNote = song._discoverSource && song._discoverSource !== song.source
             ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 whitespace-nowrap flex-shrink-0">自${SOURCE_NAMES[song._discoverSource] || song._discoverSource}匹配</span>`
@@ -1075,7 +1166,7 @@ window.DiscoverManager = (function () {
             : '';
         const dislikeBtn = listRefName === 'radar'
             ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager.dislikeRadarSong(${idx})"
-                        class="p-2 rounded-lg t-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors" title="不喜欢 / 跳过">
+                        class="discover-secondary-action p-1.5 sm:p-2 rounded-lg t-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors" title="不喜欢 / 跳过">
                     <i class="fas fa-thumbs-down text-xs"></i>
                 </button>`
             : '';
@@ -1086,32 +1177,47 @@ window.DiscoverManager = (function () {
         );
         const removeQishuiBtn = isQishuiOwnedView && (song?.meta?.qishuiTrackId || song?.source === 'qishui')
             ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager.removeFromQishuiPlaylist(${idx})"
-                        class="p-2 rounded-lg t-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors" title="从该汽水歌单移除">
+                        class="discover-secondary-action p-1.5 sm:p-2 rounded-lg t-text-muted hover:text-rose-500 hover:bg-rose-500/10 transition-colors" title="从该汽水歌单移除">
                     <i class="fas fa-trash-can text-xs"></i>
                 </button>`
             : '';
         const isBili = (song._discoverSource || song.source) === 'bili';
+        const mobileMenuItems = [
+            listRefName === 'radar' ? `<button type="button" onclick="event.stopPropagation(); this.closest('details').open=false; window.DiscoverManager.dislikeRadarSong(${idx})">不喜欢 / 跳过</button>` : '',
+            isQishuiOwnedView && (song?.meta?.qishuiTrackId || song?.source === 'qishui') ? `<button type="button" onclick="event.stopPropagation(); this.closest('details').open=false; window.DiscoverManager.removeFromQishuiPlaylist(${idx})">从该汽水歌单移除</button>` : '',
+            `<button type="button" onclick="event.stopPropagation(); this.closest('details').open=false; window.DiscoverManager.playNextFrom('${listRefName}', ${idx})">下一首播放</button>`,
+            `<button type="button" onclick="event.stopPropagation(); this.closest('details').open=false; window.DiscoverManager.seedFromRef('${listRefName}', ${idx})">找相似歌曲</button>`
+        ].filter(Boolean).join('');
+
         const actionsHtml = isBili ? '' : `
-            <div class="flex items-center gap-0.5 flex-shrink-0 opacity-80 group-hover:opacity-100">
+            <div class="discover-song-actions flex items-center gap-0.5 flex-shrink-0 opacity-85 group-hover:opacity-100">
                 ${dislikeBtn}
                 ${removeQishuiBtn}
                 <button type="button" onclick="event.stopPropagation(); window.DiscoverManager.playNextFrom('${listRefName}', ${idx})"
-                        class="p-2 rounded-lg t-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors" title="下一首播放">
+                        class="discover-secondary-action p-1.5 sm:p-2 rounded-lg t-text-muted hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors" title="下一首播放">
                     <i class="fas fa-step-forward text-xs"></i>
                 </button>
                 <button type="button" onclick="event.stopPropagation(); window.DiscoverManager.seedFromRef('${listRefName}', ${idx})"
-                        class="p-2 rounded-lg t-text-muted hover:text-cyan-500 hover:bg-cyan-500/10 transition-colors" title="找相似歌曲">
+                        class="discover-secondary-action p-1.5 sm:p-2 rounded-lg t-text-muted hover:text-cyan-500 hover:bg-cyan-500/10 transition-colors" title="找相似歌曲">
                     <i class="fas fa-wand-magic-sparkles text-xs"></i>
                 </button>
                 <button type="button" onclick="event.stopPropagation(); window.DiscoverManager.addFrom('${listRefName}', ${idx})"
-                        class="p-2 rounded-lg text-emerald-500 hover:bg-emerald-500/10 transition-colors" title="添加到歌单">
+                        class="p-1.5 sm:p-2 rounded-lg text-emerald-500 hover:bg-emerald-500/10 transition-colors" title="添加到歌单">
                     <i class="fas fa-plus text-xs"></i>
                 </button>
+                <details class="queue-actions md:hidden" onclick="event.stopPropagation()">
+                    <summary aria-label="更多操作" title="更多操作" class="t-text-muted hover:t-text-main"><i class="fas fa-ellipsis-v text-xs" aria-hidden="true"></i></summary>
+                    <div class="queue-actions-menu t-bg-panel border t-border-main">${mobileMenuItems}</div>
+                </details>
             </div>`;
+
+        const serverBadgeKey = window.ServerFileState ? window.ServerFileState.songKey(song) : '';
+        const serverBadgeSpan = serverBadgeKey ? `<span class="flex-shrink-0 inline-flex items-center" data-server-badge="${esc(serverBadgeKey)}"></span>` : '';
+        const extraBadgesHtml = `<div class="discover-extra-badges flex items-center gap-1 mt-1 overflow-hidden whitespace-nowrap">${serverBadgeSpan}${recEngineBadge}${reasonBadge}${originNote}${altBtn}</div>`;
 
         const playingCls = isSongCurrentlyPlaying(song) ? ' is-playing' : '';
         return `
-        <div class="discover-song-card group flex items-center gap-3 p-2.5 rounded-xl t-bg-panel border t-border-main hover:border-emerald-500/50 cursor-pointer${playingCls}"
+        <div class="discover-song-card group flex items-center gap-2.5 sm:gap-3 p-2.5 rounded-xl t-bg-panel border t-border-main hover:border-emerald-500/50 cursor-pointer${playingCls}"
              data-song-key="${esc(songKey(song))}"
              data-song-uid="${getSongUid(song)}"
              onclick="window.DiscoverManager.playFrom('${listRefName}', ${idx})">
@@ -1125,16 +1231,13 @@ window.DiscoverManager = (function () {
                 <div class="flex items-center gap-1.5 min-w-0">
                     <div class="font-semibold text-sm t-text-main truncate dynamic-marquee min-w-0" data-text="${esc(song.name)}" title="${esc(song.name)}">${esc(song.name)}</div>
                     ${window.SongMvManager ? window.SongMvManager.renderBadge(song) : ''}
-                    <span class="text-[10px] px-1.5 py-0.5 rounded border font-medium flex-shrink-0 whitespace-nowrap ml-auto ${srcBadge}">${esc(srcName)}</span>
+                    ${sourceBadgesHtml}
                     <span data-rating-badges data-card-ref="${esc(listRefName)}" data-card-idx="${idx}" class="inline-flex items-center gap-1 flex-shrink-0"></span>
                 </div>
                 <div class="flex items-center gap-1.5 text-xs t-text-muted mt-0.5 min-w-0">
                     <div class="truncate dynamic-marquee min-w-0 flex-1" data-text="${esc(song.singer || '未知歌手')}" title="${esc(song.singer || '未知歌手')}">${esc(song.singer || '未知歌手')}</div>
-                    ${recEngineBadge}
-                    ${reasonBadge}
-                    ${originNote}
-                    ${altBtn}
                 </div>
+                ${extraBadgesHtml}
             </div>
             ${actionsHtml}
         </div>`;
@@ -1143,6 +1246,7 @@ window.DiscoverManager = (function () {
     function attachCardRatings(container) {
         if (!container) return;
         window.applyMarqueeChecks?.(container);
+        window.ServerFileState?.paintBadges(container);
         if (!window.RatingManager?.attachTag) return;
         container.querySelectorAll('[data-rating-badges][data-card-ref]').forEach(badgeEl => {
             const list = getListByRef(badgeEl.dataset.cardRef);
@@ -1156,13 +1260,30 @@ window.DiscoverManager = (function () {
         return state.hideUnconverted ? list.filter(s => s && (!s.needsConvert || s._converting)) : list;
     }
 
+    function getDiscoverPreferredSources() {
+        const userOrder = Array.isArray(window.settings?.mergeSourcePriority) && window.settings.mergeSourcePriority.length
+            ? window.settings.mergeSourcePriority
+            : null;
+        if (userOrder) return [...userOrder, 'deezer', 'apple'];
+        const cfg = getDiscoverConfig();
+        return Array.isArray(cfg.convertOrder) && cfg.convertOrder.length
+            ? [...cfg.convertOrder, 'deezer', 'apple']
+            : ['tx', 'wy', 'kw', 'kg', 'mg', 'deezer', 'apple'];
+    }
+
     function getFilteredSceneSongs() {
-        return filterPlayableConverted(state.sceneSongs);
+        const list = filterPlayableConverted(state.sceneSongs);
+        return state.songMergeEnabled ? mergeDiscoverSongs(list) : list;
+    }
+
+    function getFilteredRadarSongs() {
+        const list = filterPlayableConverted(state.radarSongs);
+        return state.songMergeEnabled ? mergeDiscoverSongs(list) : list;
     }
 
     function getListByRef(ref) {
         if (ref === 'songs') return filterPlayableConverted(getFilteredSongs());
-        if (ref === 'radar') return filterPlayableConverted(state.radarSongs);
+        if (ref === 'radar') return getFilteredRadarSongs();
         if (ref === 'scene') return getFilteredSceneSongs();
         if (ref === 'modal') return filterPlayableConverted(state.modalSongs);
         if (ref === 'qishuiHub') return getFilteredQishuiHubSongs();
@@ -1214,7 +1335,14 @@ window.DiscoverManager = (function () {
             groups.get(key).push(song);
         }
         return orderedKeys.map(k => {
-            const members = groups.get(k).slice().sort((a, b) => rankOf(a) - rankOf(b));
+            const preferredSrc = state.manualSongSource.get(k);
+            const members = groups.get(k).slice().sort((a, b) => {
+                if (preferredSrc) {
+                    if (a.source === preferredSrc && b.source !== preferredSrc) return -1;
+                    if (b.source === preferredSrc && a.source !== preferredSrc) return 1;
+                }
+                return rankOf(a) - rankOf(b);
+            });
             const uniqueBySource = [];
             const seenSrc = new Set();
             for (const m of members) {
@@ -1264,10 +1392,23 @@ window.DiscoverManager = (function () {
             el.innerHTML = '<div class="col-span-full py-10 text-center t-text-muted text-sm">当前筛选下暂无推荐歌曲</div>';
             return;
         }
-        el.innerHTML = list.map((song, i) => renderSongCard(song, i, 'songs')).join('');
+        const isOverview = state.subTab === 'overview';
+        const previewLimit = 8;
+        const visibleList = isOverview ? list.slice(0, previewLimit) : list;
+        el.innerHTML = visibleList.map((song, i) => renderSongCard(song, i, 'songs')).join('');
         attachCardRatings(el);
-        if (moreWrap) moreWrap.classList.remove('hidden');
-        if (moreLabel) moreLabel.textContent = `加载更多新歌（已显示 ${list.length} 首）`;
+        if (moreWrap) {
+            const moreBtn = moreWrap.querySelector('button');
+            if (isOverview) {
+                moreWrap.classList.toggle('hidden', list.length <= previewLimit);
+                if (moreLabel) moreLabel.textContent = `查看全部新歌（共 ${list.length} 首）›`;
+                if (moreBtn) moreBtn.onclick = () => setSubTab('fresh');
+            } else {
+                moreWrap.classList.remove('hidden');
+                if (moreLabel) moreLabel.textContent = `加载更多新歌（已显示 ${list.length} 首）`;
+                if (moreBtn) moreBtn.onclick = () => loadMoreSongs();
+            }
+        }
     }
 
     const SCENE_ICON_RULES = [
@@ -1523,6 +1664,80 @@ window.DiscoverManager = (function () {
         }).join('');
     }
 
+    function openDiscoverEntityModal(kind, idx) {
+        const isAlbum = kind === 'album';
+        const entity = isAlbum ? state._renderedAlbums[idx] : state._renderedArtists[idx];
+        if (!entity) return;
+        const modal = document.getElementById('merged-sources-modal');
+        const titleEl = document.getElementById('merged-sources-modal-title');
+        const subtitleEl = document.getElementById('merged-sources-modal-subtitle');
+        const listEl = document.getElementById('merged-sources-modal-list');
+        if (!modal || !listEl) return;
+
+        const members = window.EntityMerge ? window.EntityMerge.sources(entity) : [entity];
+        const typeLabel = isAlbum ? '专辑' : '歌手';
+        const badgeCls = isAlbum
+            ? 't-badge-purple border-purple-200 dark:border-purple-500/30'
+            : 't-badge-blue border-blue-200 dark:border-blue-500/30';
+
+        if (titleEl) {
+            titleEl.innerHTML = `<span class="inline-flex items-center gap-2 min-w-0"><span class="truncate">${esc(entity.name || `多平台${typeLabel}`)}</span><span class="song-tag ${badgeCls}">${typeLabel}</span></span>`;
+        }
+        if (subtitleEl) {
+            subtitleEl.textContent = isAlbum
+                ? `${entity.artistName || entity.singer || '未知歌手'} · 共 ${members.length} 个平台`
+                : `共 ${members.length} 个平台 · 点击进入对应平台详情`;
+        }
+
+        listEl.innerHTML = '';
+        members.forEach((m, memberIdx) => {
+            const mSource = m.source || 'wy';
+            const row = document.createElement('div');
+            row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover hover:border-emerald-500/40 transition-all cursor-pointer';
+            const thumbUrl = esc(m.img || m.picUrl || entity.img || '/music/assets/logo.svg');
+            const avatarCls = isAlbum ? 'rounded-lg' : 'rounded-full';
+            const hostBadge = memberIdx === 0
+                ? '<span class="song-tag t-badge-green border-emerald-200 dark:border-emerald-500/30">主显示</span>'
+                : '';
+            const countTags = isAlbum
+                ? (m.size ? `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30">${m.size} 首</span>` : '')
+                : `${m.albumSize ? `<span class="song-tag t-badge-indigo border-indigo-200 dark:border-indigo-500/30">${m.albumSize} 专辑</span>` : ''}${m.musicSize ? `<span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30">${m.musicSize} 单曲</span>` : ''}`;
+            const subText = isAlbum ? (m.singer || m.artistName || '未知歌手') : `${SOURCE_NAMES[mSource] || mSource} 歌手主页`;
+
+            row.innerHTML = `
+                <div class="w-11 h-11 ${avatarCls} overflow-hidden flex-shrink-0 border t-border-main bg-gray-200 dark:bg-gray-800">
+                    <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="text-xs sm:text-sm font-bold t-text-main truncate max-w-[140px]">${esc(m.name || entity.name || '')}</span>
+                        ${renderSourceTag(mSource)}
+                        ${hostBadge}
+                    </div>
+                    <div class="flex items-center gap-1 flex-wrap mt-1">
+                        ${countTags}
+                        <span class="text-[11px] t-text-muted truncate">${esc(subText)}</span>
+                    </div>
+                </div>
+                <button type="button" class="px-2.5 h-8 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 transition-colors flex-shrink-0">
+                    <span>进入</span><i class="fas fa-chevron-right text-[10px]"></i>
+                </button>
+            `;
+            row.addEventListener('click', () => {
+                window.closeMergedSourcesModal?.();
+                if (isAlbum) {
+                    window.DiscoverManager?.openAlbum(mSource, m.id, m.name || entity.name, m.singer || m.artistName || '', m.img || m.picUrl || '');
+                } else {
+                    window.DiscoverManager?.openArtist(m.id, m.name || entity.name, mSource);
+                }
+            });
+            listEl.appendChild(row);
+        });
+
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
     function renderArtists() {
         renderArtistInitials();
         const el = document.getElementById('discover-artists-rail');
@@ -1539,28 +1754,62 @@ window.DiscoverManager = (function () {
             el.innerHTML = renderCenteredLoading('正在加载热门歌手...');
             return;
         }
-        const list = (state.overview?.artists || []).filter(a => {
+        const filtered = (state.overview?.artists || []).filter(a => {
             const src = a.source || 'wy';
             if (!cfg.artistSources.includes(src)) return false;
             return state.artistFilter === 'all' || src === state.artistFilter;
         });
-        if (!list.length) {
+        if (!filtered.length) {
+            state._renderedArtists = [];
             if (moreWrap) moreWrap.classList.add('hidden');
             el.innerHTML = '<div class="col-span-full py-6 text-sm t-text-muted">暂无歌手推荐</div>';
             return;
         }
-        el.innerHTML = list.map(a => `
-            <div onclick="window.DiscoverManager.openArtist('${esc(a.id)}', '${esc(a.name)}', '${esc(a.source || 'wy')}')"
+        const list = (state.songMergeEnabled && window.EntityMerge)
+            ? window.EntityMerge.mergeInto([], filtered.map(a => ({ ...a, picUrl: a.img || a.picUrl || '' })), {
+                type: 'singer',
+                preferredSources: getDiscoverPreferredSources(),
+            })
+            : filtered;
+        state._renderedArtists = list;
+
+        el.innerHTML = list.map((a, idx) => {
+            const members = window.EntityMerge ? window.EntityMerge.sources(a) : [a];
+            const info = window.EntityMerge ? window.EntityMerge.summary(a, 'singer') : { picUrl: a.img, musicSize: a.musicSize || 0, platformCount: 1 };
+            const primarySrc = a.source || 'wy';
+            const coverImg = info.picUrl || a.img || '';
+            const multiBadge = members.length > 1
+                ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager?.openDiscoverEntityModal('artist', ${idx})"
+                        title="已聚合 ${members.length} 个平台，点击查看"
+                        class="absolute top-2 left-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold t-badge-purple border border-purple-200 dark:border-purple-500/30 shadow-sm z-10 hover:scale-105 transition-transform">
+                        <i class="fas fa-layer-group text-[8px]"></i><span>${members.length} 平台</span>
+                   </button>`
+                : '';
+            const sourceTags = members.length > 1
+                ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager?.openDiscoverEntityModal('artist', ${idx})"
+                        title="点击切换平台" class="inline-flex items-center gap-1 flex-wrap justify-center hover:opacity-85 transition-opacity">
+                        ${members.slice(0, 2).map(m => renderSourceTag(m.source || 'wy')).join('')}
+                        ${members.length > 2 ? `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30">+${members.length - 2}</span>` : ''}
+                   </button>`
+                : renderSourceTag(primarySrc);
+            const countTag = info.musicSize
+                ? `<span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30">${info.musicSize}首</span>`
+                : `<span class="song-tag t-badge-slate border-slate-300 dark:border-slate-500/30">热门歌手</span>`;
+
+            return `
+            <div onclick="window.DiscoverManager.openArtist('${esc(a.id)}', '${esc(a.name)}', '${esc(primarySrc)}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-28 sm:w-32'} rounded-2xl t-bg-panel border t-border-main p-2.5 text-center hover:border-emerald-500/50 cursor-pointer relative">
-                <div class="relative w-16 h-16 sm:w-20 sm:h-20 mx-auto rounded-full overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800 border t-border-main">
-                    ${renderCoverWithTextFallback(a.img, a.name, '', 240, 240)}
+                ${multiBadge}
+                <div class="relative w-16 h-16 sm:w-20 sm:h-20 mx-auto rounded-full overflow-hidden mb-2 mt-1 bg-gray-200 dark:bg-gray-800 border t-border-main">
+                    ${renderCoverWithTextFallback(coverImg, a.name, '', 240, 240)}
                 </div>
                 <div class="font-bold text-xs t-text-main truncate">${esc(a.name)}</div>
-                <div class="mt-1 flex items-center justify-center gap-1 text-[10px] t-text-muted min-w-0">
-                    ${renderSourceTag(a.source || 'wy')}
-                    <span class="truncate">${a.musicSize ? `${a.musicSize}首` : '热门歌手'}</span>
+                <div class="mt-1.5 flex items-center justify-center gap-1 flex-wrap min-w-0">
+                    ${sourceTags}
+                    ${countTag}
                 </div>
-            </div>`).join('');
+            </div>`;
+        }).join('');
         if (moreWrap) moreWrap.classList.remove('hidden');
         if (moreLabel) moreLabel.textContent = `加载更多歌手（已显示 ${list.length} 位）`;
     }
@@ -1649,7 +1898,7 @@ window.DiscoverManager = (function () {
             `<circle cx="${cx2}%" cy="${cy2}%" r="${Math.round(width * 0.28)}" fill="#ffffff" fill-opacity="0.10"/>` +
             `<text text-anchor="middle" fill="#ffffff" fill-opacity="0.96" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif" font-weight="700" font-size="${fontSize}">${tspans}</text>` +
             `</svg>`;
-        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg).replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
     }
 
     function applyCoverFallback(imgEl, width = 300, height = 300) {
@@ -1662,12 +1911,15 @@ window.DiscoverManager = (function () {
     function renderCoverWithTextFallback(imgUrl, title, _textClass = '', width = 300, height = 300) {
         const text = String(title || '精选').trim() || '精选';
         const src = imgUrl ? String(imgUrl).trim() : '';
+        const svgUri = buildCoverSvgDataUri(text, width, height);
         if (!src) {
-            return `<img src="${buildCoverSvgDataUri(text, width, height)}" alt="${esc(text)}" loading="lazy"
+            return `<img src="${svgUri}" alt="${esc(text)}" loading="lazy"
                          class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">`;
         }
         return `<img src="${esc(src)}" alt="${esc(text)}" loading="lazy"
                      data-fallback-title="${esc(text)}"
+                     style="background-image:url('${svgUri}');background-size:cover;background-position:center;"
+                     onload="this.style.backgroundImage='none'"
                      onerror="window.DiscoverManager?.applyCoverFallback(this, ${width}, ${height})"
                      class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">`;
     }
@@ -1725,8 +1977,13 @@ window.DiscoverManager = (function () {
             el.innerHTML = '<div class="col-span-full py-6 text-sm t-text-muted">暂无榜单推荐</div>';
             return;
         }
-        const limit = Math.max(Number(state.toplistsLimit) || 12, 12);
+        const isOverview = state.subTab === 'overview';
+        const isMobileOverview = isOverview && window.innerWidth < 640;
+        const limit = isOverview ? (isMobileOverview ? 8 : 6) : Math.max(Number(state.toplistsLimit) || 12, 12);
         const list = filtered.slice(0, limit);
+        el.className = isMobileOverview
+            ? 'discover-scroll-rail'
+            : 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3';
         const missingPreviewItems = list.filter(t => !(t.tracks || []).length && !state.toplistPreviewAttempted.has(`${t.source}:${t.id}`));
         el.innerHTML = list.map(t => {
             const key = `${t.source}:${t.id}`;
@@ -1734,7 +1991,7 @@ window.DiscoverManager = (function () {
             const isLoadingPreview = !hasTracks && (state.toplistPreviewLoading.has(key) || !state.toplistPreviewAttempted.has(key));
             return `
             <div onclick="window.DiscoverManager.openToplist('${esc(t.source)}', '${esc(t.id)}', '${esc(t.name)}')"
-                 class="discover-playlist-card group flex items-center gap-3 p-3 rounded-2xl t-bg-panel border t-border-main hover:border-emerald-500/50 cursor-pointer">
+                 class="discover-playlist-card group ${isMobileOverview ? 'flex-shrink-0 w-72' : ''} flex items-center gap-3 p-3 rounded-2xl t-bg-panel border t-border-main hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative w-20 h-20 rounded-xl overflow-hidden flex-shrink-0 bg-gray-200 dark:bg-gray-800">
                     ${renderCoverWithTextFallback(t.img, t.name, 'text-[11px] px-1.5')}
                     <span class="absolute top-1 left-1">${renderSourceTag(t.source)}</span>
@@ -1757,10 +2014,17 @@ window.DiscoverManager = (function () {
             </div>`;
         }).join('');
         if (moreWrap) {
+            const moreBtn = moreWrap.querySelector('button');
             const hasMore = list.length < filtered.length;
             moreWrap.classList.toggle('hidden', !hasMore);
-            if (moreLabel && hasMore) {
-                moreLabel.textContent = `加载更多榜单（已显示 ${list.length} / ${filtered.length} 个）`;
+            if (hasMore) {
+                if (isOverview) {
+                    if (moreLabel) moreLabel.textContent = `查看全部榜单（共 ${filtered.length} 个）›`;
+                    if (moreBtn) moreBtn.onclick = () => setSubTab('toplists');
+                } else {
+                    if (moreLabel) moreLabel.textContent = `加载更多榜单（已显示 ${list.length} / ${filtered.length} 个）`;
+                    if (moreBtn) moreBtn.onclick = () => loadMoreToplists();
+                }
             }
         }
         if (missingPreviewItems.length) {
@@ -1796,9 +2060,16 @@ window.DiscoverManager = (function () {
             el.innerHTML = '<div class="col-span-full py-10 text-center t-text-muted text-sm">暂无推荐歌单</div>';
             return;
         }
-        el.innerHTML = list.map(pl => `
+        const isOverview = state.subTab === 'overview';
+        const isMobileOverview = isOverview && window.innerWidth < 640;
+        const previewLimit = isMobileOverview ? 10 : 12;
+        const visibleList = isOverview ? list.slice(0, previewLimit) : list;
+        el.className = isMobileOverview
+            ? 'discover-scroll-rail'
+            : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3';
+        el.innerHTML = visibleList.map(pl => `
             <div onclick="window.DiscoverManager.openPlaylist('${esc(pl.source)}', '${esc(pl.id)}', '${esc(pl.name)}')"
-                 class="discover-playlist-card group rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
+                 class="discover-playlist-card group ${isMobileOverview ? 'flex-shrink-0 w-36' : ''} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-square rounded-xl overflow-hidden mb-2.5 bg-gray-200 dark:bg-gray-800">
                     ${renderCoverWithTextFallback(pl.img, pl.name, '', 300, 300)}
                     <span class="absolute top-2 left-2">${renderSourceTag(pl.source)}</span>
@@ -1809,8 +2080,18 @@ window.DiscoverManager = (function () {
                 <div class="font-bold text-xs sm:text-sm t-text-main line-clamp-2 leading-snug">${esc(pl.name)}</div>
                 <div class="text-[11px] t-text-muted truncate mt-1">${esc(pl.author || '')}</div>
             </div>`).join('');
-        if (moreWrap) moreWrap.classList.remove('hidden');
-        if (moreLabel) moreLabel.textContent = `加载更多歌单（已显示 ${list.length} 个）`;
+        if (moreWrap) {
+            const moreBtn = moreWrap.querySelector('button');
+            if (isOverview) {
+                moreWrap.classList.toggle('hidden', list.length <= previewLimit);
+                if (moreLabel) moreLabel.textContent = `查看全部歌单（共 ${list.length} 个）›`;
+                if (moreBtn) moreBtn.onclick = () => setSubTab('tags');
+            } else {
+                moreWrap.classList.remove('hidden');
+                if (moreLabel) moreLabel.textContent = `加载更多歌单（已显示 ${list.length} 个）`;
+                if (moreBtn) moreBtn.onclick = () => loadMorePlaylists();
+            }
+        }
     }
 
     function renderAlbums() {
@@ -1830,22 +2111,53 @@ window.DiscoverManager = (function () {
             return;
         }
         const all = state.overview?.albums || [];
-        const list = state.albumFilter === 'all' ? all : all.filter(a => a.source === state.albumFilter);
-        if (!list.length) {
+        const filtered = state.albumFilter === 'all' ? all : all.filter(a => a.source === state.albumFilter);
+        if (!filtered.length) {
+            state._renderedAlbums = [];
             if (moreWrap) moreWrap.classList.add('hidden');
             el.innerHTML = '<div class="col-span-full py-6 text-sm t-text-muted">暂无新碟推荐</div>';
             return;
         }
-        el.innerHTML = list.map(alb => `
-            <div onclick="window.DiscoverManager.openAlbum('${esc(alb.source)}', '${esc(alb.id)}', '${esc(alb.name)}', '${esc(alb.singer || '')}', '${esc(alb.img || '')}')"
+        const list = (state.songMergeEnabled && window.EntityMerge)
+            ? window.EntityMerge.mergeInto([], filtered.map(a => ({ ...a, artistName: a.singer || a.artistName || '', picUrl: a.img || a.picUrl || '' })), {
+                type: 'album',
+                preferredSources: getDiscoverPreferredSources(),
+            })
+            : filtered;
+        state._renderedAlbums = list;
+
+        el.innerHTML = list.map((alb, idx) => {
+            const members = window.EntityMerge ? window.EntityMerge.sources(alb) : [alb];
+            const info = window.EntityMerge ? window.EntityMerge.summary(alb, 'album') : { picUrl: alb.img, artistName: alb.singer || '' };
+            const coverImg = info.picUrl || alb.img || '';
+            const singerText = info.artistName || alb.singer || '';
+            const topBadge = members.length > 1
+                ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager?.openDiscoverEntityModal('album', ${idx})"
+                        title="已聚合 ${members.length} 个平台，点击查看"
+                        class="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] font-bold bg-black/65 backdrop-blur-md text-purple-200 border border-purple-400/40 rounded-md shadow-sm z-10 hover:bg-black/80 transition-colors">
+                        <i class="fas fa-layer-group text-[8px]"></i><span>${members.length} 平台</span>
+                   </button>`
+                : `<span class="absolute top-1.5 left-1.5">${renderSourceTag(alb.source)}</span>`;
+            const sourceTags = members.length > 1
+                ? `<button type="button" onclick="event.stopPropagation(); window.DiscoverManager?.openDiscoverEntityModal('album', ${idx})"
+                        class="flex items-center gap-1 mt-1 flex-wrap hover:opacity-85 transition-opacity">
+                        ${members.slice(0, 3).map(m => renderSourceTag(m.source)).join('')}
+                        ${members.length > 3 ? `<span class="song-tag t-badge-purple border-purple-200 dark:border-purple-500/30">+${members.length - 3}</span>` : ''}
+                   </button>`
+                : '';
+
+            return `
+            <div onclick="window.DiscoverManager.openAlbum('${esc(alb.source)}', '${esc(alb.id)}', '${esc(alb.name)}', '${esc(singerText)}', '${esc(coverImg)}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-36 sm:w-44'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-square rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    ${renderCoverWithTextFallback(alb.img, alb.name, '', 300, 300)}
-                    <span class="absolute top-1.5 left-1.5">${renderSourceTag(alb.source)}</span>
+                    ${renderCoverWithTextFallback(coverImg, alb.name, '', 300, 300)}
+                    ${topBadge}
                 </div>
                 <div class="font-bold text-xs t-text-main truncate">${esc(alb.name)}</div>
-                <div class="text-[11px] t-text-muted truncate">${esc(alb.singer || '')}</div>
-            </div>`).join('');
+                ${sourceTags}
+                ${singerText ? `<div class="mt-1"><span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30 max-w-full truncate">${esc(singerText)}</span></div>` : ''}
+            </div>`;
+        }).join('');
         if (moreWrap) moreWrap.classList.remove('hidden');
         if (moreLabel) moreLabel.textContent = `加载更多新碟（已显示 ${list.length} 张）`;
     }
@@ -1906,7 +2218,7 @@ window.DiscoverManager = (function () {
         const isGrid = state.subTab === 'albums';
         el.className = isGrid
             ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3'
-            : 'discover-scroll-rail';
+            : 'discover-scroll-rail md:!grid md:grid-cols-3 md:gap-3 md:overflow-visible';
         if (isSectionLoading('privateContent')) {
             el.innerHTML = renderCenteredLoading('正在加载独家放送...');
             return;
@@ -1918,7 +2230,7 @@ window.DiscoverManager = (function () {
         }
         el.innerHTML = list.map((item, idx) => `
             <div onclick="window.DiscoverManager.openPrivateContent(${idx})"
-                 class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-52 sm:w-60'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
+                 class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-52 sm:w-60 md:w-full'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-[16/9] rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
                     ${renderCoverWithTextFallback(item.img, item.name, '', 360, 202)}
                     <span class="absolute top-1.5 left-1.5 song-tag t-badge-red border-red-200 dark:border-red-500/30">独家放送</span>
@@ -2439,8 +2751,12 @@ window.DiscoverManager = (function () {
             b.classList.toggle('hidden', src !== 'all' && !cfg.songSources.includes(src));
             toggleBtn(b, src === state.songFilter);
         });
-        const mergeBtn = document.getElementById('discover-song-merge-btn');
-        if (mergeBtn) toggleBtn(mergeBtn, !!state.songMergeEnabled);
+        const mergeBtn = document.getElementById('discover-global-merge-btn');
+        if (mergeBtn) {
+            mergeBtn.className = state.songMergeEnabled
+                ? 'px-2.5 md:px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium transition-colors flex items-center gap-1.5'
+                : 'px-2.5 md:px-3 py-1.5 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-medium t-text-muted transition-colors flex items-center gap-1.5';
+        }
         document.querySelectorAll('[data-tx-region]').forEach(b => toggleBtn(b, Number(b.dataset.txRegion) === Number(state.txNewSongType || 5)));
         document.querySelectorAll('[data-playlist-filter]').forEach(b => {
             const src = b.dataset.playlistFilter;
@@ -3774,12 +4090,16 @@ window.DiscoverManager = (function () {
                 void loadQishuiHubTab(state.qishuiHub.tab, false);
             }
         }
+        renderRadarSongs();
+        renderSongs();
+        renderPlaylists();
         renderScenes();
         renderAlbums();
         renderPodcasts();
         renderPrivateContent();
         renderArtists();
         renderMvs();
+        renderToplists();
     }
 
     const radarMod = window.DiscoverRadarModule ? window.DiscoverRadarModule.create({
@@ -3788,6 +4108,7 @@ window.DiscoverManager = (function () {
         authHeaders,
         getDiscoverConfig,
         renderSongCard,
+        getFilteredRadarSongs,
         attachCardRatings,
         renderSourceTag,
         dedupeAppend,
@@ -4075,9 +4396,15 @@ window.DiscoverManager = (function () {
         setSongFilter(src) { state.songFilter = src; renderSongs(); syncFilterPills(); },
         toggleSongMerge() {
             state.songMergeEnabled = !state.songMergeEnabled;
+            try { localStorage.setItem('lx_discover_merge', state.songMergeEnabled ? '1' : '0'); } catch (_) { }
             renderSongs();
+            renderArtists();
+            renderAlbums();
+            renderRadarSongs();
+            renderScenePanel();
             syncFilterPills();
         },
+        openDiscoverEntityModal,
         setSceneFilter(src) { state.sceneFilter = src; renderScenes(); syncFilterPills(); },
         setPlaylistFilter(src) { state.playlistFilter = src; renderPlaylists(); syncFilterPills(); },
         playRadarAll() { void playAllList(state.radarSongs, 'radar'); },

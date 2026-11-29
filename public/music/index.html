@@ -686,6 +686,13 @@
                                     <i class="fas fa-triangle-exclamation text-[10px]"></i>
                                     <span id="discover-warnings-count"></span>
                                 </button>
+                                <button type="button" id="discover-global-merge-btn" onclick="window.DiscoverManager?.toggleSongMerge()"
+                                    title="开启后，发现页中的新歌、雷达、场景电台、热门歌手与新碟上架将自动按多平台聚合合并"
+                                    class="px-2.5 md:px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium transition-colors flex items-center gap-1.5">
+                                    <i class="fas fa-layer-group text-[11px]"></i>
+                                    <span class="hidden sm:inline">聚合合并</span>
+                                    <span class="sm:hidden">聚合</span>
+                                </button>
                                 <button type="button" id="discover-hide-unconverted-btn" onclick="window.DiscoverManager?.toggleHideUnconverted()"
                                     title="开启后隐藏转源失败、无法直接匹配可播音源的曲目"
                                     class="px-2.5 md:px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium transition-colors flex items-center gap-1.5">
@@ -716,7 +723,7 @@
                         </div>
 
                         <!-- API Capability Sub-Tabs -->
-                        <div id="discover-subtabs" class="discover-scroll-rail items-center pb-1">
+                        <div id="discover-subtabs" class="discover-scroll-rail discover-subtabs-sticky items-center sticky top-1 z-20 rounded-2xl border t-border-main px-2.5 py-2">
                             <button type="button" data-discover-tab="overview"
                                 onclick="window.DiscoverManager?.setSubTab('overview')"
                                 class="discover-subtab-btn is-active flex-shrink-0 px-3 py-1.5 rounded-xl border t-border-main text-xs font-semibold transition-all">
@@ -782,7 +789,7 @@
                                 <span>换一批</span>
                             </button>
                             <div id="discover-banner-stage"
-                                class="relative z-10 p-4 md:p-7 flex flex-col-reverse md:flex-row items-center justify-between gap-3.5 md:gap-5 min-h-[180px] md:min-h-[260px]">
+                                class="relative z-10 p-4 md:px-14 md:py-5 flex flex-col-reverse md:flex-row items-center justify-between gap-3.5 md:gap-5 min-h-[170px] md:min-h-[210px]">
                                 <div class="w-full text-center text-white/70 text-sm py-8">正在加载官方封面海报...</div>
                             </div>
                             <button type="button" onclick="window.DiscoverManager?.prevBanner()" aria-label="上一张海报"
@@ -917,7 +924,7 @@
 
                             <div id="discover-radar-seeds-bar" class="hidden mt-3 text-[11px] t-text-muted flex flex-wrap items-center gap-1.5"></div>
                             <div id="discover-radar-seed-history" class="hidden mt-2 text-[11px] t-text-muted flex flex-wrap items-center gap-1.5"></div>
-                            <div id="discover-radar-songs" class="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+                            <div id="discover-radar-songs" class="mt-4 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5"></div>
                             <div id="discover-radar-more-wrap" class="hidden mt-4 flex justify-center">
                                 <button type="button" onclick="window.DiscoverManager?.loadMoreRadar()"
                                     class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2 shadow-sm">
@@ -1007,18 +1014,13 @@
                                         class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-500/25 transition-colors">
                                         <i class="fas fa-play mr-1"></i>连播
                                     </button>
-                                    <button type="button" onclick="window.DiscoverManager?.toggleSongMerge()" id="discover-song-merge-btn"
-                                        class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted text-xs font-medium transition-colors"
-                                        title="将不同平台上的同名同歌手歌曲合并为一张卡片">
-                                        <i class="fas fa-layer-group mr-1"></i><span>同曲合并</span>
-                                    </button>
                                     <button type="button" onclick="window.DiscoverManager?.swipeKugou()"
                                         class="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-300 text-xs font-medium hover:bg-blue-500/20 transition-colors"
                                         title="调用酷狗刷歌流接口换一批">
                                         <i class="fas fa-wand-sparkles mr-1"></i>刷一刷
                                     </button>
                                 </div>
-                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 text-xs">
                                     <button type="button" data-song-filter="all" onclick="window.DiscoverManager?.setSongFilter('all')"
                                         class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
                                     <button type="button" data-song-filter="kg" onclick="window.DiscoverManager?.setSongFilter('kg')"
@@ -1056,7 +1058,7 @@
                                     <option value="gb">英国 (GB)</option>
                                 </select>
                             </div>
-                            <div id="discover-tx-regions" class="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
+                            <div id="discover-tx-regions" class="discover-filter-rail flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
                                 <span class="t-text-muted mr-1">QQ分区：</span>
                                 <button type="button" data-tx-region="5" onclick="window.DiscoverManager?.exploreTxNewSong(5)"
                                     class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
@@ -1072,7 +1074,7 @@
                                     class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">日本</button>
                             </div>
                             <div id="discover-songs-convert-progress" class="hidden mb-3"></div>
-                            <div id="discover-songs-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+                            <div id="discover-songs-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2.5"></div>
                             <div id="discover-songs-more-wrap" class="hidden mt-4 flex justify-center">
                                 <button type="button" onclick="window.DiscoverManager?.loadMoreSongs()"
                                     class="px-5 py-2 rounded-xl border t-border-main t-bg-panel hover:border-emerald-500 text-xs font-semibold t-text-main transition-all flex items-center gap-2">
@@ -1086,7 +1088,7 @@
                         <section data-discover-section="tags">
                             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                                 <h3 class="text-base md:text-lg font-bold t-text-main">精选歌单</h3>
-                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 text-xs">
                                     <button type="button" data-playlist-filter="all" onclick="window.DiscoverManager?.setPlaylistFilter('all')"
                                         class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
                                     <button type="button" data-playlist-filter="tx" onclick="window.DiscoverManager?.setPlaylistFilter('tx')"
@@ -1105,9 +1107,9 @@
                                         class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">YT Music</button>
                                 </div>
                             </div>
-                            <div id="discover-hq-tags" class="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]"></div>
-                            <div id="discover-tx-tags" class="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]"></div>
-                            <div id="discover-mg-tags" class="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]"></div>
+                            <div id="discover-hq-tags" class="discover-filter-rail flex flex-wrap items-center gap-1.5 mb-2 text-[11px]"></div>
+                            <div id="discover-tx-tags" class="discover-filter-rail flex flex-wrap items-center gap-1.5 mb-2 text-[11px]"></div>
+                            <div id="discover-mg-tags" class="discover-filter-rail flex flex-wrap items-center gap-1.5 mb-3 text-[11px]"></div>
                             <div id="discover-playlists-grid"
                                 class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3"></div>
                             <div id="discover-playlists-more-wrap" class="hidden mt-4 flex justify-center">
@@ -1124,7 +1126,7 @@
                             <div>
                                 <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                                     <h3 class="text-base md:text-lg font-bold t-text-main">新碟上架</h3>
-                                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 text-xs">
                                         <button type="button" data-album-filter="all" onclick="window.DiscoverManager?.setAlbumFilter('all')"
                                             class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
                                         <button type="button" data-album-filter="wy" onclick="window.DiscoverManager?.setAlbumFilter('wy')"
@@ -1200,7 +1202,7 @@
                             <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h3 class="text-base md:text-lg font-bold t-text-main">热门歌手</h3>
-                                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 text-xs">
                                         <button type="button" data-artist-filter="all" onclick="window.DiscoverManager?.setArtistFilter('all')"
                                             class="px-2.5 py-1 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
                                         <button type="button" data-artist-filter="wy" onclick="window.DiscoverManager?.setArtistFilter('wy')"
@@ -1215,7 +1217,7 @@
                                             class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">Deezer</button>
                                     </div>
                                 </div>
-                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 text-xs">
                                     <button type="button" data-artist-area="-1" onclick="window.DiscoverManager?.exploreArtists(-1, null)"
                                         class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">全部</button>
                                     <button type="button" data-artist-area="7" onclick="window.DiscoverManager?.exploreArtists(7, null)"
@@ -1230,7 +1232,7 @@
                                         class="px-2.5 py-1 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">其他</button>
                                 </div>
                             </div>
-                            <div class="flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
+                            <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 mb-2 text-[11px]">
                                 <span class="t-text-muted mr-1">类型：</span>
                                 <button type="button" data-artist-type="-1" onclick="window.DiscoverManager?.exploreArtists(null, -1)"
                                     class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
@@ -1241,7 +1243,7 @@
                                 <button type="button" data-artist-type="3" onclick="window.DiscoverManager?.exploreArtists(null, 3)"
                                     class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">乐队/组合</button>
                             </div>
-                            <div id="discover-artist-initials" class="flex flex-wrap items-center gap-1 mb-3 text-[11px]"></div>
+                            <div id="discover-artist-initials" class="discover-filter-rail flex flex-wrap items-center gap-1 mb-3 text-[11px]"></div>
                             <div id="discover-artists-rail" class="discover-scroll-rail"></div>
                             <div id="discover-artists-more-wrap" class="hidden mt-4 flex justify-center">
                                 <button type="button" onclick="window.DiscoverManager?.loadMoreArtists()"
@@ -1257,7 +1259,7 @@
                             <div class="space-y-2 mb-3">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                     <h3 class="text-base md:text-lg font-bold t-text-main">精选 MV</h3>
-                                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                                    <div class="discover-filter-rail flex flex-wrap items-center gap-1.5 text-xs">
                                         <button type="button" data-mv-filter="all" onclick="window.DiscoverManager?.exploreMvs(null, 'all', null)"
                                             class="px-2 py-0.5 rounded-lg bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
                                         <button type="button" data-mv-filter="wy" onclick="window.DiscoverManager?.exploreMvs(null, 'wy', null)"
@@ -1270,8 +1272,8 @@
                                             class="px-2 py-0.5 rounded-lg t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">YT Music</button>
                                     </div>
                                 </div>
-                                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                    <div class="flex flex-wrap items-center gap-1.5">
+                                <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 text-[11px]">
+                                    <div class="discover-filter-rail flex flex-wrap items-center gap-1.5">
                                         <span class="t-text-muted mr-1">地区：</span>
                                         <button type="button" data-mv-area="" onclick="window.DiscoverManager?.exploreMvs('', null, null)"
                                             class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">全部</button>
@@ -1286,7 +1288,7 @@
                                         <button type="button" data-mv-area="韩国" onclick="window.DiscoverManager?.exploreMvs('韩国', null, null)"
                                             class="px-2 py-0.5 rounded-md t-bg-panel border t-border-main hover:border-emerald-500 t-text-muted transition-colors">韩国</button>
                                     </div>
-                                    <div id="discover-mv-channels" class="flex flex-wrap items-center gap-1.5">
+                                    <div id="discover-mv-channels" class="discover-filter-rail flex flex-wrap items-center gap-1.5">
                                         <span class="t-text-muted mr-1">网易频道：</span>
                                         <button type="button" data-mv-channel="first" onclick="window.DiscoverManager?.exploreMvs(null, null, 'first')"
                                             class="px-2 py-0.5 rounded-md bg-emerald-500 text-white border border-emerald-500 transition-colors">最新MV</button>
@@ -1918,36 +1920,35 @@
                     class="absolute inset-0 flex flex-col px-2 pt-2 md:px-6 md:pt-6 hidden opacity-0 transition-all duration-300 overflow-hidden">
 
                     <!-- Song List Toolbar -->
-                    <div id="songlist-toolbar" class="flex flex-col md:flex-row gap-3 mb-4 md:mb-6">
+                    <div id="songlist-toolbar" class="flex flex-col lg:flex-row lg:items-center gap-2.5 md:gap-3 mb-2.5 md:mb-3">
                         <!-- Search & Categories -->
-                        <div class="flex flex-[2] gap-2 items-center">
-                            <form role="search" onsubmit="event.preventDefault(); window.SongListManager.search();" class="relative flex-1 group" autocomplete="off">
+                        <div class="flex flex-1 gap-2 items-center min-w-0">
+                            <form role="search" onsubmit="event.preventDefault(); window.SongListManager.search();" class="relative flex-1 lg:max-w-xs group min-w-0" autocomplete="off">
                                 <i
-                                    class="fas fa-search absolute left-4 top-1/2 -translate-y-1/2 t-text-muted group-focus-within:text-emerald-500 transition-colors"></i>
+                                    class="fas fa-search absolute left-3.5 top-1/2 -translate-y-1/2 t-text-muted group-focus-within:text-emerald-500 transition-colors text-xs"></i>
                                 <input type="search" id="songlist-search-input"
-                                    class="w-full pl-10 pr-12 py-3 t-bg-panel border t-border-main rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm text-sm md:text-base"
+                                    class="w-full pl-9 pr-10 py-2.5 t-bg-panel border t-border-main rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm text-sm"
                                     placeholder="搜索歌单..."
                                     autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
                                 <div id="songlist-search-progress-wave" class="search-wave-bar pointer-events-none" aria-hidden="true"></div>
                                 <button type="submit"
-                                    class="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-emerald-500 hover:bg-emerald-50 rounded-lg transition-all"
+                                    class="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 rounded-lg transition-all"
                                     title="开始搜索">
                                     <i class="fas fa-arrow-right text-xs"></i>
                                 </button>
                             </form>
                             <button onclick="toggleTagSelector()" id="tag-selector-btn"
-                                class="px-4 py-3 t-bg-panel border t-border-main rounded-xl hover:t-bg-main t-text-main flex items-center gap-2 shadow-sm transition-all whitespace-nowrap text-sm md:text-base">
+                                class="px-3 py-2.5 t-bg-panel border t-border-main rounded-xl hover:t-bg-main t-text-main flex items-center gap-1.5 shadow-sm transition-all whitespace-nowrap text-xs md:text-sm flex-shrink-0">
                                 <span id="current-tag-name">全部分类</span>
-                                <i class="fas fa-chevron-down text-xs transition-transform duration-200"
+                                <i class="fas fa-chevron-down text-[10px] transition-transform duration-200"
                                     id="tag-arrow"></i>
                             </button>
                         </div>
 
-                        <!-- Source & Sort -->
+                        <!-- Source Pills, Sort & View Mode -->
                         <div
-                            class="flex items-center gap-2 md:justify-end overflow-x-auto hide-scrollbar w-full md:w-auto pb-1 -mb-1">
-                            <select id="songlist-source" onchange="changeSongListSource()"
-                                class="flex-shrink-0 px-4 py-3 t-bg-panel border t-border-main rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-sm t-text-main font-medium text-sm md:text-base">
+                            class="flex items-center gap-2 lg:justify-end overflow-x-auto no-scrollbar w-full lg:w-auto pb-0.5">
+                            <select id="songlist-source" onchange="changeSongListSource()" class="hidden" aria-hidden="true">
                                 <option value="all">聚合</option>
                                 <option value="wy">网易云</option>
                                 <option value="tx">QQ</option>
@@ -1955,6 +1956,14 @@
                                 <option value="kw">酷我</option>
                                 <option value="mg">咪咕</option>
                             </select>
+                            <div id="songlist-source-pills" class="flex items-center gap-1 p-1 t-bg-panel border t-border-main rounded-xl shadow-sm flex-shrink-0">
+                                <button type="button" data-sl-source="all" onclick="window.SongListManager.pickSource('all')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap">聚合</button>
+                                <button type="button" data-sl-source="wy" onclick="window.SongListManager.pickSource('wy')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap">网易云</button>
+                                <button type="button" data-sl-source="tx" onclick="window.SongListManager.pickSource('tx')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap">QQ</button>
+                                <button type="button" data-sl-source="kg" onclick="window.SongListManager.pickSource('kg')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap">酷狗</button>
+                                <button type="button" data-sl-source="kw" onclick="window.SongListManager.pickSource('kw')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap">酷我</button>
+                                <button type="button" data-sl-source="mg" onclick="window.SongListManager.pickSource('mg')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap">咪咕</button>
+                            </div>
 
                             <div id="songlist-sort-container"
                                 class="flex flex-shrink-0 p-1 t-bg-panel border t-border-main rounded-xl shadow-sm">
@@ -1962,18 +1971,21 @@
                             </div>
 
                             <button id="songlist-view-mode-btn" onclick="window.SongListManager.toggleViewMode()"
-                                class="flex-shrink-0 p-3 t-bg-panel border t-border-main rounded-xl hover:t-bg-main t-text-muted hover:text-emerald-500 transition-colors shadow-sm flex items-center justify-center"
+                                class="flex-shrink-0 p-2.5 t-bg-panel border t-border-main rounded-xl hover:t-bg-main t-text-muted hover:text-emerald-500 transition-colors shadow-sm flex items-center justify-center"
                                 title="切换显示方式 (圆点/行列)">
                                 <i class="fas fa-th-large" id="songlist-view-mode-icon"></i>
                             </button>
 
                             <button onclick="openExternalListModal()"
-                                class="flex-shrink-0 p-3 t-bg-panel border t-border-main rounded-xl hover:t-bg-main t-text-muted hover:text-emerald-600 transition-colors shadow-sm"
+                                class="flex-shrink-0 p-2.5 t-bg-panel border t-border-main rounded-xl hover:t-bg-main t-text-muted hover:text-emerald-600 transition-colors shadow-sm"
                                 title="打开外部歌单">
                                 <i class="fas fa-link"></i>
                             </button>
                         </div>
                     </div>
+
+                    <!-- Quick Tag Rail -->
+                    <div id="songlist-quick-tags" class="hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2 mb-2 flex-shrink-0"></div>
 
                     <!-- Songlist Search Status Below Input (配合主题色与平滑动画) -->
                     <div id="songlist-search-status" class="hidden text-xs md:text-sm flex items-center justify-between gap-3 px-1 py-1 -mt-2 mb-3 transition-all duration-300" role="status" aria-live="polite">
@@ -2004,8 +2016,10 @@
                     </div>
 
                     <!-- Song List Grid -->
-                    <div id="songlist-grid" class="flex-1 overflow-y-auto px-1 pt-2 player-scroll-pb scroll-edge-fade-both custom-scrollbar">
-                        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 md:gap-6"
+                    <div id="songlist-grid" class="flex-1 overflow-y-auto px-1 pt-1 player-scroll-pb scroll-edge-fade-both custom-scrollbar">
+                        <!-- Spotlight Hero Banner (auto-shown on home browse state) -->
+                        <div id="songlist-spotlight" class="hidden mb-4 md:mb-5"></div>
+                        <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 md:gap-5"
                             id="songlist-container">
                             <!-- Cards will be injected here -->
                             <div class="col-span-full py-20 text-center t-text-muted animate-fade-in">
@@ -2016,7 +2030,7 @@
 
                         <!-- Pagination -->
                         <div id="songlist-pagination"
-                            class="mt-10 mb-6 flex items-center justify-center gap-2 md:gap-6">
+                            class="mt-6 mb-4 flex items-center justify-center gap-2 md:gap-4">
                             <button onclick="window.SongListManager.goToPage(1)" id="btn-songlist-first" title="首页"
                                 class="px-2 md:px-4 py-2 t-bg-panel border t-border-main rounded-xl hover:text-emerald-500 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-2 shadow-sm font-medium">
                                 <i class="fas fa-angles-left text-xs"></i><span class="hidden md:inline">首页</span>
@@ -3053,11 +3067,11 @@
 
                     <!-- Header Row -->
                     <div
-                        class="grid grid-cols-12 gap-2 md:gap-4 p-4 border t-border-main t-bg-main text-gray-500 text-[10px] sm:text-xs font-bold uppercase tracking-wider shrink-0 mt-2 rounded-t-xl">
-                        <div class="col-span-1 text-center font-mono flex items-center justify-center">
+                        class="flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 py-2 sm:p-4 border t-border-main t-bg-main text-gray-500 text-[10px] sm:text-xs font-bold uppercase tracking-wider shrink-0 mt-2 rounded-t-xl">
+                        <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center font-mono flex items-center justify-center">
                             <span>#</span>
                         </div>
-                        <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-1.5 md:gap-2 min-w-0">
+                        <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-1.5 md:gap-2">
                             <span class="flex-shrink-0">歌曲</span>
                             <div class="flex items-center gap-1 flex-shrink-0">
                                 <button onclick="window.LocalMusicManager.toggleBatchMode()"
@@ -3069,19 +3083,19 @@
                         <div class="hidden sm:block sm:col-span-4 md:col-span-3 lg:col-span-2">歌手</div>
                         <div class="hidden lg:block lg:col-span-2">专辑</div>
                         <div class="hidden md:block md:col-span-2 lg:col-span-1">来源/信息</div>
-                        <div class="col-span-4 sm:col-span-2 md:col-span-2 lg:col-span-2 text-right">操作</div>
+                        <div class="flex-shrink-0 sm:col-span-2 md:col-span-2 lg:col-span-2 text-right">操作</div>
                     </div>
 
                     <!-- List Area -->
                     <div id="lm-list-container"
-                        class="flex-1 overflow-y-auto p-2 space-y-1 custom-scrollbar scroll-edge-fade-subtle pb-8 rounded-b-xl border border-t-0 t-border-main t-bg-panel">
+                        class="flex-1 overflow-y-auto p-1.5 sm:p-2 space-y-0.5 sm:space-y-1 custom-scrollbar scroll-edge-fade-subtle pb-8 rounded-b-xl border border-t-0 t-border-main t-bg-panel">
                         <div class="text-center py-20 text-gray-500 animate-fade-in">
                             <i class="fas fa-circle-notch fa-spin text-4xl mb-4 text-emerald-500"></i>
                             <p class="font-bold tracking-wider">正在加载本地音乐...</p>
                         </div>
                     </div>
                     <div id="lm-pagination"
-                        class="flex-shrink-0 flex items-center justify-center gap-2 md:gap-4 py-2 border-x border-b t-border-main rounded-b-xl t-bg-panel/80 hidden">
+                        class="flex-shrink-0 flex items-center justify-center gap-2 md:gap-4 py-1.5 sm:py-2 border-x border-b t-border-main rounded-b-xl t-bg-panel/80 hidden">
                         <button id="lm-page-first" onclick="window.LocalMusicManager.goToPage(1)" title="首页"
                             class="px-2 md:px-4 py-1.5 text-xs md:text-sm t-bg-main border t-border-main rounded-lg hover:t-bg-track disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
                             <i class="fas fa-angles-left md:mr-1"></i><span class="hidden md:inline">首页</span>

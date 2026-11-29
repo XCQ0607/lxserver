@@ -1100,7 +1100,7 @@ const playedIdsCache = new Map<string, { key: string; ids: Set<string> }>()
 /** 服务端播放记录文件（Subsonic scrobble 历史），与 subsonic.ts 的落盘位置一致。 */
 function getScrobbleFilePath(user: string): string | null {
   try {
-    return path.join(global.lx.userPath, getUserDirname(user), 'subsonic-scrobbles.json')
+    return path.join(global.lx.userPath, getUserDirname(user), 'subsonic.json')
   } catch {
     return null
   }
@@ -1121,7 +1121,8 @@ function readPlayedSongIds(user: string, requireCompleted: boolean): Set<string>
     const key = `${st.mtimeMs}:${st.size}`
     const cached = playedIdsCache.get(cacheKey)
     if (cached?.key === key) return cached.ids
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const raw = parsed?.scrobbles
     const ids = new Set<string>()
     if (Array.isArray(raw)) {
       for (const entry of raw) {

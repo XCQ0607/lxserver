@@ -167,7 +167,7 @@ const autoLinkQueue = new AutoLinkQueue(() => path.join(global.lx.dataPath, 'run
 })
 import * as scheduler from './task/scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
-import { setSongResolver, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getQishuiProfile, saveQishuiProfile, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
+import { setSongResolver, loadUserData, saveUserData, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getQishuiProfile, saveQishuiProfile, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage } from './task/syncDownloadTask'
 import {
   sanitizeQishuiProfile,
   verifyAndRefreshQishuiProfile,
@@ -468,39 +468,33 @@ const scheduleSaveTokenConfig = (username: string) => {
     const existing = getUserTokenConfig(username)
     const existingNonActive = existing.tokens.filter(t => !persistentTokenMeta.has(t.token))
     const merged = [...existingNonActive, ...tokens]
-    const config = { ...existing, tokens: merged }
-    const userDirname = getUserDirname(username)
-    const userPath = path.join(global.lx.userPath, userDirname)
-    const tokenPath = path.join(userPath, File.userTokensJSON)
-    if (!fs.existsSync(userPath)) fs.mkdirSync(userPath, { recursive: true })
-    fs.writeFile(tokenPath, JSON.stringify(config, null, 2), 'utf8', (err) => {
-      if (err) console.error('[凭证管理] 写盘失败:', err)
-    })
+    const config: UserTokenConfig = { ...existing, tokens: merged }
+    try {
+      const data = loadUserData(username)
+      data.token = config
+      saveUserData(username, data)
+    } catch (err) {
+      console.error('[凭证管理] 写盘失败:', err)
+    }
   }, 10_000)
   persistentTokenSaveQueue.set(username, timer)
 }
 
 const getUserTokenConfig = (username: string): UserTokenConfig => {
-  const userDirname = getUserDirname(username)
-  const userPath = path.join(global.lx.userPath, userDirname)
-  const tokenPath = path.join(userPath, File.userTokensJSON)
-
-  if (fs.existsSync(tokenPath)) {
-    try {
-      return JSON.parse(fs.readFileSync(tokenPath, 'utf8'))
-    } catch (e) {
-      return { enabled: false, tokens: [] }
+  const token = loadUserData(username).token
+  if (token && typeof token === 'object') {
+    return {
+      enabled: Boolean(token.enabled),
+      tokens: Array.isArray(token.tokens) ? token.tokens : [],
     }
   }
   return { enabled: false, tokens: [] }
 }
 
 const saveUserTokenConfig = (username: string, config: UserTokenConfig) => {
-  const userDirname = getUserDirname(username)
-  const userPath = path.join(global.lx.userPath, userDirname)
-  const tokenPath = path.join(userPath, File.userTokensJSON)
-  if (!fs.existsSync(userPath)) fs.mkdirSync(userPath, { recursive: true })
-  fs.writeFileSync(tokenPath, JSON.stringify(config, null, 2), 'utf8')
+  const data = loadUserData(username)
+  data.token = config
+  saveUserData(username, data)
 
   // 更新内存缓存（清理该用户旧条目）
   for (const [tk, name] of persistentTokens.entries()) {
@@ -3840,18 +3834,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           return
         }
 
-        const userSpace = getUserSpace(username)
-        const soundEffectsPath = path.join(userSpace.dataManage.userDir, File.userSoundEffectsJSON)
-
-        if (fs.existsSync(soundEffectsPath)) {
-          const soundEffectsData = fs.readFileSync(soundEffectsPath, 'utf8')
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(soundEffectsData)
-        } else {
-          // Return empty object instead of 404 to avoid console error on fresh installs
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end('{}')
-        }
+        const soundEffects = loadUserData(username).soundEffects
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(soundEffects && typeof soundEffects === 'object' ? soundEffects : {}))
         return
       }
 
@@ -4003,13 +3988,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
         void readBody(req).then(body => {
           try {
-            const userSpace = getUserSpace(username)
-            const soundEffectsPath = path.join(userSpace.dataManage.userDir, File.userSoundEffectsJSON)
-
-            // Validate JSON
-            JSON.parse(body)
-
-            fs.writeFileSync(soundEffectsPath, body, 'utf8')
+            const parsed = JSON.parse(body)
+            const data = loadUserData(username)
+            data.soundEffects = parsed
+            saveUserData(username, data)
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true }))
           } catch (err: any) {

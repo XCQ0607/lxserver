@@ -17,7 +17,7 @@ import defaultConfig from '../src/defaultConfig'
 test('评分快照与索引属于快照范围，当前评分属于用户数据', () => {
   assert.equal(backupType('users/alice/rating/snapshot/snapshot_abc'), 'snapshots')
   assert.equal(backupType('users/alice/rating/snapshotInfo.json'), 'snapshots')
-  assert.equal(backupType('users/alice/subsonic-meta.json'), 'userData')
+  assert.equal(backupType('users/alice/subsonic.json'), 'userData')
 })
 
 test('shared cloud backup policy and WebDAV restore', async t => {

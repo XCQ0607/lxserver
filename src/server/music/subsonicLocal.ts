@@ -6,6 +6,7 @@ import { getUserDirname } from '@/user'
 import { getCacheList, getCacheDir, getUserCacheLocation, syncCacheIndex } from './fileCache'
 import { getCustomMusicDir, getCustomMusicList, syncCustomIndex } from './customMusicManager'
 import { withCacheBrowseLocation } from './cacheBrowseLocation'
+import { readSubsonicData, withSubsonicLock, writeSubsonicData } from './subsonicStore'
 
 const { MusicTagger } = require('music-tag-native')
 const hash = (value: string) => crypto.createHash('sha256').update(value).digest('hex').slice(0, 32)
@@ -40,40 +41,23 @@ export interface LocalTrack {
 interface Registry { tracks: Record<string, LocalTrack> }
 export interface LocalPlaylist { name: string; ids: string[]; created: string; changed: string; standalone: boolean }
 interface UserState { playlists: Record<string, LocalPlaylist>; starred: Record<string, string> }
-const locks = new Map<string, Promise<unknown>>()
 const catalogRevisions = new Map<string, number>()
 const catalogs = new Map<string, { key: string; at: number; tracks: LocalTrack[] }>()
 const scans = new Map<string, { scanning: boolean; count: number; error?: string }>()
 const pending = new Map<string, Promise<LocalTrack[]>>()
 
-function userFile(user: string, name: string) {
-  return path.join(global.lx.userPath, getUserDirname(user), name)
-}
-function read<T>(file: string, fallback: T): T {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch (err: any) {
-    if (err.code === 'ENOENT') return fallback
-    throw err // Never overwrite corrupt user state with an empty library.
-  }
-}
-function write(file: string, data: unknown) {
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.${crypto.randomUUID()}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(data), 'utf8')
-  fs.renameSync(tmp, file)
-}
 export function readLocalState(user: string): UserState {
-  return read(userFile(user, 'subsonic-local-state.json'), { playlists: {}, starred: {} })
+  return readSubsonicData(user).localState ?? { playlists: {}, starred: {} }
 }
 export async function editLocalState<T>(user: string, fn: (state: UserState) => Promise<T> | T): Promise<T> {
-  const previous = locks.get(user) || Promise.resolve()
-  const next = previous.catch(() => {}).then(async () => {
-    const state = readLocalState(user)
+  return withSubsonicLock(user, async () => {
+    const state = readSubsonicData(user).localState ?? { playlists: {}, starred: {} }
     const result = await fn(state)
-    write(userFile(user, 'subsonic-local-state.json'), state)
+    const latest = readSubsonicData(user)
+    latest.localState = state
+    writeSubsonicData(user, latest)
     return result
   })
-  locks.set(user, next)
-  try { return await next } finally { if (locks.get(user) === next) locks.delete(user) }
 }
 
 /** Resolve symlinks as well as '..'; every access stays within the selected root. */
@@ -121,8 +105,7 @@ export function getLocalTracks(user: string, force = false, browseLocation?: str
           for (const item of customItems) items.push({ item, root: custom })
           if (getCustomMusicDir(user) !== custom) throw new Error('Custom music directory changed during scan; retry the request')
         }
-        const file = userFile(user, 'subsonic-local-registry.json')
-        const registry = read<Registry>(file, { tracks: {} })
+        const registry: Registry = readSubsonicData(user).localRegistry ?? { tracks: {} }
         const tracks: LocalTrack[] = []
         const seen = new Set<string>()
         // 曲库缓存每 30 秒过期重建一次，而上一版对每个文件都做 realpathSync×2 + statSync，
@@ -185,7 +168,13 @@ export function getLocalTracks(user: string, force = false, browseLocation?: str
         }
         require('../rating/ratingService').migrateLinkedRatings(user, undefined, tracks)
         // 没有元数据变化就不要每 30 秒重写 3MB+ 的 registry（序列化 + 落盘同样是同步开销）。
-        if (dirty) write(file, registry)
+        if (dirty) {
+          await withSubsonicLock(user, async () => {
+            const data = readSubsonicData(user)
+            data.localRegistry = registry
+            writeSubsonicData(user, data)
+          })
+        }
         catalogs.set(user, { key, tracks, at: Date.now() })
         scans.set(user, { scanning: false, count: tracks.length })
         return tracks
@@ -310,8 +299,8 @@ export function invalidateLocalCatalog(user: string): void { catalogs.delete(use
 
 /** 缓存关联可能改名；保留原本地ID和旧定位别名，读取评分时仍以最新在线ID为准。 */
 export function updateLocalTrackLink(user: string, root: string, oldFilename: string, filename: string, platformId: string): void {
-  const file = userFile(user, 'subsonic-local-registry.json')
-  const registry = read<Registry>(file, { tracks: {} })
+  const data = readSubsonicData(user)
+  const registry: Registry = data.localRegistry ?? { tracks: {} }
   const actualRoot = fs.realpathSync(root)
   const oldPath = path.resolve(actualRoot, oldFilename)
   const newPath = localFile({ root, filename })
@@ -321,7 +310,8 @@ export function updateLocalTrackLink(user: string, root: string, oldFilename: st
     const track = { ...previous, root: actualRoot, filename, platformId }
     for (const [key, item] of Object.entries(registry.tracks)) if (item.id === track.id) registry.tracks[key] = track
     registry.tracks[newPath] = track
-    write(file, registry)
+    data.localRegistry = registry
+    writeSubsonicData(user, data)
   }
   invalidateLocalCatalog(user)
 }

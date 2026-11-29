@@ -78,6 +78,18 @@ export interface UserData {
   syncDownload?: SyncDownloadData
   pinnedLeaderboards?: PinnedLeaderboardItem[]
   qishui?: QishuiUserProfile
+  token?: {
+    enabled: boolean
+    tokens: Array<{
+      token: string
+      name: string
+      createdAt: number
+      expiresAt: number | null
+      lastUsed?: number
+      disabled?: boolean
+    }>
+  }
+  soundEffects?: Record<string, any>
 }
 
 export interface SyncProgressLog {

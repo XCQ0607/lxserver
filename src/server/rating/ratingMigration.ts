@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { readSubsonicDataFromDir } from '../music/subsonicStore'
 
 const live = new Map<string, WeakRef<any>>()
 export function registerDislikeMigration(dir: string, manager: any) { live.set(path.resolve(dir), new WeakRef(manager)); recoverRatingTransaction(dir) }
@@ -20,7 +21,7 @@ export function recoverRatingTransaction(dir: string) {
     if (!entry || typeof entry.file !== 'string' || typeof entry.after !== 'string') throw new Error('Invalid rating transaction')
     const target = path.resolve(dir, entry.file)
     const relative = path.relative(dir, target).replaceAll('\\', '/')
-    if (!target.startsWith(path.resolve(dir) + path.sep) || !/^(subsonic-meta\.json|rating\/songs\.json|dislike\/snapshotInfo\.json|dislike\/snapshot\/snapshot_[a-f0-9]{32})$/.test(relative)) throw new Error('Invalid rating transaction path')
+    if (!target.startsWith(path.resolve(dir) + path.sep) || !/^(subsonic\.json|rating\/songs\.json|dislike\/snapshotInfo\.json|dislike\/snapshot\/snapshot_[a-f0-9]{32})$/.test(relative)) throw new Error('Invalid rating transaction path')
   }
   for (const entry of entries) replace(path.resolve(dir, entry.file), entry.after)
   fs.unlinkSync(journal)
@@ -55,8 +56,7 @@ export function commitRatingFiles(dir: string, changes: Map<string, string>) {
 /** Pure identity normalization, shared by reads, linking and snapshot restore. */
 export function planRatingMigration(dir: string, data: any, catalog: any, tracks?: any[]) {
   data.ratings ||= {}
-  const registry = path.join(dir, 'subsonic-local-registry.json')
-  const linked: any[] = tracks || (fs.existsSync(registry) ? Object.values(JSON.parse(fs.readFileSync(registry, 'utf8')).tracks || {}) : [])
+  const linked: any[] = tracks || Object.values(readSubsonicDataFromDir(dir).localRegistry?.tracks || {})
   const aliases = new Map<string, string>()
   for (const t of linked) if (t.id?.startsWith('local_') && /^(wy|tx|kw|kg|mg|bd)_/.test(t.platformId || '')) aliases.set(t.id, t.platformId)
   for (const [old, target] of aliases) {

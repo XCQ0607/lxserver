@@ -29,6 +29,7 @@ import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
 import { getCustomMusicDir } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
+import { readSubsonicData, subsonicFilePath, updateSubsonicField } from '@/server/music/subsonicStore'
 import { checkLyricCache } from '@/server/music/fileCache'
 import { parseLyrics } from '@/utils/lrcTool'
 import type { LocalTrack } from '@/server/music/subsonicLocal'
@@ -479,7 +480,7 @@ function normalizeSubsonicName(name: string): string {
 }
 
 export function getSubsonicMetaFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-meta.json')
+    return subsonicFilePath(username)
 }
 
 export function readSubsonicMeta(username: string): SubsonicMeta {
@@ -490,13 +491,9 @@ export function readSubsonicMeta(username: string): SubsonicMeta {
 
 export function writeSubsonicMeta(username: string, meta: SubsonicMeta) {
     try {
-        const filePath = getSubsonicMetaFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
-        fs.writeFileSync(filePath + '.meta.tmp', JSON.stringify(meta), 'utf8')
-        fs.renameSync(filePath + '.meta.tmp', filePath)
+        updateSubsonicField(username, 'meta', meta)
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-meta.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (meta):', e)
         throw e
     }
 }
@@ -540,98 +537,68 @@ export interface BookmarkEntry {
 const MAX_SCROBBLES = 2000
 const MAX_QUEUE_IDS = 1000
 
-function getScrobbleFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-scrobbles.json')
-}
-
-function getPlayQueueFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-playqueue.json')
-}
-
 export function readScrobbles(username: string): ScrobbleEntry[] {
     try {
-        const filePath = getScrobbleFilePath(username)
-        if (fs.existsSync(filePath)) {
-            const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-            if (Array.isArray(data)) return data.filter(it => it && typeof it.id === 'string')
-        }
+        const data = readSubsonicData(username).scrobbles
+        if (Array.isArray(data)) return data.filter(it => it && typeof it.id === 'string')
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to read subsonic-scrobbles.json:', e)
+        subsonicLog.error('[Subsonic] Failed to read subsonic.json (scrobbles):', e)
     }
     return []
 }
 
 export function writeScrobbles(username: string, list: ScrobbleEntry[]) {
     try {
-        const filePath = getScrobbleFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
         // 只保留最近若干条，避免长期运行后文件无限增长
         const trimmed = list.length > MAX_SCROBBLES ? list.slice(list.length - MAX_SCROBBLES) : list
-        fs.writeFileSync(filePath, JSON.stringify(trimmed), 'utf8')
+        updateSubsonicField(username, 'scrobbles', trimmed)
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-scrobbles.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (scrobbles):', e)
     }
 }
 
 export function readPlayQueue(username: string): PlayQueueState | null {
     try {
-        const filePath = getPlayQueueFilePath(username)
-        if (fs.existsSync(filePath)) {
-            const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-            if (data && Array.isArray(data.ids)) return data as PlayQueueState
-        }
+        const data = readSubsonicData(username).playqueue
+        if (data && Array.isArray(data.ids)) return data as PlayQueueState
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to read subsonic-playqueue.json:', e)
+        subsonicLog.error('[Subsonic] Failed to read subsonic.json (playqueue):', e)
     }
     return null
 }
 
 export function writePlayQueue(username: string, state: PlayQueueState) {
     try {
-        const filePath = getPlayQueueFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
-        fs.writeFileSync(filePath, JSON.stringify({ ...state, ids: state.ids.slice(0, MAX_QUEUE_IDS) }), 'utf8')
+        updateSubsonicField(username, 'playqueue', { ...state, ids: state.ids.slice(0, MAX_QUEUE_IDS) })
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-playqueue.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (playqueue):', e)
     }
-}
-
-function getBookmarkFilePath(username: string): string {
-    return path.join(global.lx.userPath, getUserDirname(username), 'subsonic-bookmarks.json')
 }
 
 export function readBookmarks(username: string): BookmarkEntry[] {
     try {
-        const filePath = getBookmarkFilePath(username)
-        if (fs.existsSync(filePath)) {
-            const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-            if (Array.isArray(data)) {
-                return data
-                    .filter(it => it && typeof it.id === 'string')
-                    .map(it => ({
-                        id: it.id,
-                        position: Math.max(0, Math.floor(Number(it.position) || 0)),
-                        comment: typeof it.comment === 'string' ? it.comment : '',
-                        created: Number(it.created) || Date.now(),
-                    }))
-            }
+        const data = readSubsonicData(username).bookmarks
+        if (Array.isArray(data)) {
+            return data
+                .filter(it => it && typeof it.id === 'string')
+                .map(it => ({
+                    id: it.id,
+                    position: Math.max(0, Math.floor(Number(it.position) || 0)),
+                    comment: typeof it.comment === 'string' ? it.comment : '',
+                    created: Number(it.created) || Date.now(),
+                }))
         }
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to read subsonic-bookmarks.json:', e)
+        subsonicLog.error('[Subsonic] Failed to read subsonic.json (bookmarks):', e)
     }
     return []
 }
 
 export function writeBookmarks(username: string, list: BookmarkEntry[]) {
     try {
-        const filePath = getBookmarkFilePath(username)
-        const dirPath = path.dirname(filePath)
-        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true })
-        fs.writeFileSync(filePath, JSON.stringify(list), 'utf8')
+        updateSubsonicField(username, 'bookmarks', list)
     } catch (e) {
-        subsonicLog.error('[Subsonic] Failed to write subsonic-bookmarks.json:', e)
+        subsonicLog.error('[Subsonic] Failed to write subsonic.json (bookmarks):', e)
     }
 }
 

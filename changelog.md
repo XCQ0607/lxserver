@@ -34,6 +34,8 @@
 
 ### 🐛 缺陷修复与体验优化
 
+- **用户目录存储精简与统一整合**：将用户目录下的 `subsonic-meta.json`、`subsonic-scrobbles.json`、`subsonic-playqueue.json`、`subsonic-bookmarks.json`、`subsonic-preferences.json`、`subsonic-local-state.json`、`subsonic-local-registry.json` 统一合并至单个 `subsonic.json`（按 `meta`、`scrobbles`、`playqueue`、`bookmarks`、`preferences`、`localState`、`localRegistry` 字段划分，并由 `subsonicStore.ts` 提供按用户串行化锁与原子写入）；同时将 `token.json` 与 `soundEffects.json` 合并存储至 `data.json` 的 `token` 与 `soundEffects` 字段中，大幅减少用户目录散落文件数量（无旧文件自动迁移逻辑）。
+
 - **本地/NAS/挂载音乐防误判断流与全网找源修复 (#541)**：Web 播放器将本地/缓存/OpenList/`custom` 目录流的缓冲卡顿超时放宽至 30 秒，修复本地曲目重试时跳过直链命中与 `runRecoveryFlow` 误走全网换源的问题；服务端修复 `/api/music/url` 中 `customLocalUrl` 兜底分支恒抛异常的逻辑缺陷，自定义目录音频传输复用 `serveFile` 补全 `Range`/416/`HEAD` 与断连销毁流支持；`playSong` 切歌时支持 `AbortController` 取消过期在线解析请求，并清理 `probeUrl`/`applyAutoProxy`/`prefetchManager` 的响应体与重复缓冲。
 - **高 CPU 占用、$O(n^2)$ 音源重载放大与 Web 播放假断连修复 (#536)**：
   - **自定义音源沙箱与增量重载**：为 `userApi.ts` 每个 VM2 实例代理跟踪定时器与事件并在覆盖/卸载/重载时通过 `dispose()` 彻底清理，校验用 `temp_*` 改为 `ephemeral` 模式用完即毁；单源增删改/开关/排序改为增量加载与卸载，消除 $O(n^2)$ 全量重跑并合并并发初始化请求。
