@@ -25,7 +25,7 @@ window.SongMvManager = (function () {
     function getSongMid(song) {
         if (!song) return '';
         const meta = song.meta || {};
-        return String(song.songmid || meta.songId || song.songId || song.id || '')
+        return String(song.songmid || meta.songmid || meta.songId || song.songId || song.id || '')
             .replace(/^(wy|tx|kg|kw|mg)_/i, '')
             .trim();
     }

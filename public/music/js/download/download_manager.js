@@ -552,7 +552,7 @@ class DownloadManager {
             const song = task.song || {};
             const meta = song.meta || {};
             const source = song.source || meta.source || '';
-            const songmid = song.songmid || song.songId || meta.songmid || meta.songId || song.id || '';
+            const songmid = song.songmid || meta.songmid || song.songId || meta.songId || song.id || '';
             const songId = song.id || song.songId || meta.songId || songmid;
             const url = `/api/music/cache/lyric?source=${encodeURIComponent(source)}&songmid=${encodeURIComponent(songmid)}&songId=${encodeURIComponent(songId || '')}&name=${encodeURIComponent(song.name || meta.songName || '')}&singer=${encodeURIComponent(song.singer || meta.singerName || '')}`;
 
@@ -674,7 +674,7 @@ class DownloadManager {
         return {
             ...song,
             source: song.source || song.meta?.source || '',
-            songmid: song.songmid || song.songId || song.meta?.songmid || song.meta?.songId || song.id || '',
+            songmid: song.songmid || song.meta?.songmid || song.songId || song.meta?.songId || song.id || '',
             img: song.img || normalizedCover,
             meta: {
                 ...(song.meta || {}),
@@ -692,23 +692,31 @@ class DownloadManager {
             source: song.source,
             name: song.name,
             singer: song.singer,
-            albumName: song.albumName,
-            albumId: song.albumId,
-            albumMid: song.albumMid,
+            albumName: song.albumName || song.meta?.albumName,
+            albumId: song.albumId || song.meta?.albumId,
+            albumMid: song.albumMid || song.meta?.albumMid,
             interval: song.interval,
             img: song.img,
             types: song.types,
             _types: song._types,
-            strMediaMid: song.strMediaMid,
+            strMediaMid: song.strMediaMid || song.meta?.strMediaMid,
             copyrightId: song.copyrightId || song.meta?.copyrightId,
             lrcUrl: song.lrcUrl || song.meta?.lrcUrl,
             mrcUrl: song.mrcUrl || song.meta?.mrcUrl,
             trcUrl: song.trcUrl || song.meta?.trcUrl,
-            hash: song.hash,
+            hash: song.hash || song.meta?.hash,
             meta: song.meta ? {
                 songmid: song.meta.songmid,
                 songId: song.meta.songId,
                 source: song.meta.source,
+                hash: song.meta.hash,
+                albumId: song.meta.albumId,
+                albumMid: song.meta.albumMid,
+                strMediaMid: song.meta.strMediaMid,
+                copyrightId: song.meta.copyrightId,
+                lrcUrl: song.meta.lrcUrl,
+                mrcUrl: song.meta.mrcUrl,
+                trcUrl: song.meta.trcUrl,
                 picUrl: song.meta.picUrl,
                 singerName: song.meta.singerName,
                 songName: song.meta.songName
@@ -996,8 +1004,8 @@ class DownloadManager {
                     coverUrl ? `pic=${encodeURIComponent(coverUrl)}` : '',
                     // [新增] 传 source/songmid 供服务端调歌词接口，并标记需要嵌入歌词
                     task.song.source ? `source=${encodeURIComponent(task.song.source)}` : '',
-                    (task.song.songmid || task.song.id) ? `songmid=${encodeURIComponent(task.song.songmid || task.song.id)}` : '',
-                    task.song.hash ? `hash=${encodeURIComponent(task.song.hash)}` : '',
+                    (task.song.songmid || task.song.meta?.songmid || task.song.id) ? `songmid=${encodeURIComponent(task.song.songmid || task.song.meta?.songmid || task.song.id)}` : '',
+                    (task.song.hash || task.song.meta?.hash) ? `hash=${encodeURIComponent(task.song.hash || task.song.meta?.hash)}` : '',
                     task.song.interval ? `interval=${encodeURIComponent(task.song.interval)}` : '',
                     ...['copyrightId', 'albumId', 'lrcUrl', 'mrcUrl', 'trcUrl'].map(key => {
                         const value = task.song[key] || task.song.meta?.[key];

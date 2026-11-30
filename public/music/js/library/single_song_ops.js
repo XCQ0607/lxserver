@@ -38,7 +38,7 @@ const QUALITY_SOURCE_LABELS = {
 function getSongQualityCacheKey(song, quality) {
     const meta = song?.meta || {};
     const source = song?.source || meta.source || '';
-    const id = song?.songmid || song?.songId || song?.id || meta.songId || meta.songmid || '';
+    const id = song?.songmid || meta.songmid || song?.songId || meta.songId || song?.id || '';
     return `${source}:${id}:${quality}`;
 }
 
@@ -589,7 +589,7 @@ async function requestServerLyricCache(song, quality = null, force = false) {
     try {
         const meta = song.meta || {};
         const source = song.source || meta.source || '';
-        const songmid = song.songmid || song.songId || meta.songmid || meta.songId || song.id || '';
+        const songmid = song.songmid || meta.songmid || song.songId || meta.songId || song.id || '';
         const nameValue = song.name || meta.songName || '';
         const singerValue = song.singer || meta.singerName || '';
         const name = encodeURIComponent(nameValue);

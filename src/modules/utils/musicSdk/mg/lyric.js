@@ -109,7 +109,7 @@ const mrcTools = {
     return this.getText(url)
   },
   async getMusicInfo(songInfo) {
-    return songInfo.mrcUrl == null
+    return !songInfo.mrcUrl && !songInfo.lrcUrl
       // Legacy: getMusicInfo(songInfo.copyrightId)
       ? getMusicInfo(songInfo.songmid)
       : songInfo
