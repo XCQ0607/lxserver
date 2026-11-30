@@ -399,9 +399,12 @@ window.LeaderboardManager = (function () {
                 <!-- 封面 + 歌名 -->
                 <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-2.5 sm:gap-3 pr-1 sm:pr-2">
                     <div class="w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
-                        <img data-src="${imgUrl}" src="/music/assets/logo.svg"
-                             class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
-                             onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
+                        <img data-src="${imgUrl}" src="${window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: song.name, width: 120, height: 120, compact: true }) : '/music/assets/logo.svg'}"
+                             alt="${String(song.name || '').replace(/"/g, '&quot;')}"
+                             data-fallback-title="${String(song.name || '').replace(/"/g, '&quot;')}"
+                             data-fallback-w="120" data-fallback-h="120" data-fallback-compact="1"
+                             class="lazy-image w-full h-full object-cover"
+                             onerror="window.CoverPlaceholder ? window.CoverPlaceholder.applyFallback(this) : (this.src='/music/assets/logo.svg')">
                         <div class="absolute inset-0 bg-black/20 hidden group-hover:flex items-center justify-center transition-all">
                             <i class="fas fa-play text-white text-xs"></i>
                         </div>

@@ -267,13 +267,15 @@ window.DiscoverRadarModule = (function () {
             }
             const pickedKeys = new Set((state.customSongSeeds || []).map(trackExcludeKey));
             listEl.innerHTML = songDropdownResults.map((s, idx) => {
-                const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '/music/assets/logo.svg';
+                const rawImg = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '';
+                const imgHtml = window.CoverPlaceholder?.renderImg
+                    ? window.CoverPlaceholder.renderImg({ src: rawImg, title: s.name, width: 120, height: 120, compact: true, className: 'w-8 h-8 rounded object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800' })
+                    : `<img src="${esc(rawImg || '/music/assets/logo.svg')}" alt="${esc(s.name)}" class="w-8 h-8 rounded object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800">`;
                 const picked = pickedKeys.has(trackExcludeKey(s));
                 return `
                 <button type="button" onclick="window.DiscoverManager?.addRadarSongTag(${idx})"
                     class="w-full flex items-center gap-2.5 p-1.5 rounded-lg text-left transition-colors ${picked ? 'bg-emerald-500/10 opacity-70' : 'hover:bg-emerald-500/10'}">
-                    <img src="${esc(img)}" alt="${esc(s.name)}" onerror="this.src='/music/assets/logo.svg'"
-                        class="w-8 h-8 rounded object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800">
+                    ${imgHtml}
                     <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 min-w-0">
                             <span class="font-medium text-xs t-text-main truncate">${esc(s.name)}</span>
@@ -448,10 +450,13 @@ window.DiscoverRadarModule = (function () {
                 return;
             }
             box.innerHTML = state.seedPickerDraft.map((s, idx) => {
-                const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '/music/assets/logo.svg';
+                const rawImg = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '';
+                const imgHtml = window.CoverPlaceholder?.renderImg
+                    ? window.CoverPlaceholder.renderImg({ src: rawImg, title: s.name, width: 100, height: 100, compact: true, className: 'w-5 h-5 rounded object-cover flex-shrink-0' })
+                    : `<img src="${esc(rawImg || '/music/assets/logo.svg')}" alt="${esc(s.name)}" class="w-5 h-5 rounded object-cover flex-shrink-0">`;
                 return `
                 <div class="inline-flex items-center gap-1.5 pl-1 pr-2 py-0.5 rounded-lg t-bg-panel border border-emerald-500/40 text-xs max-w-[220px]">
-                    <img src="${esc(img)}" alt="${esc(s.name)}" onerror="this.src='/music/assets/logo.svg'" class="w-5 h-5 rounded object-cover flex-shrink-0">
+                    ${imgHtml}
                     <span class="truncate font-medium t-text-main">${esc(s.name)}</span>
                     ${s.source ? `<span class="text-[9px] px-1 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 flex-shrink-0">${esc(SOURCE_NAMES[s.source] || s.source)}</span>` : ''}
                     <button type="button" onclick="window.DiscoverManager?.removeDraftSeed(${idx})" class="text-gray-400 hover:text-rose-500 flex-shrink-0">&times;</button>
@@ -497,14 +502,16 @@ window.DiscoverRadarModule = (function () {
             }
             const draftKeys = new Set(state.seedPickerDraft.map(trackExcludeKey));
             el.innerHTML = state._seedPickerCandidates.map((s, idx) => {
-                const img = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '/music/assets/logo.svg';
+                const rawImg = (typeof window.getImgUrl === 'function' ? window.getImgUrl(s) : '') || s.img || s.meta?.picUrl || '';
+                const imgHtml = window.CoverPlaceholder?.renderImg
+                    ? window.CoverPlaceholder.renderImg({ src: rawImg, title: s.name, width: 120, height: 120, compact: true, className: 'w-10 h-10 rounded-lg object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800' })
+                    : `<img src="${esc(rawImg || '/music/assets/logo.svg')}" alt="${esc(s.name)}" loading="lazy" class="w-10 h-10 rounded-lg object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800">`;
                 const album = s.albumName || s.meta?.albumName || '';
                 const picked = draftKeys.has(trackExcludeKey(s));
                 return `
                 <div onclick="window.DiscoverManager?.toggleDraftSeed(${idx})"
                      class="flex items-center gap-3 p-2 rounded-xl border transition-colors cursor-pointer ${picked ? 'border-emerald-500 bg-emerald-500/10' : 't-border-main t-bg-main/40 hover:border-emerald-500/50'}">
-                    <img src="${esc(img)}" alt="${esc(s.name)}" loading="lazy" onerror="this.src='/music/assets/logo.svg'"
-                         class="w-10 h-10 rounded-lg object-cover flex-shrink-0 bg-gray-200 dark:bg-gray-800">
+                    ${imgHtml}
                     <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-1.5 min-w-0">
                             <span class="font-semibold text-xs t-text-main truncate">${esc(s.name)}</span>

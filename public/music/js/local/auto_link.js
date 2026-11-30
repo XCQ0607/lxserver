@@ -481,7 +481,9 @@ window.AutoLinkPanel = (() => {
                         : item.img;
 
                     const fallbackAttr = item.img && item.img !== coverUrl ? `data-fallback-src="${escapeAttr(item.img)}"` : '';
-                    coverHtml = `<img data-src="${escapeAttr(coverUrl)}" ${fallbackAttr} src="/music/assets/logo.svg" loading="lazy" fetchpriority="low" class="lazy-image lm-remaster-cover is-placeholder w-9 h-9 rounded-lg object-cover shadow-xs flex-shrink-0 border t-border-main" onerror="if(this.dataset.fallbackSrc && !this.dataset.fallbackTried){this.dataset.fallbackTried='true';this.src=this.dataset.fallbackSrc;}else{this.src='/music/assets/logo.svg';}">`;
+                    const coverTitle = item.title || item.name || item.filename || '本地音乐';
+                    const coverPlaceholder = window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: coverTitle, width: 100, height: 100, compact: true }) : '/music/assets/logo.svg';
+                    coverHtml = `<img data-src="${escapeAttr(coverUrl)}" ${fallbackAttr} data-fallback-title="${escapeAttr(coverTitle)}" data-fallback-w="100" data-fallback-h="100" data-fallback-compact="1" src="${coverPlaceholder}" loading="lazy" fetchpriority="low" class="lazy-image lm-remaster-cover w-9 h-9 rounded-lg object-cover shadow-xs flex-shrink-0 border t-border-main" onerror="if(this.dataset.fallbackSrc && !this.dataset.fallbackTried){this.dataset.fallbackTried='true';this.src=this.dataset.fallbackSrc;}else if(window.CoverPlaceholder){window.CoverPlaceholder.applyFallback(this);}else{this.src='/music/assets/logo.svg';}">`;
                 }
 
                 return `
@@ -596,7 +598,9 @@ window.AutoLinkPanel = (() => {
                     : r.img;
 
                 const fallbackAttr = r.img && r.img !== coverUrl ? `data-fallback-src="${escapeAttr(r.img)}"` : '';
-                coverHtml = `<img data-src="${escapeAttr(coverUrl)}" ${fallbackAttr} src="/music/assets/logo.svg" loading="lazy" fetchpriority="low" class="lazy-image lm-remaster-cover is-placeholder w-9 h-9 rounded-lg object-cover shadow-xs flex-shrink-0 border t-border-main" onerror="if(this.dataset.fallbackSrc && !this.dataset.fallbackTried){this.dataset.fallbackTried='true';this.src=this.dataset.fallbackSrc;}else{this.src='/music/assets/logo.svg';}">`;
+                const coverTitle = r.title || r.name || coverTargetFilename || '本地音乐';
+                const coverPlaceholder = window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: coverTitle, width: 100, height: 100, compact: true }) : '/music/assets/logo.svg';
+                coverHtml = `<img data-src="${escapeAttr(coverUrl)}" ${fallbackAttr} data-fallback-title="${escapeAttr(coverTitle)}" data-fallback-w="100" data-fallback-h="100" data-fallback-compact="1" src="${coverPlaceholder}" loading="lazy" fetchpriority="low" class="lazy-image lm-remaster-cover w-9 h-9 rounded-lg object-cover shadow-xs flex-shrink-0 border t-border-main" onerror="if(this.dataset.fallbackSrc && !this.dataset.fallbackTried){this.dataset.fallbackTried='true';this.src=this.dataset.fallbackSrc;}else if(window.CoverPlaceholder){window.CoverPlaceholder.applyFallback(this);}else{this.src='/music/assets/logo.svg';}">`;
             }
 
             return `

@@ -6313,11 +6313,13 @@ function renderResults(list) {
             <!-- Title (Image + Text) -->
             <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center overflow-hidden pr-1 sm:pr-2">
                 <div class="relative w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 mr-2.5 sm:mr-3 md:mr-4 flex-shrink-0 group cursor-pointer">
-                     <img data-src="${escapeHtmlText(imgUrl)}" data-original-src="${escapeHtmlText(getImgUrl(item))}" src="/music/assets/logo.svg"
+                     <img data-src="${escapeHtmlText(imgUrl)}" data-original-src="${escapeHtmlText(getImgUrl(item))}" src="${window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: item.name, width: 120, height: 120, compact: true }) : '/music/assets/logo.svg'}"
                           loading="lazy" fetchpriority="low"
-                          class="lazy-image w-full h-full rounded-lg object-cover shadow-sm group-hover:shadow-md transition-all group-hover:scale-105 duration-300 dynamic-logo is-placeholder" 
-                          alt="${item.name}"
-                          onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
+                          data-fallback-title="${escapeHtmlText(item.name)}"
+                          data-fallback-w="120" data-fallback-h="120" data-fallback-compact="1"
+                          class="lazy-image w-full h-full rounded-lg object-cover shadow-sm group-hover:shadow-md transition-all group-hover:scale-105 duration-300" 
+                          alt="${escapeHtmlText(item.name)}"
+                          onerror="window.CoverPlaceholder ? window.CoverPlaceholder.applyFallback(this) : (this.src='/music/assets/logo.svg')">
                      <div class="absolute inset-0 bg-black/20 rounded-lg hidden group-hover:flex items-center justify-center transition-all">
                         <i class="fas fa-play text-white text-xs md:text-sm"></i>
                      </div>
@@ -6593,6 +6595,10 @@ function lazyLoadImages(root = document) {
             img.removeAttribute('data-original-src');
             if (original && original !== src) {
                 img.src = original;
+                return;
+            }
+            if (window.CoverPlaceholder?.applyFallback && (img.dataset.fallbackTitle || img.alt)) {
+                window.CoverPlaceholder.applyFallback(img);
                 return;
             }
             img.onerror = null;
@@ -9773,31 +9779,59 @@ window.appendToCurrentPlaylist = function (songs) {
 // 占位图片变色
 
 // 全局图片设置助手，处理占位图逻辑
-window.setImg = (id, src) => {
+window.setImg = (id, src, fallbackOpts) => {
     const el = document.getElementById(id);
-    if (el) {
-        // 如果是从占位图切换到真实图片，保留滤镜直到加载完成
-        if (el.src.includes('logo.svg') && src && !src.includes('logo.svg')) {
-            el.classList.add('is-placeholder');
-            const handleLoad = () => {
-                el.classList.remove('is-placeholder');
-                el.removeEventListener('load', handleLoad);
-                el.removeEventListener('error', handleLoad); // 失败也移除
-            };
-            el.addEventListener('load', handleLoad);
-            el.addEventListener('error', handleLoad);
-        } else if (src && src.includes('logo.svg')) {
-            el.classList.add('is-placeholder');
-        } else {
-            el.classList.remove('is-placeholder');
-        }
-
-        if (src) el.src = src;
-        el.onerror = () => {
-            el.src = '/music/assets/logo.svg';
-            el.classList.add('is-placeholder');
-        };
+    if (!el) return;
+    if (fallbackOpts && fallbackOpts.title) {
+        el.dataset.fallbackTitle = fallbackOpts.title;
+        if (fallbackOpts.subtitle !== undefined) el.dataset.fallbackSubtitle = fallbackOpts.subtitle || '';
+        if (fallbackOpts.badge !== undefined) el.dataset.fallbackBadge = fallbackOpts.badge || '';
+        if (fallbackOpts.width) el.dataset.fallbackW = String(fallbackOpts.width);
+        if (fallbackOpts.height) el.dataset.fallbackH = String(fallbackOpts.height);
+        if (fallbackOpts.compact !== undefined) el.dataset.fallbackCompact = fallbackOpts.compact ? '1' : '';
     }
+    const hasCustomFallback = Boolean(window.CoverPlaceholder?.buildSvg && (fallbackOpts?.title || el.dataset.fallbackTitle));
+    const isLogoSrc = !src || String(src).includes('logo.svg');
+
+    if (isLogoSrc && hasCustomFallback) {
+        el.classList.remove('is-placeholder');
+        el.style.backgroundImage = 'none';
+        el.src = window.CoverPlaceholder.buildSvg({
+            title: fallbackOpts?.title || el.dataset.fallbackTitle,
+            subtitle: fallbackOpts?.subtitle ?? el.dataset.fallbackSubtitle ?? '',
+            badge: fallbackOpts?.badge ?? el.dataset.fallbackBadge ?? '',
+            width: Number(fallbackOpts?.width || el.dataset.fallbackW) || 300,
+            height: Number(fallbackOpts?.height || el.dataset.fallbackH) || 300,
+            compact: fallbackOpts?.compact ?? (el.dataset.fallbackCompact === '1'),
+        });
+        el.onerror = null;
+        return;
+    }
+
+    if (el.src.includes('logo.svg') && src && !isLogoSrc) {
+        el.classList.add('is-placeholder');
+        const handleLoad = () => {
+            el.classList.remove('is-placeholder');
+            el.removeEventListener('load', handleLoad);
+            el.removeEventListener('error', handleLoad);
+        };
+        el.addEventListener('load', handleLoad);
+        el.addEventListener('error', handleLoad);
+    } else if (isLogoSrc) {
+        el.classList.add('is-placeholder');
+    } else {
+        el.classList.remove('is-placeholder');
+    }
+
+    if (src) el.src = src;
+    el.onerror = () => {
+        if (window.CoverPlaceholder?.applyFallback && (fallbackOpts?.title || el.dataset.fallbackTitle)) {
+            window.CoverPlaceholder.applyFallback(el, fallbackOpts);
+            return;
+        }
+        el.src = '/music/assets/logo.svg';
+        el.classList.add('is-placeholder');
+    };
 };
 
 function updateDocumentTitle() {
@@ -9891,10 +9925,11 @@ function updatePlayerInfo(song, actualQuality) {
     }
 
     const imgUrl = getImgUrl(song);
+    const coverFallback = { title: song.name || 'LX Music', subtitle: song.singer || '', badge: song.albumName || song.meta?.albumName || '', width: 320, height: 320 };
 
-    setImg('player-cover', imgUrl);
-    setImg('sidebar-cover', imgUrl);
-    setImg('detail-cover', imgUrl);
+    setImg('player-cover', imgUrl, { ...coverFallback, compact: true, width: 120, height: 120 });
+    setImg('sidebar-cover', imgUrl, { ...coverFallback, compact: true, width: 120, height: 120 });
+    setImg('detail-cover', imgUrl, coverFallback);
 
     // Sidebar Mini Info
     document.getElementById('sidebar-song-info').classList.remove('hidden');
@@ -12756,9 +12791,10 @@ function updateDetailInfo(song) {
     document.getElementById('detail-title').innerText = song.name;
     document.getElementById('detail-artist').innerText = song.singer;
     const imgUrl = getImgUrl(song);
+    const coverFallback = { title: song.name || 'LX Music', subtitle: song.singer || '', badge: song.albumName || song.meta?.albumName || '', width: 320, height: 320 };
     // Use high res image if possible or same URL
-    setImg('detail-cover', imgUrl);
-    setImg('detail-bg-cover', imgUrl);
+    setImg('detail-cover', imgUrl, coverFallback);
+    setImg('detail-bg-cover', imgUrl, coverFallback);
 }
 
 
@@ -12850,12 +12886,12 @@ async function fetchLyric(song, quality = null) {
     // 1. 搜索结果: song.songmid, song.source 在顶层
     // 2. 收藏列表: song.songmid, song.source 可能在 meta 中
     // 3. 不同平台字段名差异: songmid vs songId
-    let songmid = song.songmid || song.songId;
+    let songmid = song.songmid || (song.meta && song.meta.songmid) || song.songId;
     let source = song.source;
 
     // 如果顶层没有,尝试从 meta 中获取
     if (!songmid && song.meta) {
-        songmid = song.meta.songmid || song.meta.songId;
+        songmid = song.meta.songId;
     }
     if (!source && song.meta) {
         source = song.meta.source;
@@ -12973,18 +13009,19 @@ async function fetchLyric(song, quality = null) {
 
     // ===== 3. 从网络抓取最新歌词 =====
     try {
+        const meta = song.meta || {};
         const params = new URLSearchParams({
             source,
             songmid,
-            name: song.name || song.songname || '',
-            singer: song.singer || song.singername || '',
-            hash: song.hash || '',
-            interval: song.interval || song.duration || '',
-            copyrightId: song.copyrightId || '',
-            albumId: song.albumId || '',
-            lrcUrl: song.lrcUrl || '',
-            mrcUrl: song.mrcUrl || '',
-            trcUrl: song.trcUrl || ''
+            name: song.name || song.songname || meta.songName || '',
+            singer: song.singer || song.singername || meta.singerName || '',
+            hash: song.hash || meta.hash || '',
+            interval: song.interval || song.duration || meta.interval || '',
+            copyrightId: song.copyrightId || meta.copyrightId || '',
+            albumId: song.albumId || meta.albumId || '',
+            lrcUrl: song.lrcUrl || meta.lrcUrl || '',
+            mrcUrl: song.mrcUrl || meta.mrcUrl || '',
+            trcUrl: song.trcUrl || meta.trcUrl || ''
         });
 
         params.set('preferLocal', settings.preferLocalLyrics !== false ? '1' : '0');
@@ -16331,15 +16368,18 @@ function formatSongToLxMusicStandard(item) {
         (s.album && (s.album.picUrl || s.album.img)) ||
         (s.al && s.al.picUrl) || null;
 
-    // 如果已经包含合法的 meta 且有 songId，且 ID 符合规范，可能是已格式化的
-    if (s.meta && s.meta.songId && s.id && (String(s.id).includes('_') || s.source === 'mg')) {
+    // 如果已经包含合法的 meta 且有 songId/hash，且 ID 符合规范，可能是已格式化的
+    if (s.meta && (s.meta.songId || s.meta.hash) && s.id && (String(s.id).includes('_') || s.source === 'mg')) {
         // 确保 picUrl 存在
         if (!s.meta.picUrl && picUrl) s.meta.picUrl = picUrl;
         return s;
     }
 
-    const source = s.source || '';
-    const songmid = s.songmid || s.id || '';
+    const source = s.source || (s.meta && s.meta.source) || '';
+    let songmid = String(s.songmid || (s.meta && s.meta.songmid) || s.id || '');
+    if (source && songmid.startsWith(`${source}_`)) {
+        songmid = songmid.slice(source.length + 1);
+    }
 
     // 1. 提取核心元数据
     const albumName = s.albumName ||
@@ -16414,6 +16454,10 @@ function formatSongToLxMusicStandard(item) {
                 meta.copyrightId = s.copyrightId || s.meta.copyrightId;
             if (s.lrcUrl || (s.meta && s.meta.lrcUrl))
                 meta.lrcUrl = s.lrcUrl || s.meta.lrcUrl;
+            if (s.mrcUrl || (s.meta && s.meta.mrcUrl))
+                meta.mrcUrl = s.mrcUrl || s.meta.mrcUrl;
+            if (s.trcUrl || (s.meta && s.meta.trcUrl))
+                meta.trcUrl = s.trcUrl || s.meta.trcUrl;
             rootItem.id = String(songmid);
             break;
         case 'kw':
@@ -18306,8 +18350,8 @@ function cleanSongData(song) {
     let songId = sourceMeta.songId || song.songId || song.songmid || song.id;
 
     // [Fix] 针对 QQ 音乐 (tx)，强制使用 songmid 作为主 ID，避免使用数字 ID
-    if (song.source === 'tx' && song.songmid) {
-        songId = song.songmid;
+    if (song.source === 'tx' && (song.songmid || sourceMeta.songmid)) {
+        songId = song.songmid || sourceMeta.songmid;
     }
 
     // 2. Resolve Album Name
@@ -18536,17 +18580,23 @@ function updateGridItemVisuals(btn, isIncluded) {
 let currentCommentType = 'hot'; // 'hot' or 'new'
 let currentCommentPage = 1;
 let isCommentLoading = false;
+let currentCommentReplySupported = false;
+let commentReplyState = {};
+let currentCommentItemsById = new Map();
 
 // 评论数据缓存
 let lastCommentSongId = null;
 let commentCache = {
-    hot: { pages: {}, total: 0, maxPage: 1 },
-    new: { pages: {}, total: 0, maxPage: 1 }
+    hot: { pages: {}, total: 0, maxPage: 1, replySupported: false },
+    new: { pages: {}, total: 0, maxPage: 1, replySupported: false }
 };
 
 function clearCommentCache() {
-    commentCache.hot = { pages: {}, total: 0, maxPage: 1 };
-    commentCache.new = { pages: {}, total: 0, maxPage: 1 };
+    commentCache.hot = { pages: {}, total: 0, maxPage: 1, replySupported: false };
+    commentCache.new = { pages: {}, total: 0, maxPage: 1, replySupported: false };
+    commentReplyState = {};
+    currentCommentReplySupported = false;
+    currentCommentItemsById.clear();
     const hotCount = document.getElementById('hot-comment-count');
     const newCount = document.getElementById('new-comment-count');
     if (hotCount) hotCount.innerText = '';
@@ -18674,6 +18724,7 @@ async function fetchComments() {
 
     if (cachedPage) {
         console.log(`[Comment] Using cached ${currentCommentType} page ${currentCommentPage}`);
+        currentCommentReplySupported = Boolean(cache.replySupported);
         if (list) list.innerHTML = ''; // 确保清空上一页内容
         renderComments(cachedPage);
         updateCommentCountLabels(cache.total);
@@ -18721,6 +18772,8 @@ async function fetchComments() {
         commentCache[currentCommentType].pages[currentCommentPage] = data.comments;
         commentCache[currentCommentType].total = data.total;
         commentCache[currentCommentType].maxPage = data.maxPage || Math.ceil((data.total || 0) / 20) || 1;
+        commentCache[currentCommentType].replySupported = Boolean(data.replySupported);
+        currentCommentReplySupported = Boolean(data.replySupported);
 
         renderComments(data.comments);
         updateCommentCountLabels(data.total);
@@ -18768,6 +18821,10 @@ function renderComments(comments) {
         return;
     }
 
+    comments.forEach(c => {
+        if (c && c.id !== undefined) currentCommentItemsById.set(String(c.id), c);
+    });
+
     const html = comments.map(c => createCommentItemHTML(c)).join('');
     if (currentCommentPage === 1) {
         list.innerHTML = html;
@@ -18776,31 +18833,233 @@ function renderComments(comments) {
     }
 }
 
+function getReplyWrapId(commentId) {
+    return `comment-reply-wrap-${encodeURIComponent(String(commentId))}`;
+}
+
+function buildReplySectionHTML(comment) {
+    const key = String(comment.id);
+    const encodedKey = encodeURIComponent(key);
+    const state = commentReplyState[key];
+    const previewReplies = Array.isArray(comment.reply) ? comment.reply : [];
+    const replyNum = typeof comment.replyNum === 'number' && comment.replyNum > 0 ? comment.replyNum : null;
+    const canFetchFromServer = currentCommentReplySupported && Boolean(comment.replyId || comment.id);
+    const hasHiddenPreview = previewReplies.length > 2;
+    const canExpand = canFetchFromServer
+        ? (replyNum !== null ? (replyNum > previewReplies.length || (replyNum > 0 && previewReplies.length === 0)) : previewReplies.length > 0)
+        : hasHiddenPreview;
+
+    if (!state?.expanded && previewReplies.length === 0 && !canExpand) {
+        return '';
+    }
+
+    let itemsToRender = [];
+    let footerHtml = '';
+
+    if (state?.expanded) {
+        itemsToRender = state.replies && state.replies.length > 0 ? state.replies : previewReplies;
+        const totalLabel = state.total || replyNum || itemsToRender.length;
+
+        if (state.loading && itemsToRender.length === 0) {
+            footerHtml = `
+                <div class="flex items-center gap-2 text-xs t-text-muted py-1">
+                    <i class="fas fa-spinner fa-spin text-emerald-500"></i>
+                    <span>正在加载全部回复...</span>
+                </div>
+            `;
+        } else if (state.error) {
+            footerHtml = `
+                <div class="flex items-center gap-3 text-xs py-1">
+                    <span class="text-red-400">加载失败: ${escapeHtmlText(state.error)}</span>
+                    <button type="button" onclick="window.toggleCommentReplies('${encodedKey}', true)" class="text-emerald-600 font-bold hover:underline cursor-pointer">重试</button>
+                    <button type="button" onclick="window.toggleCommentReplies('${encodedKey}')" class="t-text-muted font-bold hover:underline cursor-pointer">收起</button>
+                </div>
+            `;
+        } else {
+            const loadMoreBtn = state.hasMore
+                ? `<button type="button" onclick="window.loadMoreCommentReplies('${encodedKey}')" ${state.loading ? 'disabled' : ''} class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold text-emerald-600 hover:bg-emerald-500/10 transition-colors cursor-pointer disabled:opacity-50">
+                        ${state.loading ? '<i class="fas fa-spinner fa-spin"></i><span>加载中...</span>' : `<span>展开更多回复 (${itemsToRender.length}${totalLabel ? ` / ${totalLabel}` : ''})</span><i class="fas fa-chevron-down text-[10px]"></i>`}
+                   </button>`
+                : '';
+            const collapseBtn = `
+                <button type="button" onclick="window.toggleCommentReplies('${encodedKey}')" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold t-text-muted hover:text-emerald-600 hover:bg-emerald-500/10 transition-colors cursor-pointer">
+                    <span>收起回复</span>
+                    <i class="fas fa-chevron-up text-[10px]"></i>
+                </button>
+            `;
+            footerHtml = `<div class="flex flex-wrap items-center gap-2 pt-1">${loadMoreBtn}${collapseBtn}</div>`;
+        }
+    } else {
+        itemsToRender = previewReplies.slice(0, 2);
+        if (canExpand) {
+            const countText = replyNum !== null
+                ? `展开 ${replyNum} 条回复`
+                : (previewReplies.length > 2 ? `展开全部 ${previewReplies.length} 条回复` : '展开更多回复');
+            footerHtml = `
+                <div class="pt-0.5">
+                    <button type="button" onclick="window.toggleCommentReplies('${encodedKey}')" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold text-emerald-600 hover:bg-emerald-500/10 transition-colors cursor-pointer">
+                        <span>${countText}</span>
+                        <i class="fas fa-chevron-down text-[10px]"></i>
+                    </button>
+                </div>
+            `;
+        }
+    }
+
+    const listHtml = itemsToRender.map(r => createCommentItemHTML(r, true)).join('');
+    return `
+        <div class="mt-3 ml-2 pl-4 border-l-2 t-border-main space-y-3.5">
+            ${listHtml}
+            ${footerHtml}
+        </div>
+    `;
+}
+
+function updateReplySectionDOM(commentId) {
+    const wrap = document.getElementById(getReplyWrapId(commentId));
+    const comment = currentCommentItemsById.get(String(commentId));
+    if (!wrap || !comment) return;
+    wrap.innerHTML = buildReplySectionHTML(comment);
+}
+
+async function fetchCommentRepliesPage(comment, page = 1) {
+    const song = getActiveSongInfo();
+    if (!song) return;
+    const key = String(comment.id);
+    const state = commentReplyState[key] || {
+        expanded: true,
+        loading: false,
+        replies: [],
+        total: comment.replyNum || 0,
+        page: 0,
+        maxPage: 1,
+        hasMore: false,
+        nextCursor: null,
+        error: null,
+    };
+
+    state.expanded = true;
+    state.loading = true;
+    state.error = null;
+    commentReplyState[key] = state;
+    updateReplySectionDOM(key);
+
+    try {
+        const response = await fetch('/api/music/comment', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                songInfo: song,
+                type: 'reply',
+                replyId: comment.replyId || comment.id,
+                page,
+                limit: 20,
+                cursor: page > 1 ? state.nextCursor : undefined,
+            })
+        });
+        if (!response.ok) throw new Error(`API Error: ${response.status}`);
+        const data = await response.json();
+        if (data.error) throw new Error(data.error);
+
+        const incoming = Array.isArray(data.comments) ? data.comments : [];
+        if (page === 1) {
+            state.replies = incoming;
+        } else {
+            const seen = new Set(state.replies.map(r => String(r.id)));
+            for (const item of incoming) {
+                if (!seen.has(String(item.id))) state.replies.push(item);
+            }
+        }
+        state.page = data.page || page;
+        state.total = data.total ?? state.total ?? state.replies.length;
+        state.maxPage = data.maxPage || Math.ceil((state.total || 0) / 20) || state.page;
+        state.nextCursor = data.nextCursor ?? null;
+        state.hasMore = state.page < state.maxPage && incoming.length > 0;
+        if (state.replies.length === 0 && Array.isArray(comment.reply) && comment.reply.length > 0) {
+            state.replies = comment.reply;
+            state.hasMore = false;
+        }
+    } catch (e) {
+        console.error('[Comment] Fetch replies failed:', e);
+        state.error = e.message || '加载失败';
+    } finally {
+        state.loading = false;
+        updateReplySectionDOM(key);
+    }
+}
+
+async function toggleCommentReplies(encodedCommentId, forceRetry = false) {
+    const key = decodeURIComponent(encodedCommentId);
+    const comment = currentCommentItemsById.get(key);
+    if (!comment) return;
+
+    const existing = commentReplyState[key];
+    if (existing?.expanded && !forceRetry) {
+        existing.expanded = false;
+        updateReplySectionDOM(key);
+        return;
+    }
+
+    if (existing?.replies?.length > 0 && !forceRetry) {
+        existing.expanded = true;
+        updateReplySectionDOM(key);
+        return;
+    }
+
+    const canFetchFromServer = currentCommentReplySupported && Boolean(comment.replyId || comment.id);
+    if (!canFetchFromServer) {
+        commentReplyState[key] = {
+            expanded: true,
+            loading: false,
+            replies: Array.isArray(comment.reply) ? comment.reply : [],
+            total: comment.reply?.length || 0,
+            page: 1,
+            maxPage: 1,
+            hasMore: false,
+            error: null,
+        };
+        updateReplySectionDOM(key);
+        return;
+    }
+
+    await fetchCommentRepliesPage(comment, 1);
+}
+
+async function loadMoreCommentReplies(encodedCommentId) {
+    const key = decodeURIComponent(encodedCommentId);
+    const comment = currentCommentItemsById.get(key);
+    const state = commentReplyState[key];
+    if (!comment || !state || state.loading || !state.hasMore) return;
+    await fetchCommentRepliesPage(comment, (state.page || 1) + 1);
+}
+
 function createCommentItemHTML(comment, isReply = false) {
     const timeStr = comment.timeStr || (comment.time ? new Date(comment.time).toLocaleString() : '');
     const location = comment.location ? ` • ${comment.location}` : '';
 
     // 头像处理
-    const defaultAvatar = '/music/assets/logo.svg';
-    const avatar = comment.avatar || defaultAvatar;
-    const isDefault = avatar.includes('logo.svg') || !comment.avatar;
-    const avatarClass = `w-8 h-8 md:w-10 md:h-10 rounded-full shadow-sm hover:scale-110 transition-transform t-bg-main flex-shrink-0 object-cover ${isDefault ? 'dynamic-logo is-placeholder p-1.5' : ''}`;
+    const userName = String(comment.userName || '用户').trim() || '用户';
+    const avatarMonogram = [...userName].slice(0, 2).join('');
+    const rawAvatar = comment.avatar && !String(comment.avatar).includes('logo.svg') ? comment.avatar : '';
+    const avatarClass = 'w-8 h-8 md:w-10 md:h-10 rounded-full shadow-sm hover:scale-110 transition-transform t-bg-main flex-shrink-0 object-cover';
+    const avatarHtml = window.CoverPlaceholder?.renderImg
+        ? window.CoverPlaceholder.renderImg({
+            src: rawAvatar,
+            title: avatarMonogram,
+            width: 100,
+            height: 100,
+            compact: true,
+            className: avatarClass,
+        })
+        : `<img src="${escapeHtmlText(rawAvatar || '/music/assets/logo.svg')}" loading="lazy" fetchpriority="low" class="${avatarClass}${!rawAvatar ? ' dynamic-logo is-placeholder p-1.5' : ''}" onerror="if(!this.dataset.tried){this.dataset.tried=1;this.src='/music/assets/logo.svg';this.classList.add('dynamic-logo','is-placeholder','p-1.5','bg-emerald-50');this.style.filter='var(--logo-filter, none)';}">`;
 
-    let replyHtml = '';
-    if (comment.reply && comment.reply.length > 0) {
-        replyHtml = `
-            <div class="mt-4 ml-2 pl-4 border-l-2 t-border-main space-y-4">
-                ${comment.reply.map(r => createCommentItemHTML(r, true)).join('')}
-            </div>
-        `;
-    }
+    const replyHtml = !isReply
+        ? `<div id="${getReplyWrapId(comment.id)}">${buildReplySectionHTML(comment)}</div>`
+        : '';
 
     return `
         <div class="group flex gap-3 md:gap-4 transition-all animate-fade-in-up">
-            <img src="${avatar}" 
-                 loading="lazy" fetchpriority="low"
-                 class="${avatarClass}" 
-                 onerror="if(!this.dataset.tried){this.dataset.tried=1;this.src='/music/assets/logo.svg';this.classList.add('dynamic-logo','is-placeholder','p-1.5','bg-emerald-50');this.style.filter='var(--logo-filter, none)';}">
+            ${avatarHtml}
             <div class="flex-1 min-w-0">
                 <div class="flex items-center justify-between mb-1">
                     <span class="text-xs md:text-sm font-black t-text-main truncate">${comment.userName}</span>
@@ -18921,6 +19180,8 @@ window.closeSyncModal = closeSyncModal;
 
 // Comment functions
 window.toggleCommentModal = toggleCommentModal;
+window.toggleCommentReplies = toggleCommentReplies;
+window.loadMoreCommentReplies = loadMoreCommentReplies;
 window.switchCommentType = switchCommentType;
 window.refreshComments = refreshComments;
 window.fetchComments = fetchComments;

@@ -961,7 +961,9 @@ window.CustomDirManager = {
             if (item.hasCover) {
                 const coverVersion = [Math.round(item.mtime || 0), item.size || 0].join('-');
                 const coverUrl = `/api/music/custom/cover?filename=${encodeURIComponent(item.filename)}&user=${encodeURIComponent(username)}${authToken ? `&token=${encodeURIComponent(authToken)}` : ''}&v=${encodeURIComponent(coverVersion)}`;
-                coverHtml = `<img data-src="${this.escapeAttr(coverUrl)}" data-lm-cover-index="${index}" src="/music/assets/logo.svg" loading="lazy" fetchpriority="low" class="lazy-image lm-cover-image is-placeholder w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover shadow-sm flex-shrink-0 border t-border-main mr-2.5 md:mr-4 ml-0.5 md:ml-3">`;
+                const coverTitle = item.title || item.name || item.filename || '本地音乐';
+                const coverPlaceholder = window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: coverTitle, width: 120, height: 120, compact: true }) : '/music/assets/logo.svg';
+                coverHtml = `<img data-src="${this.escapeAttr(coverUrl)}" data-lm-cover-index="${index}" data-fallback-title="${this.escapeAttr(coverTitle)}" data-fallback-w="120" data-fallback-h="120" data-fallback-compact="1" src="${coverPlaceholder}" loading="lazy" fetchpriority="low" class="lazy-image lm-cover-image w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover shadow-sm flex-shrink-0 border t-border-main mr-2.5 md:mr-4 ml-0.5 md:ml-3">`;
             }
 
             const formatSize = (bytes) => {

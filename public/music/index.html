@@ -37,18 +37,15 @@
     <link rel="stylesheet" href="css/theme_variables.css">
     <link rel="stylesheet" href="css/utilities.css">
     <link rel="stylesheet" href="assets/fontawesome/css/all.min.css">
+    <link rel="stylesheet" href="css/app.css">
+    <link rel="stylesheet" href="css/dynamic-backgrounds.css">
+    <link rel="stylesheet" href="css/rating.css">
+    <link rel="stylesheet" href="js/vendor/plyr.css">
     <script src="js/vendor/crypto-js.min.js"></script>
     <script src="js/vendor/marked.min.js"></script>
     <script src="js/vendor/Sortable.min.js"></script>
     <script>window.LX_APP_ROLE = 'player';</script>
     <script src="/js/notification-engine.js"></script>
-    <link rel="stylesheet" href="css/app.css">
-    <link rel="stylesheet" href="css/dynamic-backgrounds.css">
-    <link rel="stylesheet" href="css/rating.css">
-    <link rel="stylesheet" href="js/vendor/plyr.css">
-
-<style>
-</style>
 </head>
 
 <body class="t-bg-main flex flex-col overflow-hidden t-text-main font-sans" style="height: 100dvh;">
@@ -6234,6 +6231,137 @@
                         <div class="font-bold text-sm">覆盖：本地 &rarr; 远程</div>
                         <div class="text-xs text-gray-500">用本地数据完全覆盖远程 (慎用)</div>
                     </div>
+                    <div class="border p-3 rounded hover:t-bg-main cursor-pointer"
+                        onclick="selectSyncMode('overwrite_remote_local')">
+                        <div class="font-bold text-sm">覆盖：远程 &rarr; 本地</div>
+                        <div class="text-xs text-gray-500">用远程数据完全覆盖本地 (推荐首次)</div>
+                    </div>
+                </div>
+
+                <div class="mt-4 flex justify-between items-center">
+                    <label class="flex items-center text-xs text-gray-500">
+                        <input type="checkbox" id="sync-full-overwrite" class="mr-1"> 完全覆盖 (清除其它)
+                    </label>
+                    <button onclick="cancelSyncMode()"
+                        class="px-3 py-1 text-sm text-gray-500 hover:t-text-main">取消</button>
+                </div>
+            </div>
+
+            <form id="sync-connect-form" onsubmit="event.preventDefault(); handleRemoteConnect('modal');" autocomplete="off">
+                <div class="mb-4">
+                    <label class="block t-text-main text-sm font-bold mb-2">服务地址</label>
+                    <input type="text" id="sync-url" placeholder="ws://your-server:9527" autocomplete="off"
+                        class="shadow appearance-none border rounded w-full py-2 px-3 t-text-main leading-tight focus:outline-none focus:shadow-outline">
+                </div>
+                <div class="mb-4">
+                    <label class="block t-text-main text-sm font-bold mb-2">连接码 (Connection Code)</label>
+                    <input type="password" id="sync-code" placeholder="输入连接码" autocomplete="new-password" data-lpignore="true" data-1p-ignore
+                        class="shadow appearance-none border rounded w-full py-2 px-3 t-text-main leading-tight focus:outline-none focus:shadow-outline">
+                </div>
+                <div id="sync-modal-status" class="mb-4 text-xs text-gray-500"></div>
+                <div class="flex justify-between">
+                    <button type="button" onclick="closeSyncModal()"
+                        class="bg-gray-300 hover:bg-gray-400 t-text-main font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline">
+                        取消
+                    </button>
+                    <button type="submit"
+                        class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline">
+                        连接 (Connect)
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Custom Source Modal -->
+    <div id="custom-source-modal"
+        class="fixed inset-0 bg-black/50 z-[70] hidden flex items-center justify-center backdrop-blur-sm transition-opacity duration-300">
+        <div class="t-bg-panel rounded-2xl w-full max-w-2xl max-h-[80vh] flex flex-col shadow-2xl transform transition-transform duration-300 scale-95 opacity-0 overflow-hidden"
+            id="custom-source-modal-content">
+            <!-- Header -->
+            <div class="p-6 border-b t-border-main flex justify-between items-center t-bg-main rounded-t-2xl">
+                <div>
+                    <h3 class="text-xl font-bold t-text-main">自定义源管理</h3>
+                    <div id="modal-source-scope-info" class="mt-1"></div>
+                    <p class="text-sm text-gray-500 mt-1">管理和配置第三方音乐源脚本</p>
+                </div>
+                <button onclick="closeCustomSourceModal()"
+                    class="t-text-muted hover:t-text-muted transition-colors p-2 hover:bg-gray-200 rounded-full">
+                    <i class="fas fa-times text-xl"></i>
+                </button>
+            </div>
+
+            <!-- Toolbar -->
+            <div id="custom-source-toolbar" class="p-4 border-b t-border-main flex gap-3 t-bg-panel flex-wrap">
+                <input type="file" id="script-file" accept=".js" class="hidden" onchange="handleFileUpload(this)">
+                <button onclick="document.getElementById('script-file').click()"
+                    class="flex-1 flex items-center justify-center px-4 py-2.5 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-100 dark:border-emerald-500/30 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors font-medium">
+                    <i class="fas fa-upload mr-2"></i>上传脚本文件
+                </button>
+                <button onclick="handleUrlImport()"
+                    class="flex-1 flex items-center justify-center px-4 py-2.5 bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-500/30 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors font-medium">
+                    <i class="fas fa-link mr-2"></i>从 URL 导入
+                </button>
+                <button onclick="enterSourceBatchMode('modal')" id="btn-modal-source-batch"
+                    class="flex items-center gap-2 px-4 py-2.5 bg-purple-50 text-purple-600 dark:bg-purple-500/15 dark:text-purple-400 border border-purple-100 dark:border-purple-500/30 rounded-xl hover:bg-purple-100 dark:hover:bg-purple-500/25 transition-colors font-medium whitespace-nowrap">
+                    <i class="fas fa-tasks"></i>批量
+                </button>
+            </div>
+
+            <!-- 批量操作工具栏 (Modal) -->
+            <div id="modal-source-batch-bar"
+                class="hidden px-4 py-3 border-b t-border-main flex flex-wrap items-center gap-2 bg-purple-50 dark:bg-purple-500/10">
+                <span class="text-xs text-purple-600 dark:text-purple-400 font-medium flex items-center gap-1.5">
+                    <i class="fas fa-check-square"></i>
+                    已选 <strong id="modal-source-batch-count">0</strong> 项
+                </span>
+                <div class="flex flex-wrap gap-1.5 ml-auto">
+                    <button onclick="selectAllSourceBatch('modal')"
+                        class="px-2.5 py-1 text-xs bg-white dark:bg-neutral-800 border border-purple-200 dark:border-purple-500/30 text-purple-600 dark:text-purple-400 rounded-lg hover:bg-purple-50 dark:hover:bg-purple-500/20 transition-colors"><i
+                            class="fas fa-check-double mr-1"></i>全选</button>
+                    <button onclick="batchSourceEnable('modal', true)"
+                        class="px-2.5 py-1 text-xs bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg transition-colors"><i
+                            class="fas fa-toggle-on mr-1"></i>批量启用</button>
+                    <button onclick="batchSourceEnable('modal', false)"
+                        class="px-2.5 py-1 text-xs bg-amber-500 hover:bg-amber-600 text-white rounded-lg transition-colors"><i
+                            class="fas fa-toggle-off mr-1"></i>批量禁用</button>
+                    <button onclick="batchSourceDelete('modal')"
+                        class="px-2.5 py-1 text-xs bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"><i
+                            class="fas fa-trash-alt mr-1"></i>批量删除</button>
+                    <button onclick="exitSourceBatchMode('modal')"
+                        class="px-2.5 py-1 text-xs bg-gray-200 dark:bg-neutral-700 hover:bg-gray-300 dark:hover:bg-neutral-600 t-text-muted rounded-lg transition-colors"><i
+                            class="fas fa-times mr-1"></i>退出</button>
+                </div>
+            </div>
+
+            <!-- List -->
+            <div class="flex-1 overflow-y-auto p-4 t-bg-main custom-scrollbar" id="custom-sources-list">
+                <!-- 列表将在此处渲染 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Custom Source Platforms Modal (编辑音源平台) -->
+    <div id="edit-source-modal"
+        class="fixed inset-0 bg-black/60 z-[80] hidden flex items-center justify-center backdrop-blur-sm transition-opacity duration-300">
+        <div class="t-bg-panel rounded-2xl w-full max-w-lg flex flex-col shadow-2xl transform transition-all duration-300 scale-95 opacity-0 overflow-hidden mx-4"
+            id="edit-source-modal-content">
+            <!-- Header -->
+            <div class="p-5 border-b t-border-main flex justify-between items-center t-bg-main rounded-t-2xl">
+                <div class="min-w-0 pr-3">
+                    <div class="flex items-center gap-2">
+                        <span
+                            class="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400">
+                            <i class="fas fa-sliders-h text-sm"></i>
+                        </span>
+                        <h3 class="text-lg font-bold t-text-main truncate" id="edit-source-modal-title">编辑音源平台</h3>
+                    </div>
+                    <div class="flex items-center gap-2 mt-1.5 text-xs t-text-muted truncate">
+                        <span id="edit-source-modal-name"
+                            class="font-medium text-emerald-600 dark:text-emerald-400 truncate"></span>
+                        <span id="edit-source-modal-version"
+                            class="px-1.5 py-0.5 rounded t-bg-main border t-border-main text-[10px] font-mono"></span>
+                    </div>
                 </div>
                 <button onclick="closeEditSourceModal()"
                     class="t-text-muted hover:t-text-main transition-colors p-2 hover:bg-gray-100 dark:hover:bg-neutral-800 rounded-full flex-shrink-0">
@@ -7843,6 +7971,388 @@
         </div>
     </div>
 
+    <!-- 同步下载面板 Modal -->
+    <div id="sync-download-modal"
+        class="hidden fixed inset-0 z-[9000] flex items-end md:items-center justify-center p-0 md:p-4 bg-black/60 backdrop-blur-sm"
+        onclick="if(event.target===this) window.SyncDownloadPanel.close()">
+        <div
+            class="w-full md:max-w-2xl md:w-full bg-white dark:bg-gray-900 rounded-t-3xl md:rounded-2xl shadow-2xl flex flex-col max-h-[92vh] md:max-h-[85vh] overflow-hidden border border-gray-200/80 dark:border-gray-800">
+            <!-- Header -->
+            <div
+                class="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-800/80 shrink-0 bg-white/90 dark:bg-gray-900/90 backdrop-blur-md">
+                <div class="flex items-center gap-3">
+                    <div
+                        class="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-md shadow-emerald-500/20 text-white">
+                        <i class="fas fa-cloud-download-alt text-base"></i>
+                    </div>
+                    <div>
+                        <h2 class="text-sm font-bold text-gray-800 dark:text-gray-100">同步下载</h2>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400" id="sd-subtitle">将歌单歌曲自动同步至本地存储</p>
+                    </div>
+                </div>
+                <button onclick="window.SyncDownloadPanel.close()"
+                    class="w-8 h-8 rounded-full flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
+                    <i class="fas fa-times text-sm"></i>
+                </button>
+            </div>
+
+            <!-- 主内容区（可滚动）-->
+            <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3.5">
+
+                <!-- 警告：未开启自动更新网络歌单 -->
+                <div id="sd-no-autoupdate-warning"
+                    class="hidden p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 dark:border-amber-500/30 flex items-start gap-3">
+                    <i class="fas fa-exclamation-triangle text-amber-500 text-base mt-0.5 shrink-0"></i>
+                    <div>
+                        <p class="text-xs font-bold text-amber-700 dark:text-amber-300">需先开启「自动更新网络歌单」</p>
+                        <p class="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5 leading-relaxed">
+                            同步下载功能由网络歌单自动检查驱动。请前往设置 → 本地音乐，开启该选项后即可自动定时同步。</p>
+                    </div>
+                </div>
+
+                <!-- 总开关卡片 -->
+                <div id="sd-settings-area"
+                    class="p-4 rounded-2xl bg-gray-50/80 dark:bg-gray-800/60 border border-gray-200/60 dark:border-gray-700/60 shadow-xs transition-opacity duration-200">
+                    <div class="flex items-center justify-between gap-3">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2">
+                                <span class="text-xs font-bold text-gray-800 dark:text-gray-100">启用同步下载</span>
+                                <span
+                                    class="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/20">后台自动</span>
+                            </div>
+                            <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">开启后，歌单检查更新时自动下载歌曲并保持本地一致</p>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                            <input type="checkbox" id="sd-master-switch" class="sr-only peer"
+                                onchange="window.SyncDownloadPanel.onMasterSwitch(this.checked)">
+                            <div
+                                class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
+                            </div>
+                        </label>
+                    </div>
+
+                    <!-- 同步音质选择设置 -->
+                    <div
+                        class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5">
+                                <i class="fas fa-sliders-h text-emerald-500 text-xs"></i>
+                                <span class="text-xs font-bold text-gray-800 dark:text-gray-100">同步目标音质</span>
+                            </div>
+                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">若更改音质，下次同步会自动将已下载歌曲重新下载更新至该目标音质
+                            </p>
+                        </div>
+                        <div class="shrink-0">
+                            <select id="sd-quality-select" onchange="window.SyncDownloadPanel.onQualityChange(this.value)"
+                                class="px-3 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer">
+                                <option value="master">母带音质</option>
+                                <option value="atmos_plus">增强空间音频</option>
+                                <option value="atmos">空间音频</option>
+                                <option value="hires">高解析度</option>
+                                <option value="flac24bit">24bit无损</option>
+                                <option value="flac">无损音质</option>
+                                <option value="320k">高品质 (320k)</option>
+                                <option value="128k">标准 (128k)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- 下载歌词文件开关 -->
+                    <div
+                        class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5">
+                                <i class="fas fa-file-alt text-emerald-500 text-xs"></i>
+                                <span class="text-xs font-bold text-gray-800 dark:text-gray-100">下载歌词文件</span>
+                            </div>
+                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">同步时自动下载 .lrc 歌词文件至歌曲同目录</p>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                            <input type="checkbox" id="sd-download-lyric-switch" class="sr-only peer"
+                                onchange="window.SyncDownloadPanel.onDownloadLyricChange(this.checked)">
+                            <div
+                                class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
+                            </div>
+                        </label>
+                    </div>
+
+                    <!-- 嵌入 USLT 标签开关 -->
+                    <div
+                        class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5">
+                                <i class="fas fa-tag text-emerald-500 text-xs"></i>
+                                <span class="text-xs font-bold text-gray-800 dark:text-gray-100">嵌入 USLT 标签</span>
+                            </div>
+                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">将歌词写入音频文件元信息，方便播放器直接读取</p>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                            <input type="checkbox" id="sd-embed-lyric-switch" class="sr-only peer"
+                                onchange="window.SyncDownloadPanel.onEmbedLyricChange(this.checked)">
+                            <div
+                                class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
+                            </div>
+                        </label>
+                    </div>
+
+                    <!-- 存储位置设置 -->
+                    <div id="sd-storage-row"
+                        class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5">
+                                <i class="fas fa-folder text-emerald-500 text-xs"></i>
+                                <span class="text-xs font-bold text-gray-800 dark:text-gray-100">存储位置</span>
+                            </div>
+                            <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">同步下载的歌曲将存储到此目录；更改后会自动迁移已下载的歌曲</p>
+                        </div>
+                        <div class="shrink-0">
+                            <select id="sd-storage-select"
+                                onchange="window.SyncDownloadPanel.onStorageLocationChange(this.value)"
+                                class="px-3 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer">
+                                <option value="root">根目录 /music/</option>
+                                <option value="data" selected>数据目录 /data/music/</option>
+                                <!-- custom 选项由 JS 动态添加 -->
+                            </select>
+                        </div>
+                    </div>
+
+
+                    <div
+                        class="flex items-center gap-2 flex-wrap mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <div
+                            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] bg-white dark:bg-gray-700/50 border border-gray-100 dark:border-gray-600/40 shadow-xs text-gray-600 dark:text-gray-300">
+                            <i class="far fa-clock text-emerald-500 text-[10px]"></i>
+                            <span>上次同步:</span>
+                            <b id="sd-last-sync-time" class="font-medium text-gray-800 dark:text-gray-200">—</b>
+                        </div>
+                        <div
+                            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] bg-white dark:bg-gray-700/50 border border-gray-100 dark:border-gray-600/40 shadow-xs text-gray-600 dark:text-gray-300">
+                            <i class="fas fa-satellite-dish text-teal-500 text-[10px]"></i>
+                            <span>下次同步:</span>
+                            <b id="sd-next-sync-time" class="font-medium text-gray-800 dark:text-gray-200">—</b>
+                        </div>
+                    </div>
+                    <div id="sd-last-result"
+                        class="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-xl flex items-center gap-1.5 mt-2 hidden">
+                    </div>
+                </div>
+
+                <!-- 顶部总进度看板（正在同步时展开）-->
+                <div id="sd-progress-area" class="hidden">
+                    <div
+                        class="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-cyan-500/10 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-cyan-950/40 border border-emerald-500/25 dark:border-emerald-500/35 shadow-sm">
+                        <div class="flex items-center justify-between gap-2 mb-2.5">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span
+                                    class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-white shadow-xs animate-pulse">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-white"></span>正在同步
+                                </span>
+                                <span id="sd-progress-list"
+                                    class="text-xs font-bold text-gray-800 dark:text-gray-100 truncate"></span>
+                            </div>
+                            <span id="sd-progress-count"
+                                class="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono shrink-0">0/0</span>
+                        </div>
+
+                        <!-- 进度条 -->
+                        <div
+                            class="w-full bg-gray-200/80 dark:bg-gray-700/80 rounded-full h-2 overflow-hidden shadow-inner">
+                            <div id="sd-progress-bar"
+                                class="h-full bg-gradient-to-r from-emerald-500 via-teal-400 to-cyan-500 rounded-full transition-all duration-300 shadow-sm"
+                                style="width: 0%"></div>
+                        </div>
+
+                        <!-- 正在处理的单曲与统计 -->
+                        <div
+                            class="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t border-emerald-500/15 dark:border-emerald-500/20">
+                            <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                                <i class="fas fa-compact-disc text-emerald-500 text-xs animate-spin shrink-0"></i>
+                                <span id="sd-progress-song"
+                                    class="text-[11px] font-medium text-gray-700 dark:text-gray-300 truncate">准备中...</span>
+                            </div>
+                            <div class="text-[10px] text-gray-500 dark:text-gray-400 shrink-0 font-mono">
+                                增加: <b id="sd-progress-add-count"
+                                    class="text-emerald-600 dark:text-emerald-400 font-bold">0</b> | 减少: <b
+                                    id="sd-progress-del-count" class="text-amber-500 font-bold">0</b> | 失败: <b
+                                    id="sd-progress-fail-count" class="text-red-500 font-bold">0</b>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 歌单列表 -->
+                <div>
+                    <div class="flex items-center justify-between mb-2 px-1">
+                        <p class="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">歌单同步配置
+                        </p>
+                        <span id="sd-playlist-count-tag" class="text-[10px] text-gray-400 dark:text-gray-500"></span>
+                    </div>
+                    <div id="sd-playlist-list" class="space-y-2">
+                        <div class="text-center py-8 text-gray-400 text-xs" id="sd-playlist-loading">
+                            <i class="fas fa-spinner fa-spin text-xl mb-2 block text-emerald-500/60"></i>加载中...
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 失败歌曲汇总 -->
+                <div id="sd-failed-area" class="hidden">
+                    <div class="flex items-center justify-between mb-2 px-1">
+                        <p class="text-[11px] font-bold text-red-500 uppercase tracking-wider flex items-center gap-1">
+                            <i class="fas fa-exclamation-circle"></i>上次同步失败歌曲
+                        </p>
+                    </div>
+                    <!-- 体积缩水保护说明 -->
+                    <div
+                        class="mb-2 px-2.5 py-2 rounded-xl bg-amber-500/8 border border-amber-500/20 flex items-start gap-2">
+                        <i class="fas fa-shield-alt text-amber-500 text-[10px] mt-0.5 shrink-0"></i>
+                        <p class="text-[10px] text-amber-700 dark:text-amber-400 leading-relaxed">
+                            <span class="font-semibold">体积缩水保护</span> — 音质升级时若新文件比本地文件更小（疑似假高音质），将自动拒绝替换并在此列出，原文件保持不变。
+                        </p>
+                    </div>
+                    <div id="sd-failed-list" class="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar"></div>
+                </div>
+
+            </div>
+
+            <!-- Footer 操作栏 -->
+            <div
+                class="shrink-0 flex items-center justify-between px-5 py-3.5 border-t border-gray-100 dark:border-gray-800/80 bg-white/90 dark:bg-gray-900/90 backdrop-blur-md gap-3">
+                <div class="text-[10px] text-gray-500 dark:text-gray-400 truncate flex items-center gap-1">
+                    <i class="fas fa-folder-open text-gray-400"></i>
+                    <span>目录:</span>
+                    <code id="sd-footer-dir"
+                        class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">data/music/用户/歌单名/</code>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button id="sd-pause-btn" onclick="window.SyncDownloadPanel.cancelSync()"
+                        class="hidden items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-xs">
+                        <i class="fas fa-pause text-[10px]"></i>暂停同步
+                    </button>
+                    <button id="sd-trigger-btn" onclick="window.SyncDownloadPanel.triggerSync()"
+                        class="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-white transition-all shadow-md shadow-emerald-500/20 disabled:opacity-50 disabled:cursor-not-allowed">
+                        <i class="fas fa-play text-[10px]"></i>立即同步
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 同步存储迁移确认 Modal -->
+    <div id="sd-migrate-modal"
+        class="hidden fixed inset-0 z-[9500] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+        <div
+            class="w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200/80 dark:border-gray-800 overflow-hidden">
+            <!-- Header -->
+            <div class="flex items-center gap-3 px-5 py-4 border-b border-gray-100 dark:border-gray-800/80">
+                <div
+                    class="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-400 flex items-center justify-center shadow-md shadow-amber-500/20 text-white shrink-0">
+                    <i class="fas fa-exchange-alt text-base"></i>
+                </div>
+                <div>
+                    <h3 class="text-sm font-bold text-gray-800 dark:text-gray-100">确认迁移存储位置</h3>
+                    <p class="text-[11px] text-gray-500 dark:text-gray-400" id="sd-migrate-subtitle">将歌曲文件迁移到新位置</p>
+                </div>
+            </div>
+            <!-- Body -->
+            <div class="px-5 py-4 space-y-3">
+                <div
+                    class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/40 flex items-start gap-2.5">
+                    <i class="fas fa-exclamation-triangle text-amber-500 text-sm mt-0.5 shrink-0"></i>
+                    <p class="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed" id="sd-migrate-desc">
+                        所有已同步的歌曲文件将被移动到新的存储目录，music_index.json 索引也会同步更新。迁移过程中请勿关闭页面。</p>
+                </div>
+                <div class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+                    <span class="px-2 py-1 rounded-lg bg-gray-100 dark:bg-gray-800 font-mono text-[11px]"
+                        id="sd-migrate-from">data/music/</span>
+                    <i class="fas fa-long-arrow-alt-right text-gray-400"></i>
+                    <span
+                        class="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/50 font-mono text-[11px] text-emerald-700 dark:text-emerald-300"
+                        id="sd-migrate-to">music/</span>
+                </div>
+            </div>
+            <!-- Footer -->
+            <div class="flex items-center justify-end gap-2 px-5 py-4 border-t border-gray-100 dark:border-gray-800/80">
+                <button onclick="window.SyncDownloadPanel.cancelMigrate()"
+                    class="px-4 py-2 text-xs font-semibold rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 transition-colors">
+                    取消
+                </button>
+                <button id="sd-migrate-confirm-btn" onclick="window.SyncDownloadPanel.confirmMigrate()"
+                    class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">
+                    <i class="fas fa-exchange-alt text-[10px]"></i>确认迁移
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Qishui QR Login Modal -->
+    <div id="qishui-qr-modal"
+        class="fixed inset-0 z-[10060] hidden items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+        onclick="if (event.target === this) closeQishuiQrModal()">
+        <div class="w-full max-w-xs rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden animate-fade-in">
+            <div class="flex items-center justify-between px-5 py-3.5 border-b t-border-main">
+                <h3 class="text-sm font-bold t-text-main flex items-center gap-2">
+                    <i class="fas fa-qrcode text-cyan-500"></i> 汽水音乐扫码登录
+                </h3>
+                <button type="button" onclick="closeQishuiQrModal()" class="p-1 t-text-muted hover:t-text-main">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="p-5 flex flex-col items-center text-center space-y-3">
+                <div class="w-48 h-48 rounded-2xl bg-white p-2 border t-border-main flex items-center justify-center overflow-hidden">
+                    <img id="qishui-qr-img" src="" alt="汽水登录二维码" class="w-full h-full object-contain hidden">
+                    <div id="qishui-qr-loading" class="text-xs text-gray-500 flex flex-col items-center gap-2">
+                        <i class="fas fa-spinner fa-spin text-cyan-500 text-lg"></i>
+                        <span>正在获取二维码...</span>
+                    </div>
+                </div>
+                <p id="qishui-qr-status" class="text-xs font-medium t-text-main">请使用汽水音乐或抖音 App 扫码</p>
+                <button type="button" id="qishui-qr-refresh-btn" onclick="openQishuiQrModal()"
+                    class="hidden px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors">
+                    重新获取二维码
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Qishui Switch Mode Confirm Modal -->
+    <div id="qishui-switch-mode-modal"
+        class="fixed inset-0 z-[10065] hidden items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+        onclick="if (event.target === this) closeQishuiSwitchModal()">
+        <div class="w-full max-w-sm rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden animate-fade-in">
+            <div class="flex items-center justify-between px-5 py-3.5 border-b t-border-main">
+                <h3 class="text-sm font-bold t-text-main flex items-center gap-2">
+                    <i class="fas fa-user-secret text-cyan-500"></i> 切换到匿名设备
+                </h3>
+                <button type="button" onclick="closeQishuiSwitchModal()" class="p-1 t-text-muted hover:t-text-main">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="p-5 space-y-3">
+                <p class="text-xs t-text-main leading-relaxed">
+                    当前已登录汽水账号 <span id="qishui-switch-account-name" class="font-bold text-cyan-600 dark:text-cyan-400"></span>，切换为匿名设备时是否同时删除本地保存的登录凭证？
+                </p>
+                <div class="p-3 rounded-xl t-bg-track border t-border-main text-[11px] t-text-muted space-y-1">
+                    <div>• <span class="font-semibold t-text-main">保留凭证</span>：仅临时切到匿名设备，后续切回「汽水账号」<span class="text-emerald-600 dark:text-emerald-400 font-medium">无需重新扫码</span>。</div>
+                    <div>• <span class="font-semibold t-text-main">删除凭证</span>：清除本地凭证并切到匿名设备，后续切回<span class="text-rose-500 font-medium">需要重新扫码登录</span>。</div>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t t-border-main">
+                <button type="button" onclick="closeQishuiSwitchModal()"
+                    class="px-3.5 py-1.5 rounded-xl border t-border-main t-text-muted hover:t-text-main text-xs font-semibold transition-colors">
+                    取消
+                </button>
+                <button type="button" onclick="confirmQishuiSwitchToAnon(true)"
+                    class="px-3.5 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20 hover:bg-rose-500/20 text-xs font-semibold transition-colors">
+                    删除凭证并切换
+                </button>
+                <button type="button" onclick="confirmQishuiSwitchToAnon(false)"
+                    class="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors shadow-sm">
+                    保留凭证并切换
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- Audio Element -->
     <audio id="audio-player" playsinline webkit-playsinline x-webkit-airplay="allow" crossorigin="anonymous"></audio>
 
@@ -7859,6 +8369,7 @@
     <script src="js/local/server_file_state.js"></script>
     <script src="js/library/single_song_ops.js"></script>
     <script src="js/ui/theme_manager.js"></script>
+    <script src="js/ui/cover_placeholder.js?v=20261130_1"></script>
     <script src="js/library/list_search.js"></script>
     <script src="js/library/songlist_manager.js"></script>
     <script src="js/vendor/hls.min.js"></script>
@@ -7893,387 +8404,5 @@
     <script src="app.js"></script>
     <script src="js/player/chromecast.js"></script>
 </body>
-
-<!-- 同步下载面板 Modal -->
-<div id="sync-download-modal"
-    class="hidden fixed inset-0 z-[9000] flex items-end md:items-center justify-center p-0 md:p-4 bg-black/60 backdrop-blur-sm"
-    onclick="if(event.target===this) window.SyncDownloadPanel.close()">
-    <div
-        class="w-full md:max-w-2xl md:w-full bg-white dark:bg-gray-900 rounded-t-3xl md:rounded-2xl shadow-2xl flex flex-col max-h-[92vh] md:max-h-[85vh] overflow-hidden border border-gray-200/80 dark:border-gray-800">
-        <!-- Header -->
-        <div
-            class="flex items-center justify-between px-5 py-4 border-b border-gray-100 dark:border-gray-800/80 shrink-0 bg-white/90 dark:bg-gray-900/90 backdrop-blur-md">
-            <div class="flex items-center gap-3">
-                <div
-                    class="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center shadow-md shadow-emerald-500/20 text-white">
-                    <i class="fas fa-cloud-download-alt text-base"></i>
-                </div>
-                <div>
-                    <h2 class="text-sm font-bold text-gray-800 dark:text-gray-100">同步下载</h2>
-                    <p class="text-[11px] text-gray-500 dark:text-gray-400" id="sd-subtitle">将歌单歌曲自动同步至本地存储</p>
-                </div>
-            </div>
-            <button onclick="window.SyncDownloadPanel.close()"
-                class="w-8 h-8 rounded-full flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
-                <i class="fas fa-times text-sm"></i>
-            </button>
-        </div>
-
-        <!-- 主内容区（可滚动）-->
-        <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3.5">
-
-            <!-- 警告：未开启自动更新网络歌单 -->
-            <div id="sd-no-autoupdate-warning"
-                class="hidden p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 dark:border-amber-500/30 flex items-start gap-3">
-                <i class="fas fa-exclamation-triangle text-amber-500 text-base mt-0.5 shrink-0"></i>
-                <div>
-                    <p class="text-xs font-bold text-amber-700 dark:text-amber-300">需先开启「自动更新网络歌单」</p>
-                    <p class="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5 leading-relaxed">
-                        同步下载功能由网络歌单自动检查驱动。请前往设置 → 本地音乐，开启该选项后即可自动定时同步。</p>
-                </div>
-            </div>
-
-            <!-- 总开关卡片 -->
-            <div id="sd-settings-area"
-                class="p-4 rounded-2xl bg-gray-50/80 dark:bg-gray-800/60 border border-gray-200/60 dark:border-gray-700/60 shadow-xs transition-opacity duration-200">
-                <div class="flex items-center justify-between gap-3">
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-2">
-                            <span class="text-xs font-bold text-gray-800 dark:text-gray-100">启用同步下载</span>
-                            <span
-                                class="text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold border border-emerald-500/20">后台自动</span>
-                        </div>
-                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">开启后，歌单检查更新时自动下载歌曲并保持本地一致</p>
-                    </div>
-                    <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                        <input type="checkbox" id="sd-master-switch" class="sr-only peer"
-                            onchange="window.SyncDownloadPanel.onMasterSwitch(this.checked)">
-                        <div
-                            class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
-                        </div>
-                    </label>
-                </div>
-
-                <!-- 同步音质选择设置 -->
-                <div
-                    class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-1.5">
-                            <i class="fas fa-sliders-h text-emerald-500 text-xs"></i>
-                            <span class="text-xs font-bold text-gray-800 dark:text-gray-100">同步目标音质</span>
-                        </div>
-                        <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">若更改音质，下次同步会自动将已下载歌曲重新下载更新至该目标音质
-                        </p>
-                    </div>
-                    <div class="shrink-0">
-                        <select id="sd-quality-select" onchange="window.SyncDownloadPanel.onQualityChange(this.value)"
-                            class="px-3 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer">
-                            <option value="master">母带音质</option>
-                            <option value="atmos_plus">增强空间音频</option>
-                            <option value="atmos">空间音频</option>
-                            <option value="hires">高解析度</option>
-                            <option value="flac24bit">24bit无损</option>
-                            <option value="flac">无损音质</option>
-                            <option value="320k">高品质 (320k)</option>
-                            <option value="128k">标准 (128k)</option>
-                        </select>
-                    </div>
-                </div>
-
-                <!-- 下载歌词文件开关 -->
-                <div
-                    class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-1.5">
-                            <i class="fas fa-file-alt text-emerald-500 text-xs"></i>
-                            <span class="text-xs font-bold text-gray-800 dark:text-gray-100">下载歌词文件</span>
-                        </div>
-                        <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">同步时自动下载 .lrc 歌词文件至歌曲同目录</p>
-                    </div>
-                    <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                        <input type="checkbox" id="sd-download-lyric-switch" class="sr-only peer"
-                            onchange="window.SyncDownloadPanel.onDownloadLyricChange(this.checked)">
-                        <div
-                            class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
-                        </div>
-                    </label>
-                </div>
-
-                <!-- 嵌入 USLT 标签开关 -->
-                <div
-                    class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-1.5">
-                            <i class="fas fa-tag text-emerald-500 text-xs"></i>
-                            <span class="text-xs font-bold text-gray-800 dark:text-gray-100">嵌入 USLT 标签</span>
-                        </div>
-                        <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">将歌词写入音频文件元信息，方便播放器直接读取</p>
-                    </div>
-                    <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                        <input type="checkbox" id="sd-embed-lyric-switch" class="sr-only peer"
-                            onchange="window.SyncDownloadPanel.onEmbedLyricChange(this.checked)">
-                        <div
-                            class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
-                        </div>
-                    </label>
-                </div>
-
-                <!-- 存储位置设置 -->
-                <div id="sd-storage-row"
-                    class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
-                    <div class="min-w-0 flex-1">
-                        <div class="flex items-center gap-1.5">
-                            <i class="fas fa-folder text-emerald-500 text-xs"></i>
-                            <span class="text-xs font-bold text-gray-800 dark:text-gray-100">存储位置</span>
-                        </div>
-                        <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">同步下载的歌曲将存储到此目录；更改后会自动迁移已下载的歌曲</p>
-                    </div>
-                    <div class="shrink-0">
-                        <select id="sd-storage-select"
-                            onchange="window.SyncDownloadPanel.onStorageLocationChange(this.value)"
-                            class="px-3 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer">
-                            <option value="root">根目录 /music/</option>
-                            <option value="data" selected>数据目录 /data/music/</option>
-                            <!-- custom 选项由 JS 动态添加 -->
-                        </select>
-                    </div>
-                </div>
-
-
-                <div
-                    class="flex items-center gap-2 flex-wrap mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
-                    <div
-                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] bg-white dark:bg-gray-700/50 border border-gray-100 dark:border-gray-600/40 shadow-xs text-gray-600 dark:text-gray-300">
-                        <i class="far fa-clock text-emerald-500 text-[10px]"></i>
-                        <span>上次同步:</span>
-                        <b id="sd-last-sync-time" class="font-medium text-gray-800 dark:text-gray-200">—</b>
-                    </div>
-                    <div
-                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[10px] bg-white dark:bg-gray-700/50 border border-gray-100 dark:border-gray-600/40 shadow-xs text-gray-600 dark:text-gray-300">
-                        <i class="fas fa-satellite-dish text-teal-500 text-[10px]"></i>
-                        <span>下次同步:</span>
-                        <b id="sd-next-sync-time" class="font-medium text-gray-800 dark:text-gray-200">—</b>
-                    </div>
-                </div>
-                <div id="sd-last-result"
-                    class="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-xl flex items-center gap-1.5 mt-2 hidden">
-                </div>
-            </div>
-
-            <!-- 顶部总进度看板（正在同步时展开）-->
-            <div id="sd-progress-area" class="hidden">
-                <div
-                    class="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-cyan-500/10 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-cyan-950/40 border border-emerald-500/25 dark:border-emerald-500/35 shadow-sm">
-                    <div class="flex items-center justify-between gap-2 mb-2.5">
-                        <div class="flex items-center gap-2 min-w-0">
-                            <span
-                                class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-white shadow-xs animate-pulse">
-                                <span class="w-1.5 h-1.5 rounded-full bg-white"></span>正在同步
-                            </span>
-                            <span id="sd-progress-list"
-                                class="text-xs font-bold text-gray-800 dark:text-gray-100 truncate"></span>
-                        </div>
-                        <span id="sd-progress-count"
-                            class="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono shrink-0">0/0</span>
-                    </div>
-
-                    <!-- 进度条 -->
-                    <div
-                        class="w-full bg-gray-200/80 dark:bg-gray-700/80 rounded-full h-2 overflow-hidden shadow-inner">
-                        <div id="sd-progress-bar"
-                            class="h-full bg-gradient-to-r from-emerald-500 via-teal-400 to-cyan-500 rounded-full transition-all duration-300 shadow-sm"
-                            style="width: 0%"></div>
-                    </div>
-
-                    <!-- 正在处理的单曲与统计 -->
-                    <div
-                        class="flex items-center justify-between gap-2 mt-2.5 pt-2 border-t border-emerald-500/15 dark:border-emerald-500/20">
-                        <div class="flex items-center gap-1.5 min-w-0 flex-1">
-                            <i class="fas fa-compact-disc text-emerald-500 text-xs animate-spin shrink-0"></i>
-                            <span id="sd-progress-song"
-                                class="text-[11px] font-medium text-gray-700 dark:text-gray-300 truncate">准备中...</span>
-                        </div>
-                        <div class="text-[10px] text-gray-500 dark:text-gray-400 shrink-0 font-mono">
-                            增加: <b id="sd-progress-add-count"
-                                class="text-emerald-600 dark:text-emerald-400 font-bold">0</b> | 减少: <b
-                                id="sd-progress-del-count" class="text-amber-500 font-bold">0</b> | 失败: <b
-                                id="sd-progress-fail-count" class="text-red-500 font-bold">0</b>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- 歌单列表 -->
-            <div>
-                <div class="flex items-center justify-between mb-2 px-1">
-                    <p class="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">歌单同步配置
-                    </p>
-                    <span id="sd-playlist-count-tag" class="text-[10px] text-gray-400 dark:text-gray-500"></span>
-                </div>
-                <div id="sd-playlist-list" class="space-y-2">
-                    <div class="text-center py-8 text-gray-400 text-xs" id="sd-playlist-loading">
-                        <i class="fas fa-spinner fa-spin text-xl mb-2 block text-emerald-500/60"></i>加载中...
-                    </div>
-                </div>
-            </div>
-
-            <!-- 失败歌曲汇总 -->
-            <div id="sd-failed-area" class="hidden">
-                <div class="flex items-center justify-between mb-2 px-1">
-                    <p class="text-[11px] font-bold text-red-500 uppercase tracking-wider flex items-center gap-1">
-                        <i class="fas fa-exclamation-circle"></i>上次同步失败歌曲
-                    </p>
-                </div>
-                <!-- 体积缩水保护说明 -->
-                <div
-                    class="mb-2 px-2.5 py-2 rounded-xl bg-amber-500/8 border border-amber-500/20 flex items-start gap-2">
-                    <i class="fas fa-shield-alt text-amber-500 text-[10px] mt-0.5 shrink-0"></i>
-                    <p class="text-[10px] text-amber-700 dark:text-amber-400 leading-relaxed">
-                        <span class="font-semibold">体积缩水保护</span> — 音质升级时若新文件比本地文件更小（疑似假高音质），将自动拒绝替换并在此列出，原文件保持不变。
-                    </p>
-                </div>
-                <div id="sd-failed-list" class="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar"></div>
-            </div>
-
-        </div>
-
-        <!-- Footer 操作栏 -->
-        <div
-            class="shrink-0 flex items-center justify-between px-5 py-3.5 border-t border-gray-100 dark:border-gray-800/80 bg-white/90 dark:bg-gray-900/90 backdrop-blur-md gap-3">
-            <div class="text-[10px] text-gray-500 dark:text-gray-400 truncate flex items-center gap-1">
-                <i class="fas fa-folder-open text-gray-400"></i>
-                <span>目录:</span>
-                <code id="sd-footer-dir"
-                    class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">data/music/用户/歌单名/</code>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-                <button id="sd-pause-btn" onclick="window.SyncDownloadPanel.cancelSync()"
-                    class="hidden items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-xs">
-                    <i class="fas fa-pause text-[10px]"></i>暂停同步
-                </button>
-                <button id="sd-trigger-btn" onclick="window.SyncDownloadPanel.triggerSync()"
-                    class="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-600 text-white transition-all shadow-md shadow-emerald-500/20 disabled:opacity-50 disabled:cursor-not-allowed">
-                    <i class="fas fa-play text-[10px]"></i>立即同步
-                </button>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- 同步存储迁移确认 Modal -->
-<div id="sd-migrate-modal"
-    class="hidden fixed inset-0 z-[9500] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-    <div
-        class="w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200/80 dark:border-gray-800 overflow-hidden">
-        <!-- Header -->
-        <div class="flex items-center gap-3 px-5 py-4 border-b border-gray-100 dark:border-gray-800/80">
-            <div
-                class="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-500 to-orange-400 flex items-center justify-center shadow-md shadow-amber-500/20 text-white shrink-0">
-                <i class="fas fa-exchange-alt text-base"></i>
-            </div>
-            <div>
-                <h3 class="text-sm font-bold text-gray-800 dark:text-gray-100">确认迁移存储位置</h3>
-                <p class="text-[11px] text-gray-500 dark:text-gray-400" id="sd-migrate-subtitle">将歌曲文件迁移到新位置</p>
-            </div>
-        </div>
-        <!-- Body -->
-        <div class="px-5 py-4 space-y-3">
-            <div
-                class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/40 flex items-start gap-2.5">
-                <i class="fas fa-exclamation-triangle text-amber-500 text-sm mt-0.5 shrink-0"></i>
-                <p class="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed" id="sd-migrate-desc">
-                    所有已同步的歌曲文件将被移动到新的存储目录，music_index.json 索引也会同步更新。迁移过程中请勿关闭页面。</p>
-            </div>
-            <div class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
-                <span class="px-2 py-1 rounded-lg bg-gray-100 dark:bg-gray-800 font-mono text-[11px]"
-                    id="sd-migrate-from">data/music/</span>
-                <i class="fas fa-long-arrow-alt-right text-gray-400"></i>
-                <span
-                    class="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/50 font-mono text-[11px] text-emerald-700 dark:text-emerald-300"
-                    id="sd-migrate-to">music/</span>
-            </div>
-        </div>
-        <!-- Footer -->
-        <div class="flex items-center justify-end gap-2 px-5 py-4 border-t border-gray-100 dark:border-gray-800/80">
-            <button onclick="window.SyncDownloadPanel.cancelMigrate()"
-                class="px-4 py-2 text-xs font-semibold rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 transition-colors">
-                取消
-            </button>
-            <button id="sd-migrate-confirm-btn" onclick="window.SyncDownloadPanel.confirmMigrate()"
-                class="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">
-                <i class="fas fa-exchange-alt text-[10px]"></i>确认迁移
-            </button>
-        </div>
-    </div>
-</div>
-
-<!-- Qishui QR Login Modal -->
-<div id="qishui-qr-modal"
-    class="fixed inset-0 z-[10060] hidden items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-    onclick="if (event.target === this) closeQishuiQrModal()">
-    <div class="w-full max-w-xs rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden animate-fade-in">
-        <div class="flex items-center justify-between px-5 py-3.5 border-b t-border-main">
-            <h3 class="text-sm font-bold t-text-main flex items-center gap-2">
-                <i class="fas fa-qrcode text-cyan-500"></i> 汽水音乐扫码登录
-            </h3>
-            <button type="button" onclick="closeQishuiQrModal()" class="p-1 t-text-muted hover:t-text-main">
-                <i class="fas fa-times"></i>
-            </button>
-        </div>
-        <div class="p-5 flex flex-col items-center text-center space-y-3">
-            <div class="w-48 h-48 rounded-2xl bg-white p-2 border t-border-main flex items-center justify-center overflow-hidden">
-                <img id="qishui-qr-img" src="" alt="汽水登录二维码" class="w-full h-full object-contain hidden">
-                <div id="qishui-qr-loading" class="text-xs text-gray-500 flex flex-col items-center gap-2">
-                    <i class="fas fa-spinner fa-spin text-cyan-500 text-lg"></i>
-                    <span>正在获取二维码...</span>
-                </div>
-            </div>
-            <p id="qishui-qr-status" class="text-xs font-medium t-text-main">请使用汽水音乐或抖音 App 扫码</p>
-            <button type="button" id="qishui-qr-refresh-btn" onclick="openQishuiQrModal()"
-                class="hidden px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors">
-                重新获取二维码
-            </button>
-        </div>
-    </div>
-</div>
-
-<!-- Qishui Switch Mode Confirm Modal -->
-<div id="qishui-switch-mode-modal"
-    class="fixed inset-0 z-[10065] hidden items-center justify-center bg-black/50 backdrop-blur-sm p-4"
-    onclick="if (event.target === this) closeQishuiSwitchModal()">
-    <div class="w-full max-w-sm rounded-2xl t-bg-panel border t-border-main shadow-2xl overflow-hidden animate-fade-in">
-        <div class="flex items-center justify-between px-5 py-3.5 border-b t-border-main">
-            <h3 class="text-sm font-bold t-text-main flex items-center gap-2">
-                <i class="fas fa-user-secret text-cyan-500"></i> 切换到匿名设备
-            </h3>
-            <button type="button" onclick="closeQishuiSwitchModal()" class="p-1 t-text-muted hover:t-text-main">
-                <i class="fas fa-times"></i>
-            </button>
-        </div>
-        <div class="p-5 space-y-3">
-            <p class="text-xs t-text-main leading-relaxed">
-                当前已登录汽水账号 <span id="qishui-switch-account-name" class="font-bold text-cyan-600 dark:text-cyan-400"></span>，切换为匿名设备时是否同时删除本地保存的登录凭证？
-            </p>
-            <div class="p-3 rounded-xl t-bg-track border t-border-main text-[11px] t-text-muted space-y-1">
-                <div>• <span class="font-semibold t-text-main">保留凭证</span>：仅临时切到匿名设备，后续切回「汽水账号」<span class="text-emerald-600 dark:text-emerald-400 font-medium">无需重新扫码</span>。</div>
-                <div>• <span class="font-semibold t-text-main">删除凭证</span>：清除本地凭证并切到匿名设备，后续切回<span class="text-rose-500 font-medium">需要重新扫码登录</span>。</div>
-            </div>
-        </div>
-        <div class="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t t-border-main">
-            <button type="button" onclick="closeQishuiSwitchModal()"
-                class="px-3.5 py-1.5 rounded-xl border t-border-main t-text-muted hover:t-text-main text-xs font-semibold transition-colors">
-                取消
-            </button>
-            <button type="button" onclick="confirmQishuiSwitchToAnon(true)"
-                class="px-3.5 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/20 hover:bg-rose-500/20 text-xs font-semibold transition-colors">
-                删除凭证并切换
-            </button>
-            <button type="button" onclick="confirmQishuiSwitchToAnon(false)"
-                class="px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors shadow-sm">
-                保留凭证并切换
-            </button>
-        </div>
-    </div>
-</div>
 
 </html>
