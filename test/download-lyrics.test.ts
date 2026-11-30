@@ -51,3 +51,21 @@ test('disabling local lyrics does not use caches or embedded fallback', async ()
   await assert.rejects(resolveSongLyricData({ source: 'wy', id: '1' }, 'alice', () => { throw new Error('must not read cache') },
     { wy: { getLyric() { throw new Error('network failed') } } }, false), /network failed/)
 })
+
+test('tx collected playlist songs normalize numeric songId and strip invalid songmid-as-songId', () => {
+  const withStringNumericId = normalizeDownloadLyricSong({
+    id: 'tx_002e4iUs0VJ0Cg',
+    source: 'tx',
+    meta: { songId: '7118467', songmid: '002e4iUs0VJ0Cg' },
+  })
+  assert.equal(withStringNumericId.songmid, '002e4iUs0VJ0Cg')
+  assert.strictEqual(withStringNumericId.songId, 7118467)
+
+  const withMidAsSongId = normalizeDownloadLyricSong({
+    id: 'tx_002e4iUs0VJ0Cg',
+    source: 'tx',
+    meta: { songId: '002e4iUs0VJ0Cg', songmid: '002e4iUs0VJ0Cg' },
+  })
+  assert.equal(withMidAsSongId.songmid, '002e4iUs0VJ0Cg')
+  assert.strictEqual(withMidAsSongId.songId, undefined)
+})

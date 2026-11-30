@@ -202,19 +202,23 @@ const parseTools = {
 export default {
   successCode: 0,
   async getSongId({ songId, songmid }) {
-    if (songId) return songId
-    if (songIdMap.has(songmid)) return songIdMap.get(songmid)
-    if (!songmid) throw new Error('QQ song MID unavailable')
-    if (promises.has(songmid)) return promises.get(songmid)
-    const promise = getMusicInfo(songmid).then(info => {
+    if (songId !== undefined && songId !== null && songId !== '') {
+      const numericId = Number(songId)
+      if (Number.isSafeInteger(numericId) && numericId > 0) return numericId
+    }
+    const effectiveMid = songmid || (typeof songId === 'string' && !/^\d+$/.test(songId) ? songId : '')
+    if (songIdMap.has(effectiveMid)) return songIdMap.get(effectiveMid)
+    if (!effectiveMid) throw new Error('QQ song MID unavailable')
+    if (promises.has(effectiveMid)) return promises.get(effectiveMid)
+    const promise = getMusicInfo(effectiveMid).then(info => {
       if (!info?.songId) throw new Error('QQ song ID unavailable')
-      songIdMap.set(songmid, info.songId)
+      songIdMap.set(effectiveMid, info.songId)
       return info.songId
     })
-    promises.set(songmid, promise)
+    promises.set(effectiveMid, promise)
     try {
       return await promise
-    } finally { promises.delete(songmid) }
+    } finally { promises.delete(effectiveMid) }
   },
   async parseLyric(lrc, tlrc, rlrc) {
     const { lyric, tlyric, rlyric } = await decodeLyric(lrc, tlrc, rlrc)

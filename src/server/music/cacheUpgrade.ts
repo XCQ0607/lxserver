@@ -43,13 +43,14 @@ export function sanitizeCacheUpgradeSong(input: unknown) {
   const rawMeta = song.meta && typeof song.meta === 'object' && !Array.isArray(song.meta) ? song.meta as Record<string, unknown> : {}
   const name = readScalar(song.name, 512), singer = readScalar(song.singer, 512)
   const interval = readScalar(song.interval, 20)
-  const id = readScalar(rawMeta.songId ?? song.songmid ?? song.id)
+  const id = readScalar(rawMeta.songmid ?? song.songmid ?? rawMeta.songId ?? song.id)
   if (!id || !name || !singer || !interval || parseDurationSeconds(interval) <= 0) return null
   const canonicalId = normalizeSongId({ id, source })
   if (!canonicalId || canonicalId.length > 200) return null
-  const meta: Record<string, string> = { songId: id.startsWith(source + '_') ? id.slice(source.length + 1) : id }
+  const strippedId = id.startsWith(source + '_') ? id.slice(source.length + 1) : id
+  const meta: Record<string, string> = { songId: readScalar(rawMeta.songId) || strippedId }
   if (!meta.songId) return null
-  for (const key of ['id', 'hash', 'strMediaMid', 'copyrightId', 'albumId', 'albumMid', 'albumName']) {
+  for (const key of ['id', 'songmid', 'hash', 'strMediaMid', 'copyrightId', 'albumId', 'albumMid', 'albumName']) {
     const value = readScalar(rawMeta[key], key === 'albumName' ? 512 : 200)
     if (value) meta[key] = value
   }

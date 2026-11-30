@@ -110,6 +110,22 @@ test('QQ concurrent song-ID lookups share a promise and failed lookups can retry
   assert.equal(await lyric.getSongId({ songmid: 'retry-mid' }), 13)
 })
 
+test('QQ lyric getSongId coerces numeric string songId and ignores non-numeric songmid in songId', async () => {
+  const lyric = (await load('tx/lyric')).default
+  let requests = 0
+  globalThis.__sdkMigrationHttp = () => {
+    requests++
+    return response({ code: 0, req: { code: 0, data: { track_info: { id: 7118467, mid: '002e4iUs0VJ0Cg', title: 'Cappuccino', singer: [], interval: 220, file: { media_mid: 'media' } } } } })
+  }
+  const numeric = await lyric.getSongId({ songId: '7118467', songmid: '002e4iUs0VJ0Cg' })
+  assert.strictEqual(numeric, 7118467)
+  assert.equal(requests, 0)
+
+  const resolved = await lyric.getSongId({ songId: '002e4iUs0VJ0Cg', songmid: '002e4iUs0VJ0Cg' })
+  assert.strictEqual(resolved, 7118467)
+  assert.equal(requests, 1)
+})
+
 test('Kuwo UTF-8 decoder handles ordinary and XOR word lyrics', async () => {
   const { decodeLyric } = await load('kw/util')
   const text = '[00:00.005]测试歌词'

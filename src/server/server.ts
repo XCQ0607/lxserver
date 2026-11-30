@@ -686,7 +686,9 @@ const normalizeSongInfo = (songInfo: any) => {
 
   // 3. 处理通用 ID 转换 (id -> songmid)
   if (!songInfo.songmid) {
-    if (meta.songId) {
+    if (meta.songmid) {
+      songInfo.songmid = meta.songmid
+    } else if (meta.songId) {
       songInfo.songmid = meta.songId
     } else if (songInfo.id) {
       const sourcePrefix = `${songInfo.source}_`
@@ -713,16 +715,18 @@ const normalizeSongInfo = (songInfo: any) => {
     case 'tx': // 腾讯
       if (!songInfo.strMediaMid && meta.strMediaMid) songInfo.strMediaMid = meta.strMediaMid
       if (!songInfo.albumMid && meta.albumMid) songInfo.albumMid = meta.albumMid
-      // 只有当 meta 中的 songId 是纯数字时才回填至 root.songId，否则保持 undefined 触发 SDK 自动获取
+      // 只有当 meta 中的 songId 是纯数字时才回填至 root.songId（保持数字类型），否则保持 undefined 触发 SDK 自动获取
       const metaSongId = String(meta.songId || '')
       if (/^\d+$/.test(metaSongId)) {
-        songInfo.songId = metaSongId
+        songInfo.songId = Number(metaSongId)
       }
       break
 
     case 'mg': // 咪咕
       if (!songInfo.copyrightId && meta.copyrightId) songInfo.copyrightId = meta.copyrightId
       if (!songInfo.lrcUrl && meta.lrcUrl) songInfo.lrcUrl = meta.lrcUrl
+      if (!songInfo.mrcUrl && meta.mrcUrl) songInfo.mrcUrl = meta.mrcUrl
+      if (!songInfo.trcUrl && meta.trcUrl) songInfo.trcUrl = meta.trcUrl
       if (!songInfo.songId) songInfo.songId = songInfo.songmid
       break
 
@@ -8360,7 +8364,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/comment' && req.method === 'POST') {
         void readBody(req).then(async body => {
           try {
-            let { songInfo, type, page, limit } = JSON.parse(body)
+            let { songInfo, type, page, limit, replyId, cursor } = JSON.parse(body)
             songInfo = normalizeSongInfo(songInfo)
             if (!songInfo || !songInfo.source) {
               console.warn('[评论服务] 无效的请求参数:', body)
@@ -8374,7 +8378,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               throw new Error(`Source ${source} not supported for comments`)
             }
 
-            const method = type === 'hot' ? 'getHotComment' : 'getComment'
+            const method = type === 'reply' ? 'getReplyComment' : (type === 'hot' ? 'getHotComment' : 'getComment')
             console.log(`[评论服务] 歌曲: ${songInfo.name}, ID: ${songInfo.songmid}, 音源: ${source}`)
 
             if (!musicSdk[source].comment[method]) {
@@ -8382,10 +8386,15 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               throw new Error(`Method ${method} not supported for source ${source}`)
             }
 
-            const result = await musicSdk[source].comment[method](songInfo, page, limit)
+            const result = type === 'reply'
+              ? await musicSdk[source].comment.getReplyComment(songInfo, replyId, page, limit, cursor)
+              : await musicSdk[source].comment[method](songInfo, page, limit)
             console.log(`[评论服务] 获取成功: ${source} - 共找到 ${result.comments?.length} 条评论`)
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify(result))
+            res.end(JSON.stringify({
+              ...result,
+              replySupported: Boolean(musicSdk[source].comment.getReplyComment),
+            }))
           } catch (err: any) {
             console.error('[评论服务] 获取评论发生异常:', err.message)
             res.writeHead(500, { 'Content-Type': 'application/json' })

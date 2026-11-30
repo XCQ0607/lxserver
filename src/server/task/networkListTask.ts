@@ -85,9 +85,11 @@ const formatSongItem = (song: any, defaultSource: string) => {
     }
   }
 
-  const songmid = song.songmid ?? song.songId ?? song.id ?? ''
+  const rawSongmid = String(song.songmid ?? song.id ?? song.songId ?? '')
+  const songmid = source && rawSongmid.startsWith(`${source}_`) ? rawSongmid.slice(source.length + 1) : rawSongmid
   const meta: Record<string, any> = {
-    songId: songmid,
+    songId: song.songId !== undefined && song.songId !== null && song.songId !== '' ? song.songId : songmid,
+    songmid,
     albumName: song.albumName ?? song.album?.name ?? '',
     picUrl: song.img ?? song.pic ?? song.picUrl ?? '',
     qualitys: song.types ?? [],
@@ -118,7 +120,8 @@ const formatSongItem = (song: any, defaultSource: string) => {
     case 'tx':
       meta.strMediaMid = song.strMediaMid ?? ''
       meta.albumMid = song.albumMid ?? song.album?.mid ?? ''
-      if (song.songId) meta.id = song.songId
+      if (song.songId !== undefined && song.songId !== null && song.songId !== '') meta.songId = song.songId
+      id = `${source}_${songmid}`
       break
     case 'mg':
       meta.copyrightId = song.copyrightId ?? ''

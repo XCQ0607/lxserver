@@ -172,10 +172,56 @@ export default {
     const total = body.total ?? 0
     return { source: 'wy', comments: this.filterComment(body.hotComments), total, page, limit, maxPage: Math.ceil(total / limit) || 1 }
   },
+  async getReplyComment({ songmid }, replyId, page = 1, limit = 20, cursorTime = -1) {
+    if (this._requestObj2) this._requestObj2.cancelHttp()
+
+    const id = 'R_SO_4_' + songmid
+    const time = page <= 1 ? -1 : (cursorTime ?? -1)
+    const _requestObj2 = httpFetch('https://music.163.com/weapi/resource/comment/floor/get', {
+      method: 'post',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.90 Safari/537.36',
+        origin: 'https://music.163.com',
+        Refere: 'http://music.163.com/',
+      },
+      form: weapi({
+        parentCommentId: replyId,
+        threadId: id,
+        time,
+        limit,
+      }),
+    })
+    const { body, statusCode } = await _requestObj2.promise
+    if (statusCode != 200 || body.code !== 200) throw new Error('获取回复评论失败')
+    const data = body.data || {}
+    const comments = (data.comments || []).map(item => ({
+      id: item.commentId,
+      text: item.content ? applyEmoji(item.content) : '',
+      time: item.time ? item.time : '',
+      timeStr: item.time ? dateFormat2(item.time) : '',
+      location: item.ipLocation?.location,
+      userName: item.user?.nickname ?? '',
+      avatar: item.user?.avatarUrl ?? '',
+      userId: item.user?.userId,
+      likedCount: item.likedCount,
+    }))
+    const total = data.totalCount ?? comments.length
+    const hasMore = Boolean(data.hasMore)
+    return {
+      source: 'wy',
+      comments,
+      total,
+      page,
+      limit,
+      maxPage: Math.ceil(total / limit) || (hasMore ? page + 1 : page),
+      nextCursor: data.time ?? null,
+    }
+  },
   filterComment(rawList) {
     return rawList.map(item => {
       let data = {
         id: item.commentId,
+        replyId: item.commentId,
         text: item.content ? applyEmoji(item.content) : '',
         time: item.time ? item.time : '',
         timeStr: item.time ? dateFormat2(item.time) : '',
@@ -184,6 +230,7 @@ export default {
         avatar: item.user.avatarUrl,
         userId: item.user.userId,
         likedCount: item.likedCount,
+        replyNum: item.replyCount ?? null,
         reply: [],
       }
 
@@ -191,6 +238,7 @@ export default {
       return replyData
         ? {
           id: item.commentId,
+          replyId: replyData.beRepliedCommentId || item.commentId,
           rootId: replyData.beRepliedCommentId,
           text: replyData.content ? applyEmoji(replyData.content) : '',
           time: item.time,
@@ -200,6 +248,7 @@ export default {
           avatar: replyData.user.avatarUrl,
           userId: replyData.user.userId,
           likedCount: null,
+          replyNum: item.replyCount ?? null,
           reply: [data],
         }
         : data

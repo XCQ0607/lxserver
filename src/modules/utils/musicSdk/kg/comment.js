@@ -46,7 +46,7 @@ export default {
   async getReplyComment({ songmid, audioId }, replyId, page = 1, limit = 100) {
     if (this._requestObj2) this._requestObj2.cancelHttp()
 
-    songmid = songmid.length == 32 // 修复歌曲ID存储变更导致图片获取失败的问题
+    songmid = songmid && songmid.length == 32 && audioId // 修复歌曲ID存储变更导致图片获取失败的问题
       ? audioId.split('_')[0]
       : songmid
 
@@ -58,7 +58,16 @@ export default {
     const { body, statusCode } = await _requestObj2.promise
     // console.log(body)
     if (statusCode != 200 || body.err_code !== 0) throw new Error('获取回复评论失败')
-    return { source: 'kg', comments: this.filterComment(body.list || []) }
+    const comments = this.filterComment(body.list || [])
+    const total = body.count ?? comments.length
+    return {
+      source: 'kg',
+      comments,
+      total,
+      page,
+      limit,
+      maxPage: Math.ceil(total / limit) || (comments.length >= limit ? page + 1 : page),
+    }
   },
   replaceAt(raw, atList) {
     atList.forEach((atobj) => {
