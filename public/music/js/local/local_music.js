@@ -1420,7 +1420,9 @@ window.LocalMusicManager = {
                     1
                 ].join('-');
                 const coverUrl = localMusicBrowseUrl(`/api/music/cache/cover?filename=${encodeURIComponent(item.filename)}&user=${encodeURIComponent(username)}&v=${encodeURIComponent(coverVersion)}`);
-                coverHtml = `<img data-src="${this.escapeAttr(coverUrl)}" data-lm-cover-index="${index}" src="/music/assets/logo.svg" loading="lazy" fetchpriority="low" class="lazy-image lm-cover-image is-placeholder w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover shadow-sm flex-shrink-0 border t-border-main mr-2.5 md:mr-4 ml-0.5 md:ml-3">`;
+                const coverTitle = item.title || item.name || item.filename || '本地音乐';
+                const coverPlaceholder = window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: coverTitle, width: 120, height: 120, compact: true }) : '/music/assets/logo.svg';
+                coverHtml = `<img data-src="${this.escapeAttr(coverUrl)}" data-lm-cover-index="${index}" data-fallback-title="${this.escapeAttr(coverTitle)}" data-fallback-w="120" data-fallback-h="120" data-fallback-compact="1" src="${coverPlaceholder}" loading="lazy" fetchpriority="low" class="lazy-image lm-cover-image w-10 h-10 md:w-12 md:h-12 rounded-lg object-cover shadow-sm flex-shrink-0 border t-border-main mr-2.5 md:mr-4 ml-0.5 md:ml-3">`;
             }
 
             const formatSize = (bytes) => {
@@ -2551,7 +2553,9 @@ window.LocalMusicManager = {
             html += `
                 <div class="flex items-center p-3 md:p-4 t-bg-main border t-border-main rounded-2xl md:rounded-3xl hover:border-emerald-400 group transition-all shadow-sm">
                     <div class="w-12 h-12 rounded-xl overflow-hidden mr-4 flex-shrink-0 bg-gray-100 dark:bg-gray-800 border t-border-main">
-                        <img src="${item.img || '/music/assets/logo.svg'}" onerror="this.src='/music/assets/logo.svg'" loading="lazy" class="w-full h-full object-cover">
+                        ${window.CoverPlaceholder?.renderImg
+                            ? window.CoverPlaceholder.renderImg({ src: item.img, title: item.name, width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })
+                            : `<img src="${item.img || '/music/assets/logo.svg'}" onerror="this.src='/music/assets/logo.svg'" loading="lazy" class="w-full h-full object-cover">`}
                     </div>
                     <div class="flex-1 min-w-0 mr-4">
                         <div class="font-bold t-text-main text-sm md:text-base truncate group-hover:text-emerald-500 transition-colors">${item.name}</div>
@@ -3139,7 +3143,9 @@ window.LocalMusicManager = {
                             : localMusicBrowseUrl(`/api/music/cache/cover?filename=${encodeURIComponent(item.filename)}&user=${encodeURIComponent(username)}&v=${encodeURIComponent([item.coverCheckedVersion || 0, Math.round(item.coverCheckedMtime || item.mtime || 0), item.coverCheckedSize || item.size || 0, 1].join('-'))}`))
                         : item.img;
                     const fallbackAttr = item.img && item.img !== coverUrl ? `data-fallback-src="${this.escapeAttr(item.img)}"` : '';
-                    coverHtml = `<img data-src="${this.escapeAttr(coverUrl)}" ${fallbackAttr} src="/music/assets/logo.svg" loading="lazy" fetchpriority="low" class="lazy-image lm-remaster-cover is-placeholder w-9 h-9 rounded-lg object-cover shadow-xs flex-shrink-0 border t-border-main" onerror="if(this.dataset.fallbackSrc && !this.dataset.fallbackTried){this.dataset.fallbackTried='true';this.src=this.dataset.fallbackSrc;}else{this.src='/music/assets/logo.svg';}">`;
+                    const coverTitle = item.title || item.name || item.filename || '本地音乐';
+                    const coverPlaceholder = window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: coverTitle, width: 100, height: 100, compact: true }) : '/music/assets/logo.svg';
+                    coverHtml = `<img data-src="${this.escapeAttr(coverUrl)}" ${fallbackAttr} data-fallback-title="${this.escapeAttr(coverTitle)}" data-fallback-w="100" data-fallback-h="100" data-fallback-compact="1" src="${coverPlaceholder}" loading="lazy" fetchpriority="low" class="lazy-image lm-remaster-cover w-9 h-9 rounded-lg object-cover shadow-xs flex-shrink-0 border t-border-main" onerror="if(this.dataset.fallbackSrc && !this.dataset.fallbackTried){this.dataset.fallbackTried='true';this.src=this.dataset.fallbackSrc;}else if(window.CoverPlaceholder){window.CoverPlaceholder.applyFallback(this);}else{this.src='/music/assets/logo.svg';}">`;
                 }
 
                 return `

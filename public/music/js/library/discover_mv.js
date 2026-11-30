@@ -73,7 +73,7 @@ window.DiscoverMvModule = (function () {
             <div onclick="window.DiscoverManager.openMv('${esc(m.id)}', '${esc(m.name)}', '${esc(m.artist || '')}', '${esc(m.source || 'wy')}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-52 sm:w-60'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-[16/9] rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    ${renderCoverWithTextFallback(m.img, m.name, 'text-xs px-3')}
+                    ${renderCoverWithTextFallback(m.img, m.name, 'text-xs px-3', 320, 180, { subtitle: m.artist || '', badge: 'MV' })}
                     <span class="absolute top-1.5 left-1.5">${renderSourceTag(m.source || 'wy')}</span>
                     <div class="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                         <span class="w-9 h-9 rounded-full bg-emerald-500/90 text-white flex items-center justify-center shadow"><i class="fas fa-play text-xs ml-0.5"></i></span>

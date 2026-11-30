@@ -37,6 +37,7 @@ const ASSETS_TO_CACHE = [
     './js/ui/common_ui.js',
     './js/core/pwa.js',
     './js/ui/theme_manager.js',
+    './js/ui/cover_placeholder.js',
     './js/ui/log_viewer.js',
     './js/player/ios-background-audio.js',
     './js/player/airplay.js',

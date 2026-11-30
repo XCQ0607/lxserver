@@ -547,7 +547,9 @@ window.SongListManager = (function () {
                     </div>
                 </div>
                 <div class="relative w-24 h-24 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-2xl overflow-hidden shadow-2xl ring-1 ring-white/20 flex-shrink-0 bg-black/30">
-                    <img src="${coverSrc}" alt="${escapeHtml(item.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" onerror="this.src='/music/assets/logo.svg'">
+                    ${window.CoverPlaceholder?.renderImg
+                        ? window.CoverPlaceholder.renderImg({ src: item.img, title: item.name, subtitle: item.author || '', badge: '歌单', width: 240, height: 240, className: 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-500' })
+                        : `<img src="${coverSrc}" alt="${escapeHtml(item.name)}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" onerror="this.src='/music/assets/logo.svg'">`}
                 </div>
             </div>
         </div>`;
@@ -573,9 +575,11 @@ window.SongListManager = (function () {
                 <div class="group cursor-pointer flex items-center gap-3 p-2.5 sm:p-3 rounded-2xl t-bg-panel/75 hover:t-bg-panel border t-border-main hover:border-emerald-500/40 hover:shadow-md transition-all hover:-translate-y-0.5"
                      onclick="window.SongListManager.openDetail(${jsArg(item.id)}, ${jsArg(itemSource)})">
                     <div class="relative w-16 h-16 md:w-20 md:h-20 flex-shrink-0 overflow-hidden rounded-xl shadow-sm">
-                        <img data-src="${escapeHtml(item.img || '/music/assets/logo.svg')}" src="/music/assets/logo.svg"
-                             class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
-                             onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
+                        <img data-src="${escapeHtml(item.img || '/music/assets/logo.svg')}" src="${window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: item.name, width: 160, height: 160, compact: true }) : '/music/assets/logo.svg'}"
+                             alt="${escapeHtml(item.name)}"
+                             data-fallback-title="${escapeHtml(item.name)}" data-fallback-w="160" data-fallback-h="160" data-fallback-compact="1"
+                             class="lazy-image w-full h-full object-cover"
+                             onerror="window.CoverPlaceholder ? window.CoverPlaceholder.applyFallback(this) : (this.src='/music/assets/logo.svg')">
                         ${itemSource ? `<span class="absolute top-1 left-1 px-1.5 py-0.5 text-[9px] font-semibold bg-black/60 backdrop-blur-md text-white rounded shadow-sm z-10">${escapeHtml(sourceLabel)}</span>` : ''}
                         <div class="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                             <div class="w-8 h-8 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow transform scale-50 group-hover:scale-100 transition-transform duration-300">
@@ -608,9 +612,11 @@ window.SongListManager = (function () {
                 return `
                 <div class="group cursor-pointer" onclick="window.SongListManager.openDetail(${jsArg(item.id)}, ${jsArg(itemSource)})">
                     <div class="relative aspect-square overflow-hidden rounded-2xl shadow-sm transition-all group-hover:shadow-xl group-hover:-translate-y-1">
-                        <img data-src="${escapeHtml(item.img || '/music/assets/logo.svg')}" src="/music/assets/logo.svg"
-                             class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
-                             onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
+                        <img data-src="${escapeHtml(item.img || '/music/assets/logo.svg')}" src="${window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: item.name, subtitle: item.author || '', badge: '歌单', width: 300, height: 300 }) : '/music/assets/logo.svg'}"
+                             alt="${escapeHtml(item.name)}"
+                             data-fallback-title="${escapeHtml(item.name)}" data-fallback-subtitle="${escapeHtml(item.author || '')}" data-fallback-badge="歌单" data-fallback-w="300" data-fallback-h="300"
+                             class="lazy-image w-full h-full object-cover"
+                             onerror="window.CoverPlaceholder ? window.CoverPlaceholder.applyFallback(this) : (this.src='/music/assets/logo.svg')">
                         <div class="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/55 via-black/15 to-transparent pointer-events-none"></div>
                         ${itemSource ? `<span class="absolute top-2 right-2 px-1.5 py-0.5 text-[10px] font-medium bg-black/55 backdrop-blur-md text-white rounded-md shadow-sm z-10">${escapeHtml(sourceLabel)}</span>` : ''}
                         ${playCountStr ? `<span class="absolute bottom-2 left-2 px-2 py-0.5 text-[10px] font-medium bg-black/50 backdrop-blur-md text-white rounded-full shadow-sm z-10 flex items-center gap-1"><i class="fas fa-headphones text-[9px] opacity-85"></i>${escapeHtml(playCountStr)}</span>` : ''}
@@ -673,9 +679,10 @@ window.SongListManager = (function () {
         }
 
         const coverUrl = info.img || info.cover || '/music/assets/logo.svg';
+        const coverFallback = { title: info.name || '歌单', subtitle: info.author || '', badge: '歌单', width: 300, height: 300 };
         if (window.setImg) {
-            window.setImg('sl-detail-cover', coverUrl);
-            window.setImg('sl-mini-cover', coverUrl);
+            window.setImg('sl-detail-cover', coverUrl, coverFallback);
+            window.setImg('sl-mini-cover', coverUrl, { ...coverFallback, compact: true, width: 120, height: 120 });
         } else {
             const cover = document.getElementById('sl-detail-cover');
             if (cover) cover.src = coverUrl;
@@ -779,9 +786,9 @@ window.SongListManager = (function () {
                     <!-- Title & Info -->
                     <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-5 flex items-center gap-3 min-w-0 pr-2">
                         <div class="w-8 h-8 flex-shrink-0 rounded-lg overflow-hidden shadow-sm border t-border-main">
-                            <img src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}"
-                                 class="w-full h-full object-cover dynamic-logo"
-                                 onerror="this.src='/music/assets/logo.svg'">
+                            ${window.CoverPlaceholder?.renderImg
+                                ? window.CoverPlaceholder.renderImg({ src: window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || ''), title: song.name, width: 100, height: 100, compact: true, className: 'w-full h-full object-cover' })
+                                : `<img src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}" class="w-full h-full object-cover dynamic-logo" onerror="this.src='/music/assets/logo.svg'">`}
                         </div>
                         <div class="min-w-0 flex-1">
                             <div class="font-bold text-sm t-text-main truncate">${song.name}</div>
@@ -823,9 +830,11 @@ window.SongListManager = (function () {
                 <!-- Title & Info -->
                 <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-2.5 sm:gap-3 pr-1 sm:pr-2">
                     <div class="w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
-                        <img data-src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}" src="/music/assets/logo.svg"
-                             class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder"
-                             onerror="this.src='/music/assets/logo.svg'; this.classList.add('is-placeholder');">
+                        <img data-src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}" src="${window.CoverPlaceholder?.buildSvg ? window.CoverPlaceholder.buildSvg({ title: song.name, width: 120, height: 120, compact: true }) : '/music/assets/logo.svg'}"
+                             alt="${escapeHtml(song.name)}"
+                             data-fallback-title="${escapeHtml(song.name)}" data-fallback-w="120" data-fallback-h="120" data-fallback-compact="1"
+                             class="lazy-image w-full h-full object-cover"
+                             onerror="window.CoverPlaceholder ? window.CoverPlaceholder.applyFallback(this) : (this.src='/music/assets/logo.svg')">
                         <div class="absolute inset-0 bg-black/20 hidden group-hover:flex items-center justify-center transition-all">
                             <i class="fas fa-play text-white text-xs"></i>
                         </div>
@@ -1298,7 +1307,9 @@ window.SongListManager = (function () {
                     <div class="flex items-center gap-4 p-3 rounded-xl hover:t-bg-main transition-all cursor-pointer group"
                          onclick="window.SongListManager.selectUserPlaylist(${jsArg(item.id)})">
                         <div class="relative flex-shrink-0">
-                            <img src="${escapeHtml(item.img || '/music/assets/logo.svg')}" class="w-12 h-12 rounded-lg object-cover shadow-sm group-hover:scale-105 transition-transform">
+                            ${window.CoverPlaceholder?.renderImg
+                                ? window.CoverPlaceholder.renderImg({ src: item.img, title: item.name, width: 120, height: 120, compact: true, className: 'w-12 h-12 rounded-lg object-cover shadow-sm group-hover:scale-105 transition-transform' })
+                                : `<img src="${escapeHtml(item.img || '/music/assets/logo.svg')}" class="w-12 h-12 rounded-lg object-cover shadow-sm group-hover:scale-105 transition-transform">`}
                         </div>
                         <div class="flex-1 min-w-0">
                             <h4 class="text-sm font-bold t-text-main truncate">${escapeHtml(item.name)}</h4>

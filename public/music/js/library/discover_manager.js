@@ -657,7 +657,7 @@ window.DiscoverManager = (function () {
             row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover hover:border-emerald-500/40 transition-all cursor-pointer';
             row.innerHTML = `
                 <div class="w-11 h-11 rounded-lg overflow-hidden flex-shrink-0 border t-border-main bg-gray-200 dark:bg-gray-800">
-                    <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+                    ${renderCoverWithTextFallback(single.img || (window.getThumbnailUrl ? window.getThumbnailUrl(single) : ''), single.name, '', 160, 160, { compact: true })}
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-1 flex-wrap">
@@ -812,9 +812,7 @@ window.DiscoverManager = (function () {
             <div class="flex-shrink-0 w-full md:w-[320px] lg:w-[360px] flex justify-center">
                 <div onclick="window.DiscoverManager.openBanner(${state.bannerIndex})"
                      class="discover-banner-poster cursor-pointer rounded-2xl overflow-hidden shadow-2xl border border-white/20 bg-black/30 aspect-[16/9] md:aspect-[21/10] w-full max-w-[360px]">
-                    <img src="${esc(b.img || '/music/assets/logo.svg')}" alt="${esc(b.title)}"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover">
+                    ${renderCoverWithTextFallback(b.img, b.title, '', 360, 200, { subtitle: b.subtitle || '', badge: b.tag || SOURCE_NAMES[b.source] || '' })}
                 </div>
             </div>
         `;
@@ -1814,114 +1812,45 @@ window.DiscoverManager = (function () {
         if (moreLabel) moreLabel.textContent = `加载更多歌手（已显示 ${list.length} 位）`;
     }
 
-    const COVER_PALETTES = [
+    const COVER_PALETTES = (window.CoverPlaceholder && window.CoverPlaceholder.PALETTES) || [
         ['#059669', '#0e7490', '#34d399'],
         ['#4f46e5', '#0284c7', '#818cf8'],
         ['#7c3aed', '#c026d3', '#c084fc'],
         ['#e11d48', '#d97706', '#fb7185'],
-        ['#0d9488', '#2563eb', '#2dd4bf'],
-        ['#9333ea', '#db2777', '#f472b6'],
-        ['#2563eb', '#4338ca', '#60a5fa'],
-        ['#d97706', '#dc2626', '#fbbf24'],
     ];
 
-    function escapeXml(str) {
-        return String(str || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    function wrapCoverTitleLines(text, maxLines = 3, maxUnitsPerLine = 11) {
-        const clean = String(text || '精选').replace(/\s+/g, ' ').trim() || '精选';
-        const unitOf = ch => (ch.charCodeAt(0) > 255 ? 2 : 1.05);
-        const totalUnits = [...clean].reduce((sum, ch) => sum + unitOf(ch), 0);
-        if (totalUnits <= maxUnitsPerLine) return [clean];
-
-        const tokens = /\s/.test(clean) ? clean.split(' ') : [...clean];
-        const joiner = /\s/.test(clean) ? ' ' : '';
-        const lines = [];
-        let cur = '';
-        let curUnits = 0;
-
-        for (const tok of tokens) {
-            const tokUnits = [...tok].reduce((s, c) => s + unitOf(c), 0);
-            const sepUnits = cur && joiner ? 1 : 0;
-            if (cur && curUnits + sepUnits + tokUnits > maxUnitsPerLine) {
-                lines.push(cur);
-                if (lines.length >= maxLines) {
-                    const last = lines[maxLines - 1];
-                    lines[maxLines - 1] = last.length > 1 ? `${last.slice(0, -1)}…` : `${last}…`;
-                    return lines;
-                }
-                cur = tok;
-                curUnits = tokUnits;
-            } else {
-                cur = cur ? `${cur}${joiner}${tok}` : tok;
-                curUnits += sepUnits + tokUnits;
-            }
+    function buildCoverSvgDataUri(title, width = 300, height = 300, extra = {}) {
+        if (window.CoverPlaceholder?.buildSvg) {
+            return window.CoverPlaceholder.buildSvg({ title, width, height, ...extra });
         }
-        if (cur) lines.push(cur);
-        return lines.slice(0, maxLines);
-    }
-
-    function buildCoverSvgDataUri(title, width = 300, height = 300) {
-        const text = String(title || '精选').trim() || '精选';
-        let hash = 0;
-        for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
-        const absHash = Math.abs(hash);
-        const [c1, c2, c3] = COVER_PALETTES[absHash % COVER_PALETTES.length];
-        const lines = wrapCoverTitleLines(text, height < width ? 2 : 3, height < width ? 14 : 11);
-        const unitOf = ch => (ch.charCodeAt(0) > 255 ? 2 : 1.05);
-        const maxLineUnits = Math.max(4, ...lines.map(l => [...l].reduce((s, c) => s + unitOf(c), 0)));
-        const rawSize = Math.floor((width * 0.78) / (maxLineUnits * 0.56));
-        const maxFont = lines.length === 1 ? Math.round(height * 0.16) : Math.round(height * 0.13);
-        const fontSize = Math.max(18, Math.min(maxFont, rawSize));
-        const lineHeight = Math.round(fontSize * 1.28);
-        const startY = Math.round((height / 2) - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.34);
-
-        const cx1 = 22 + (absHash % 35);
-        const cy1 = 20 + ((absHash >> 3) % 30);
-        const cx2 = 75 + ((absHash >> 5) % 20);
-        const cy2 = 72 + ((absHash >> 7) % 22);
-
-        const tspans = lines.map((line, i) =>
-            `<tspan x="${width / 2}" y="${startY + i * lineHeight}">${escapeXml(line)}</tspan>`
-        ).join('');
-
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">` +
-            `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs>` +
-            `<rect width="${width}" height="${height}" fill="url(#g)"/>` +
-            `<circle cx="${cx1}%" cy="${cy1}%" r="${Math.round(width * 0.36)}" fill="${c3}" fill-opacity="0.18"/>` +
-            `<circle cx="${cx2}%" cy="${cy2}%" r="${Math.round(width * 0.28)}" fill="#ffffff" fill-opacity="0.10"/>` +
-            `<text text-anchor="middle" fill="#ffffff" fill-opacity="0.96" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif" font-weight="700" font-size="${fontSize}">${tspans}</text>` +
-            `</svg>`;
-        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg).replace(/[()']/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`;
+        return '/music/assets/logo.svg';
     }
 
     function applyCoverFallback(imgEl, width = 300, height = 300) {
-        if (!imgEl) return;
-        imgEl.onerror = null;
-        const title = imgEl.dataset.fallbackTitle || imgEl.alt || '精选';
-        imgEl.src = buildCoverSvgDataUri(title, width, height);
+        if (window.CoverPlaceholder?.applyFallback) {
+            window.CoverPlaceholder.applyFallback(imgEl, { width, height });
+            return;
+        }
+        if (imgEl) {
+            imgEl.onerror = null;
+            imgEl.src = '/music/assets/logo.svg';
+        }
     }
 
-    function renderCoverWithTextFallback(imgUrl, title, _textClass = '', width = 300, height = 300) {
-        const text = String(title || '精选').trim() || '精选';
-        const src = imgUrl ? String(imgUrl).trim() : '';
-        const svgUri = buildCoverSvgDataUri(text, width, height);
-        if (!src) {
-            return `<img src="${svgUri}" alt="${esc(text)}" loading="lazy"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">`;
+    function renderCoverWithTextFallback(imgUrl, title, _textClass = '', width = 300, height = 300, extra = {}) {
+        if (window.CoverPlaceholder?.renderImg) {
+            return window.CoverPlaceholder.renderImg({
+                src: imgUrl,
+                title,
+                subtitle: extra.subtitle || '',
+                badge: extra.badge || '',
+                width,
+                height,
+                compact: extra.compact,
+                className: extra.className || 'w-full h-full object-cover transition-transform duration-500 group-hover:scale-105',
+            });
         }
-        return `<img src="${esc(src)}" alt="${esc(text)}" loading="lazy"
-                     data-fallback-title="${esc(text)}"
-                     style="background-image:url('${svgUri}');background-size:cover;background-position:center;"
-                     onload="this.style.backgroundImage='none'"
-                     onerror="window.DiscoverManager?.applyCoverFallback(this, ${width}, ${height})"
-                     class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105">`;
+        return `<img src="${esc(imgUrl || '/music/assets/logo.svg')}" alt="${esc(title || '')}" loading="lazy" class="w-full h-full object-cover">`;
     }
 
     async function fetchMissingToplistPreviews(items) {
@@ -2071,7 +2000,7 @@ window.DiscoverManager = (function () {
             <div onclick="window.DiscoverManager.openPlaylist('${esc(pl.source)}', '${esc(pl.id)}', '${esc(pl.name)}')"
                  class="discover-playlist-card group ${isMobileOverview ? 'flex-shrink-0 w-36' : ''} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-square rounded-xl overflow-hidden mb-2.5 bg-gray-200 dark:bg-gray-800">
-                    ${renderCoverWithTextFallback(pl.img, pl.name, '', 300, 300)}
+                    ${renderCoverWithTextFallback(pl.img, pl.name, '', 300, 300, { subtitle: pl.author || '', badge: '歌单' })}
                     <span class="absolute top-2 left-2">${renderSourceTag(pl.source)}</span>
                     <div class="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-emerald-500 text-white shadow-lg flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all">
                         <i class="fas fa-play text-xs ml-0.5"></i>
@@ -2202,7 +2131,7 @@ window.DiscoverManager = (function () {
             <div onclick="window.DiscoverManager.openPodcast('${esc(p.name)}', '${esc(p.author || '')}', '${esc(p.source || 'wy')}')"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-44 sm:w-52'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-[16/10] rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    ${renderCoverWithTextFallback(p.img, p.name, '', 320, 200)}
+                    ${renderCoverWithTextFallback(p.img, p.name, '', 320, 200, { subtitle: p.author || p.desc || '', badge: '播客' })}
                     <span class="absolute top-1.5 left-1.5">${renderSourceTag(p.source || 'wy')}</span>
                 </div>
                 <div class="font-bold text-xs t-text-main line-clamp-2 leading-snug">${esc(p.name)}</div>
@@ -2232,7 +2161,7 @@ window.DiscoverManager = (function () {
             <div onclick="window.DiscoverManager.openPrivateContent(${idx})"
                  class="discover-playlist-card group ${isGrid ? 'w-full' : 'flex-shrink-0 w-52 sm:w-60 md:w-full'} rounded-2xl t-bg-panel border t-border-main p-2.5 hover:border-emerald-500/50 cursor-pointer">
                 <div class="relative aspect-[16/9] rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    ${renderCoverWithTextFallback(item.img, item.name, '', 360, 202)}
+                    ${renderCoverWithTextFallback(item.img, item.name, '', 360, 202, { subtitle: item.copywriter || '', badge: '独家放送' })}
                     <span class="absolute top-1.5 left-1.5 song-tag t-badge-red border-red-200 dark:border-red-500/30">独家放送</span>
                 </div>
                 <div class="font-bold text-xs t-text-main line-clamp-2 leading-snug">${esc(item.name)}</div>
