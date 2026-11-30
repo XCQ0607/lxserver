@@ -74,25 +74,99 @@ const emojis = {
 const songIdMap = new Map()
 const promises = new Map()
 
+const MUSICU_URL = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
+const MUSICU_COMM = {
+  cv: 4747474,
+  ct: 24,
+  format: 'json',
+  inCharset: 'utf-8',
+  outCharset: 'utf-8',
+  notice: 0,
+  platform: 'yqq.json',
+  needNewCode: 1,
+  uin: 0,
+}
+const MUSICU_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36 Edg/113.0.0.0',
+  referer: 'https://y.qq.com/',
+  origin: 'https://y.qq.com',
+}
+
 export default {
   _requestObj: null,
   _requestObj2: null,
+  _requestObj3: null,
   async getSongId({ songId, songmid }) {
-    if (songId) return songId
-    if (songIdMap.has(songmid)) return songIdMap.get(songmid)
-    if (promises.has(songmid)) return (await promises.get(songmid)).songId
-    const promise = getMusicInfo(songmid)
-    promises.set(promise)
-    const info = await promise
-    songIdMap.set(songmid, info.songId)
-    promises.delete(songmid)
-    return info.songId
+    if (songId !== undefined && songId !== null && songId !== '') {
+      const numericId = Number(songId)
+      if (Number.isSafeInteger(numericId) && numericId > 0) return numericId
+    }
+    const effectiveMid = songmid || (typeof songId === 'string' && !/^\d+$/.test(songId) ? songId : '')
+    if (songIdMap.has(effectiveMid)) return songIdMap.get(effectiveMid)
+    if (promises.has(effectiveMid)) return (await promises.get(effectiveMid)).songId
+    const promise = getMusicInfo(effectiveMid)
+    promises.set(effectiveMid, promise)
+    try {
+      const info = await promise
+      songIdMap.set(effectiveMid, info.songId)
+      return info.songId
+    } finally {
+      promises.delete(effectiveMid)
+    }
+  },
+  async fetchReplyMap(songId, rootCmIds) {
+    const uniqueIds = Array.from(new Set(rootCmIds.filter(Boolean)))
+    const replyMap = new Map()
+    if (!uniqueIds.length) return replyMap
+
+    if (this._requestObj3) this._requestObj3.cancelHttp()
+    const requestBody = { comm: MUSICU_COMM }
+    uniqueIds.forEach((rootCmId, idx) => {
+      requestBody[`req_${idx}`] = {
+        module: 'music.globalComment.CommentRead',
+        method: 'GetReplyCommentList',
+        param: {
+          BizType: 1,
+          BizId: String(songId),
+          RootCmId: rootCmId,
+          LastCommentSeqNo: '',
+          PageSize: 20,
+          PageNum: 0,
+          PicEnable: 1,
+        },
+      }
+    })
+
+    try {
+      this._requestObj3 = httpFetch(MUSICU_URL, {
+        method: 'POST',
+        body: requestBody,
+        headers: MUSICU_HEADERS,
+      })
+      const { body, statusCode } = await this._requestObj3.promise
+      if (statusCode != 200 || !body || body.code !== 0) return replyMap
+      uniqueIds.forEach((rootCmId, idx) => {
+        const replies = body[`req_${idx}`]?.data?.CommentList?.Comments
+        if (!Array.isArray(replies) || !replies.length) return
+        const byCmId = new Map()
+        const byUin = new Map()
+        for (const r of replies) {
+          if (r.CmId) byCmId.set(r.CmId, r)
+          if (r.EncryptUin && !byUin.has(r.EncryptUin)) byUin.set(r.EncryptUin, r)
+        }
+        replyMap.set(rootCmId, { byCmId, byUin })
+      })
+    } catch {
+      // Fallback gracefully to main comments when reply enrichment fails
+    }
+    return replyMap
   },
   async getComment(mInfo, page = 1, limit = 20) {
     if (this._requestObj) this._requestObj.cancelHttp()
+    if (this._requestObj3) this._requestObj3.cancelHttp()
     const songId = await this.getSongId(mInfo)
 
-    const _requestObj = httpFetch('http://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg', {
+    this._requestObj = httpFetch('http://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg', {
       method: 'POST',
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)',
@@ -110,14 +184,30 @@ export default {
         pagesize: limit,
       },
     })
-    const { body, statusCode } = await _requestObj.promise
+    const { body, statusCode } = await this._requestObj.promise
     if (statusCode != 200 || body.code !== 0) throw new Error('获取评论失败')
     // console.log(body, statusCode)
     const comment = body.comment
-    const total = comment.commenttotal || (comment.commentlist ? comment.commentlist.length : 0)
+    const commentList = comment.commentlist || []
+    const rootCmIds = commentList
+      .filter(item => item.rootcommentid && item.middlecommentcontent?.some((c, i) => !(i === 0 && item.avatarurl) && !c.avatarurl))
+      .map(item => item.rootcommentid)
+    if (rootCmIds.length) {
+      const replyMap = await this.fetchReplyMap(songId, rootCmIds)
+      for (const item of commentList) {
+        const entry = replyMap.get(item.rootcommentid)
+        if (!entry || !item.middlecommentcontent) continue
+        for (const c of item.middlecommentcontent) {
+          if (c.avatarurl) continue
+          const matched = entry.byCmId.get(c.subcommentid) || entry.byUin.get(c.encrypt_replyuin)
+          if (matched?.Avatar) c.avatarurl = matched.Avatar
+        }
+      }
+    }
+    const total = comment.commenttotal || commentList.length
     return {
       source: 'tx',
-      comments: this.filterNewComment(comment.commentlist),
+      comments: this.filterNewComment(commentList),
       total,
       page,
       limit,
@@ -125,41 +215,14 @@ export default {
     }
   },
   async getHotComment(mInfo, page = 1, limit = 20) {
-    // const _requestObj2 = httpFetch('http://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg', {
-    //   method: 'POST',
-    //   headers: {
-    //     'User-Agent': 'Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; WOW64; Trident/5.0)',
-    //   },
-    //   form: {
-    //     uin: '0',
-    //     format: 'json',
-    //     cid: '205360772',
-    //     reqtype: '2',
-    //     biztype: '1',
-    //     topid: songId,
-    //     cmd: '9',
-    //     needmusiccrit: '1',
-    //     pagenum: page - 1,
-    //     pagesize: limit,
-    //   },
-    // })
     if (this._requestObj2) this._requestObj2.cancelHttp()
+    if (this._requestObj3) this._requestObj3.cancelHttp()
     const songId = await this.getSongId(mInfo)
 
-    const _requestObj2 = httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+    this._requestObj2 = httpFetch(MUSICU_URL, {
       method: 'POST',
       body: {
-        comm: {
-          cv: 4747474,
-          ct: 24,
-          format: 'json',
-          inCharset: 'utf-8',
-          outCharset: 'utf-8',
-          notice: 0,
-          platform: 'yqq.json',
-          needNewCode: 1,
-          uin: 0,
-        },
+        comm: MUSICU_COMM,
         req: {
           module: 'music.globalComment.CommentRead',
           method: 'GetHotCommentList',
@@ -175,23 +238,86 @@ export default {
           },
         },
       },
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36 Edg/113.0.0.0',
-        referer: 'https://y.qq.com/',
-        origin: 'https://y.qq.com',
-      },
+      headers: MUSICU_HEADERS,
     })
-    const { body, statusCode } = await _requestObj2.promise
+    const { body, statusCode } = await this._requestObj2.promise
     // console.log('body', body)
     if (statusCode != 200 || body.code !== 0 || body.req.code !== 0) throw new Error('获取热门评论失败')
     const comment = body.req.data.CommentList
+    const comments = comment.Comments || []
+    const rootCmIds = comments
+      .filter(item => item.CmId && item.SubComments?.some(sub => !sub.Avatar))
+      .map(item => item.CmId)
+    if (rootCmIds.length) {
+      const replyMap = await this.fetchReplyMap(songId, rootCmIds)
+      for (const item of comments) {
+        const entry = replyMap.get(item.CmId)
+        if (!entry || !item.SubComments) continue
+        for (const sub of item.SubComments) {
+          const matched = entry.byCmId.get(sub.CmId) || entry.byUin.get(sub.EncryptUin)
+          if (!matched) continue
+          if (!sub.Avatar && matched.Avatar) sub.Avatar = matched.Avatar
+          if (!sub.PubTime && matched.PubTime) sub.PubTime = matched.PubTime
+          if (!sub.Location && matched.Location) sub.Location = matched.Location
+        }
+      }
+    }
     return {
       source: 'tx',
-      comments: this.filterHotComment(comment.Comments),
+      comments: this.filterHotComment(comments),
       total: comment.Total,
       page,
       limit,
       maxPage: Math.ceil(comment.Total / limit) || 1,
+    }
+  },
+  async getReplyComment(mInfo, replyId, page = 1, limit = 20) {
+    if (this._requestObj3) this._requestObj3.cancelHttp()
+    const songId = await this.getSongId(mInfo)
+
+    this._requestObj3 = httpFetch(MUSICU_URL, {
+      method: 'POST',
+      body: {
+        comm: MUSICU_COMM,
+        req: {
+          module: 'music.globalComment.CommentRead',
+          method: 'GetReplyCommentList',
+          param: {
+            BizType: 1,
+            BizId: String(songId),
+            RootCmId: replyId,
+            LastCommentSeqNo: '',
+            PageSize: Math.min(limit, 20),
+            PageNum: page - 1,
+            PicEnable: 1,
+          },
+        },
+      },
+      headers: MUSICU_HEADERS,
+    })
+    const { body, statusCode } = await this._requestObj3.promise
+    if (statusCode != 200 || body.code !== 0 || body.req?.code !== 0) throw new Error('获取回复评论失败')
+    const comment = body.req.data.CommentList || {}
+    const comments = (comment.Comments || []).map(c => ({
+      id: `sub_${c.SeqNo}_${c.CmId}`,
+      text: c.Content ? this.replaceEmoji(c.Content).replace(/\\n/g, '\n') : '',
+      time: c.PubTime ? this.formatTime(c.PubTime) : null,
+      timeStr: c.PubTime ? dateFormat2(this.formatTime(c.PubTime)) : null,
+      userName: c.Nick ?? '',
+      avatar: c.Avatar,
+      location: c.Location ? c.Location : '',
+      images: c.Pic ? [c.Pic] : [],
+      userId: c.EncryptUin,
+      likedCount: c.PraiseNum,
+    }))
+    const total = comment.Total ?? comments.length
+    return {
+      source: 'tx',
+      comments,
+      total,
+      page,
+      limit: Math.min(limit, 20),
+      maxPage: Math.ceil(total / Math.min(limit, 20)) || (comment.HasMore ? page + 1 : page),
     }
   },
   filterNewComment(rawList) {
@@ -208,6 +334,7 @@ export default {
       }
       return {
         id: `${item.rootcommentid}_${item.commentid}`,
+        replyId: item.rootcommentid,
         rootId: item.rootcommentid,
         text: item.rootcommentcontent ? this.replaceEmoji(item.rootcommentcontent).replace(/\\n/g, '\n') : '',
         time: item.rootcommentid == item.commentid ? time : null,
@@ -238,7 +365,9 @@ export default {
     return rawList.map(item => {
       return {
         id: `${item.SeqNo}_${item.CmId}`,
+        replyId: item.CmId,
         rootId: item.SeqNo,
+        replyNum: item.ReplyCnt ?? 0,
         text: item.Content ? this.replaceEmoji(item.Content).replace(/\\n/g, '\n') : '',
         time: item.PubTime ? this.formatTime(item.PubTime) : null,
         timeStr: item.PubTime ? dateFormat2(this.formatTime(item.PubTime)) : null,
@@ -257,6 +386,7 @@ export default {
               timeStr: c.PubTime ? dateFormat2(this.formatTime(c.PubTime)) : null,
               userName: c.Nick ?? '',
               avatar: c.Avatar,
+              location: c.Location ? c.Location : '',
               images: c.Pic ? [c.Pic] : [],
               userId: c.EncryptUin,
               likedCount: c.PraiseNum,
