@@ -2013,7 +2013,7 @@
                     </div>
 
                     <!-- Song List Grid -->
-                    <div id="songlist-grid" class="flex-1 overflow-y-auto px-1 pt-1 player-scroll-pb scroll-edge-fade-both custom-scrollbar">
+                    <div id="songlist-grid" class="flex-1 min-h-0 overflow-y-auto px-1 pt-1 pb-4 scroll-edge-fade-both custom-scrollbar">
                         <!-- Spotlight Hero Banner (auto-shown on home browse state) -->
                         <div id="songlist-spotlight" class="hidden mb-4 md:mb-5"></div>
                         <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 md:gap-5"
@@ -2024,26 +2024,48 @@
                                 <p class="font-bold tracking-wider">正在加载歌单...</p>
                             </div>
                         </div>
+                    </div>
 
-                        <!-- Pagination -->
-                        <div id="songlist-pagination"
-                            class="mt-6 mb-4 flex items-center justify-center gap-2 md:gap-4">
+                    <!-- Pagination (docked bottom bar matching #search-pagination-bar) -->
+                    <div id="songlist-pagination"
+                        class="-mx-2 md:-mx-6 border-t t-border-main flex items-center justify-between px-2.5 sm:px-3 md:px-6 py-1.5 sm:py-2.5 t-bg-main flex-shrink-0"
+                        style="padding-bottom: calc(0.375rem + env(safe-area-inset-bottom, 0px));">
+                        <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
                             <button onclick="window.SongListManager.goToPage(1)" id="btn-songlist-first" title="首页"
-                                class="px-2 md:px-4 py-2 t-bg-panel border t-border-main rounded-xl hover:text-emerald-500 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-2 shadow-sm font-medium">
-                                <i class="fas fa-angles-left text-xs"></i><span class="hidden md:inline">首页</span>
+                                class="text-gray-500 hover:text-emerald-600 disabled:opacity-30 disabled:pointer-events-none transition-colors text-sm flex items-center gap-1 p-1 sm:p-0">
+                                <i class="fas fa-angles-left text-[10px]"></i><span class="hidden md:inline">首页</span>
                             </button>
-                            <button onclick="changeSongListPage(-1)" id="btn-songlist-prev"
-                                class="px-2 md:px-4 py-2 t-bg-panel border t-border-main rounded-xl hover:text-emerald-500 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-2 shadow-sm font-medium">
-                                <i class="fas fa-chevron-left text-xs"></i><span class="hidden sm:inline">上一页</span>
+                            <button onclick="changeSongListPage(-1)" id="btn-songlist-prev" title="上一页"
+                                class="text-gray-500 hover:text-emerald-600 disabled:opacity-30 disabled:pointer-events-none transition-colors text-sm flex items-center gap-1 p-1 sm:p-0">
+                                <i class="fas fa-chevron-left text-[10px]"></i><span class="hidden sm:inline">上一页</span>
                             </button>
-                            <span id="songlist-page-info" class="text-sm font-mono font-bold t-text-main">第 1 页</span>
-                            <button onclick="changeSongListPage(1)" id="btn-songlist-next"
-                                class="px-2 md:px-4 py-2 t-bg-panel border t-border-main rounded-xl hover:text-emerald-500 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-2 shadow-sm font-medium">
-                                <span class="hidden sm:inline">下一页</span><i class="fas fa-chevron-right text-xs"></i>
+                        </div>
+
+                        <div class="flex flex-row items-center gap-1.5 sm:gap-4 flex-1 justify-center min-w-0 mx-1 sm:mx-2">
+                            <span id="songlist-page-info"
+                                class="text-[10px] md:text-xs t-text-muted font-mono whitespace-nowrap truncate">第 1 / 1 页</span>
+                            <div id="songlist-page-jump-container"
+                                class="flex items-center gap-1 sm:gap-1.5 bg-gray-500/5 px-1.5 sm:px-2 py-0.5 rounded-lg border t-border-main flex-shrink-0">
+                                <input id="songlist-jump-page-input" type="number" min="1"
+                                    class="w-8 sm:w-10 h-5 sm:h-6 text-[11px] sm:text-xs text-center bg-transparent focus:outline-none t-text-main"
+                                    placeholder="页" onkeydown="if(event.key==='Enter') window.SongListManager.jumpToPage()"
+                                    autocomplete="off">
+                                <span class="w-[1px] h-3 bg-gray-300 dark:bg-gray-700"></span>
+                                <button type="button" onclick="window.SongListManager.jumpToPage()"
+                                    class="text-[10px] font-bold text-emerald-600 hover:text-emerald-500 transition-colors whitespace-nowrap">
+                                    跳转
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+                            <button onclick="changeSongListPage(1)" id="btn-songlist-next" title="下一页"
+                                class="text-gray-500 hover:text-emerald-600 disabled:opacity-30 disabled:pointer-events-none transition-colors text-sm flex items-center gap-1 p-1 sm:p-0">
+                                <span class="hidden sm:inline">下一页</span><i class="fas fa-chevron-right text-[10px]"></i>
                             </button>
                             <button onclick="window.SongListManager.goToPage('last')" id="btn-songlist-last" title="末页"
-                                class="px-2 md:px-4 py-2 t-bg-panel border t-border-main rounded-xl hover:text-emerald-500 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-2 shadow-sm font-medium">
-                                <span class="hidden md:inline">末页</span><i class="fas fa-angles-right text-xs"></i>
+                                class="text-gray-500 hover:text-emerald-600 disabled:opacity-30 disabled:pointer-events-none transition-colors text-sm flex items-center gap-1 p-1 sm:p-0">
+                                <span class="hidden md:inline">末页</span><i class="fas fa-angles-right text-[10px]"></i>
                             </button>
                         </div>
                     </div>

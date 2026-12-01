@@ -337,10 +337,13 @@ function scrollToSearchResultsTop() {
 
 function updatePaginationInfo(start, end, total, current, totalPages) {
     const pagedNetwork = typeof isPagedNetworkResult === 'function' && isPagedNetworkResult(window.viewingPlaylist);
+    const showAll = typeof settings !== 'undefined' && settings && settings.itemsPerPage === 'all';
     const infoEl = document.getElementById('pagination-info');
     if (infoEl) {
         if (total === 0) {
             infoEl.textContent = '无结果';
+        } else if (showAll) {
+            infoEl.textContent = `已加载 ${total} ${pagedNetwork ? '首' : '条'}（全部显示）`;
         } else {
             // 显示 第 X / 共 Y 页 (Z 条)
             infoEl.textContent = pagedNetwork ? `第 ${current || 1} / 已加载 ${totalPages || 1} 页 (${total} 首)` : `第 ${current || 1} /  ${totalPages || 1} 页 (${total} 条)`;
@@ -363,17 +366,54 @@ function updatePaginationInfo(start, end, total, current, totalPages) {
     const isNetwork = window.currentSearchScope === 'network';
     const firstBtn = document.getElementById('search-btn-first');
     const prevBtn = document.getElementById('search-btn-prev');
+    const jumpContainer = document.getElementById('page-jump-container');
     const nextBtn = document.getElementById('search-btn-next');
     const lastBtn = document.getElementById('search-btn-last');
-    if (firstBtn) firstBtn.disabled = pageNum <= 1;
-    if (prevBtn) prevBtn.disabled = pageNum <= 1;
     // 歌手/专辑搜索还能向后端追加下一页，下一页按钮要一直可用；歌曲搜索已一次取回，末页就禁用
     const canLoadSongs = pagedNetwork && window.networkSongSearch.state.providers.some(p => !p.done);
     const busy = pagedNetwork && (window.networkSongSearch.state.loading || window.networkSongSearch.navigating);
     const canAppendFromServer = isNetwork && (window.serverPagedSearch !== false || canLoadSongs);
-    if (nextBtn) nextBtn.disabled = busy || (pageNum >= pageCount && !canAppendFromServer);
-    if (lastBtn) lastBtn.disabled = pageNum >= pageCount;
-    if (lastBtn) lastBtn.title = pagedNetwork ? '已加载结果的末页' : '末页';
+
+    if (showAll) {
+        if (firstBtn) firstBtn.classList?.add('hidden');
+        if (prevBtn) prevBtn.classList?.add('hidden');
+        if (jumpContainer) jumpContainer.classList?.add('hidden');
+        if (lastBtn) lastBtn.classList?.add('hidden');
+        if (nextBtn) {
+            if (!isNetwork) {
+                nextBtn.classList?.add('hidden');
+            } else {
+                nextBtn.classList?.remove('hidden');
+                nextBtn.disabled = busy || !canAppendFromServer;
+                nextBtn.innerHTML = busy
+                    ? '<i class="fas fa-spinner fa-spin text-[10px]"></i><span>正在加载…</span>'
+                    : canAppendFromServer
+                        ? '<span>加载更多</span><i class="fas fa-chevron-down text-[10px]"></i>'
+                        : '<span>已加载全部可用结果</span>';
+            }
+        }
+        return;
+    }
+
+    if (firstBtn) {
+        firstBtn.classList?.remove('hidden');
+        firstBtn.disabled = pageNum <= 1;
+    }
+    if (prevBtn) {
+        prevBtn.classList?.remove('hidden');
+        prevBtn.disabled = pageNum <= 1;
+    }
+    if (jumpContainer) jumpContainer.classList?.remove('hidden');
+    if (nextBtn) {
+        nextBtn.classList?.remove('hidden');
+        nextBtn.innerHTML = '<span class="hidden sm:inline">下一页</span><i class="fas fa-chevron-right text-[10px]"></i>';
+        nextBtn.disabled = busy || (pageNum >= pageCount && !canAppendFromServer);
+    }
+    if (lastBtn) {
+        lastBtn.classList?.remove('hidden');
+        lastBtn.disabled = pageNum >= pageCount;
+        lastBtn.title = pagedNetwork ? '已加载结果的末页' : '末页';
+    }
 }
 
 function goToResultPage(page) {
@@ -417,14 +457,23 @@ async function nextPage() {
             btn.disabled = true;
         }
 
+        const showAll = typeof settings !== 'undefined' && settings && settings.itemsPerPage === 'all';
+        const resultsEl = document.getElementById('search-results');
+        const prevScrollTop = resultsEl ? resultsEl.scrollTop : 0;
+
         try {
-            // 翻页时也让列表回到顶端，虽然是追加模式，但因为是用户主动点击下一页，体感上是进入新内容
-            scrollToSearchResultsTop();
+            if (!showAll) {
+                // 翻页时也让列表回到顶端，虽然是追加模式，但因为是用户主动点击下一页，体感上是进入新内容
+                scrollToSearchResultsTop();
+            }
 
             const nextNetPage = (window.currentNetworkPage || 1) + 1;
             await window.doSearch(nextNetPage, true);
+            if (showAll && resultsEl) {
+                resultsEl.scrollTop = prevScrollTop;
+            }
         } finally {
-            if (btn) {
+            if (btn && !showAll) {
                 btn.innerHTML = oldHtml;
                 btn.disabled = false;
             }
@@ -479,6 +528,7 @@ function changeItemsPerPage(value) {
 
     const activeView = (function () {
         if (document.getElementById('songlist-detail-view') && !document.getElementById('songlist-detail-view').classList.contains('hidden')) return 'collection';
+        if (document.getElementById('view-songlist') && !document.getElementById('view-songlist').classList.contains('hidden')) return 'songlist';
         if (document.getElementById('view-leaderboard') && !document.getElementById('view-leaderboard').classList.contains('hidden')) return 'leaderboard';
         return 'search';
     })();
@@ -488,7 +538,12 @@ function changeItemsPerPage(value) {
         window.LeaderboardManager.renderSongs();
     } else if (activeView === 'collection' && window.SongListManager) {
         window.SongListManager.renderCurrentList();
-    } else {
+    } else if (activeView === 'songlist' && window.SongListManager) {
+        const searchInput = document.getElementById('songlist-search-input');
+        if (searchInput && searchInput.value.trim()) {
+            window.SongListManager.search(1);
+        }
+    } else if (window.viewingPlaylist || typeof viewingPlaylist !== 'undefined') {
         renderResults(window.viewingPlaylist || viewingPlaylist);
     }
 }

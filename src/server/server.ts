@@ -8200,7 +8200,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/songList/search' && req.method === 'GET') {
         const source = urlObj.searchParams.get('source') || 'wy'
         const text = urlObj.searchParams.get('text')
-        const page = parseInt(urlObj.searchParams.get('page') || '1')
+        const page = Math.max(1, parseInt(urlObj.searchParams.get('page') || '1') || 1)
+        const rawLimit = parseInt(urlObj.searchParams.get('limit') || '20') || 20
+        const limit = Math.min(100, Math.max(1, rawLimit))
         if (!text) {
           res.writeHead(400)
           res.end('Missing text')
@@ -8210,7 +8212,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           if (!musicSdk[source] || !musicSdk[source].songList) {
             throw new Error(`Source ${source} does not support songList`)
           }
-          const result = await musicSdk[source].songList.search(text, page)
+          const result = await musicSdk[source].songList.search(text, page, limit)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(result))
         } catch (err: any) {

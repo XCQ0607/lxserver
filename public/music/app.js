@@ -2624,17 +2624,20 @@ function isPagedNetworkResult(list) {
 function renderNetworkSearchFooter(visible) {
     const footer = document.getElementById('network-search-more');
     if (!footer) return;
-    footer.classList.toggle('hidden', !visible);
+    const showAll = typeof settings !== 'undefined' && settings && settings.itemsPerPage === 'all';
+    footer.classList.toggle('hidden', !visible || showAll);
     if (!visible) return;
     const state = window.networkSongSearch.state;
     const remaining = state.providers.filter(provider => !provider.done);
     const failed = state.providers.filter(provider => provider.error);
-    const info = document.getElementById('network-search-count');
-    if (info) info.textContent = `已加载 ${state.list.length} 首` + (failed.length ? ` · ${failed.map(p => getSourceName(p.source)).join('、')}暂未加载成功` : '');
-    const button = document.getElementById('network-search-load-more');
-    if (button) {
-        button.disabled = state.loading || window.networkSongSearch.navigating || !remaining.length;
-        button.textContent = state.loading ? '正在加载…' : !remaining.length ? '已加载全部可用结果' : failed.length ? '加载更多 / 重试失败音源' : '加载更多';
+    if (!showAll) {
+        const info = document.getElementById('network-search-count');
+        if (info) info.textContent = `已加载 ${state.list.length} 首` + (failed.length ? ` · ${failed.map(p => getSourceName(p.source)).join('、')}暂未加载成功` : '');
+        const button = document.getElementById('network-search-load-more');
+        if (button) {
+            button.disabled = state.loading || window.networkSongSearch.navigating || !remaining.length;
+            button.textContent = state.loading ? '正在加载…' : !remaining.length ? '已加载全部可用结果' : failed.length ? '加载更多 / 重试失败音源' : '加载更多';
+        }
     }
     footer.setAttribute('aria-busy', String(state.loading));
     if (state.loading || window.networkSongSearch.navigating) {
@@ -2711,6 +2714,8 @@ window.goToNetworkResultPage = async function (page) {
     const originPage = currentPage;
     const current = () => window.networkSongSearch === search && isPagedNetworkResult(window.viewingPlaylist);
     search.navigating = true;
+    const container = typeof document !== 'undefined' ? document.getElementById('search-results') : null;
+    const savedScrollTop = container ? container.scrollTop : 0;
     try {
         // Fill a partial page before moving onto it, so newly fetched rows are
         // not silently skipped between the old last page and the next one.
@@ -2722,12 +2727,21 @@ window.goToNetworkResultPage = async function (page) {
             if (showAll || search.state.list.length === before || displayCount() === beforeDisplay || search.state.providers.some(p => p.error)) break;
         }
         if (!current()) return;
-        const maxPage = showAll ? 1 : Math.max(1, Math.ceil(displayCount() / size));
-        goToResultPage(Math.min(target, maxPage));
+        if (showAll) {
+            currentPage = 1;
+            window.currentPage = 1;
+            if (window.savedNetworkSearchState && window.currentSearchScope === 'network') {
+                window.savedNetworkSearchState.page = 1;
+            }
+        } else {
+            const maxPage = Math.max(1, Math.ceil(displayCount() / size));
+            goToResultPage(Math.min(target, maxPage));
+        }
     } finally {
         search.navigating = false;
         if (current()) {
             renderResults(search.state.list);
+            if (showAll && container) container.scrollTop = savedScrollTop;
             renderNetworkSearchFooter(true);
         }
     }
@@ -5944,6 +5958,9 @@ function getImgUrl(item) {
 
     // 协议自动补全与 HTTPS 升级（防止 mixed-content 与移动端/车机下载阻断）
     if (typeof rawUrl === 'string') {
+        if (/\{size\}|%7Bsize%7D/i.test(rawUrl)) {
+            rawUrl = rawUrl.replace(/\{size\}|%7Bsize%7D/gi, '400');
+        }
         if (rawUrl.startsWith('//')) {
             rawUrl = (window.location ? window.location.protocol : 'https:') + rawUrl;
         } else if (rawUrl.startsWith('http://') && window.location && window.location.protocol === 'https:') {

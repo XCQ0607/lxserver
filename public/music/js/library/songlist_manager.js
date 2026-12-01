@@ -19,7 +19,11 @@ window.SongListManager = (function () {
         limit: 30,
         list: [],
         tags: [],
-        hotTags: []
+        hotTags: [],
+        isSearch: false,
+        searchText: '',
+        searchTotalPages: 0,
+        searchSourceTotals: {}
     };
 
     let detailState = {
@@ -235,6 +239,10 @@ window.SongListManager = (function () {
             activeSearchAbortController.abort();
             activeSearchAbortController = null;
         }
+        currentState.isSearch = false;
+        currentState.searchText = '';
+        currentState.searchTotalPages = 0;
+        currentState.searchSourceTotals = {};
         setSongListSearchStatus('', false);
         const pagination = document.getElementById('songlist-pagination');
         if (pagination) pagination.classList.remove('hidden');
@@ -942,14 +950,100 @@ window.SongListManager = (function () {
         });
     }
 
-    function updatePaginationUI() {
+    function isShowAllMode() {
+        return typeof settings !== 'undefined' && settings && settings.itemsPerPage === 'all';
+    }
 
-        const totalPages = Math.max(1, Math.ceil((currentState.total || currentState.list.length) / currentState.limit));
-        document.getElementById('songlist-page-info').innerText = `第 ${currentState.page} / ${totalPages} 页`;
-        document.getElementById('btn-songlist-first').disabled = currentState.page <= 1;
-        document.getElementById('btn-songlist-prev').disabled = currentState.page <= 1;
-        document.getElementById('btn-songlist-next').disabled = currentState.page >= totalPages;
-        document.getElementById('btn-songlist-last').disabled = currentState.page >= totalPages;
+    function getConfiguredItemsPerPage() {
+        const raw = typeof settings !== 'undefined' && settings ? settings.itemsPerPage : null;
+        if (raw === 'all') return 50;
+        const parsed = parseInt(raw, 10);
+        return Number.isFinite(parsed) && parsed > 0 ? Math.min(100, parsed) : 20;
+    }
+
+    function mergeUniqueSongLists(existingList, newItems, fallbackSource) {
+        const seen = new Set(existingList.map(item => `${item.source || fallbackSource || ''}:${item.id}`));
+        const merged = existingList.slice();
+        for (const item of newItems) {
+            const key = `${item.source || fallbackSource || ''}:${item.id}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                merged.push(item);
+            }
+        }
+        return merged;
+    }
+
+    function getTotalPages() {
+        if (currentState.isSearch && currentState.source === 'all' && currentState.searchTotalPages > 0) {
+            return currentState.searchTotalPages;
+        }
+        return Math.max(1, Math.ceil((currentState.total || currentState.list.length) / currentState.limit));
+    }
+
+    function updatePaginationUI(loadingMore = false) {
+        const totalPages = getTotalPages();
+        const totalCount = currentState.total || currentState.list.length;
+        const showAll = isShowAllMode();
+        const firstBtn = document.getElementById('btn-songlist-first');
+        const prevBtn = document.getElementById('btn-songlist-prev');
+        const jumpContainer = document.getElementById('songlist-page-jump-container');
+        const nextBtn = document.getElementById('btn-songlist-next');
+        const lastBtn = document.getElementById('btn-songlist-last');
+        const pageInfoEl = document.getElementById('songlist-page-info');
+
+        if (showAll) {
+            if (firstBtn) firstBtn.classList?.add('hidden');
+            if (prevBtn) prevBtn.classList?.add('hidden');
+            if (jumpContainer) jumpContainer.classList?.add('hidden');
+            if (lastBtn) lastBtn.classList?.add('hidden');
+            if (pageInfoEl) {
+                const loadedCount = currentState.list.length;
+                pageInfoEl.innerText = totalCount > loadedCount
+                    ? `已加载 ${loadedCount} / ${totalCount} 个（全部显示）`
+                    : `已加载 ${loadedCount} 个（全部显示）`;
+            }
+            if (nextBtn) {
+                const hasMore = currentState.page < totalPages;
+                nextBtn.classList?.remove('hidden');
+                nextBtn.disabled = loadingMore || !hasMore;
+                nextBtn.innerHTML = loadingMore
+                    ? '<i class="fas fa-spinner fa-spin text-[10px]"></i><span>正在加载…</span>'
+                    : hasMore
+                        ? '<span>加载更多</span><i class="fas fa-chevron-down text-[10px]"></i>'
+                        : '<span>已加载全部可用结果</span>';
+            }
+            return;
+        }
+
+        if (firstBtn) {
+            firstBtn.classList?.remove('hidden');
+            firstBtn.disabled = currentState.page <= 1;
+        }
+        if (prevBtn) {
+            prevBtn.classList?.remove('hidden');
+            prevBtn.disabled = currentState.page <= 1;
+        }
+        if (jumpContainer) jumpContainer.classList?.remove('hidden');
+        if (pageInfoEl) {
+            pageInfoEl.innerText = totalCount > 0
+                ? `第 ${currentState.page} / ${totalPages} 页 (${totalCount} 个)`
+                : `第 ${currentState.page} / ${totalPages} 页`;
+        }
+        const jumpInput = document.getElementById('songlist-jump-page-input');
+        if (jumpInput) {
+            jumpInput.max = String(totalPages);
+            jumpInput.value = String(currentState.page);
+        }
+        if (nextBtn) {
+            nextBtn.classList?.remove('hidden');
+            nextBtn.innerHTML = '<span class="hidden sm:inline">下一页</span><i class="fas fa-chevron-right text-[10px]"></i>';
+            nextBtn.disabled = currentState.page >= totalPages;
+        }
+        if (lastBtn) {
+            lastBtn.classList?.remove('hidden');
+            lastBtn.disabled = currentState.page >= totalPages;
+        }
     }
 
     // --- Public Methods ---
@@ -988,14 +1082,33 @@ window.SongListManager = (function () {
             loadList(1);
         },
         changePage: function (delta) {
-            this.goToPage(currentState.page + delta);
+            return this.goToPage(currentState.page + delta);
         },
         goToPage: function (page) {
-            const totalPages = Math.max(1, Math.ceil((currentState.total || currentState.list.length) / currentState.limit));
+            const totalPages = getTotalPages();
             const target = page === 'last' ? totalPages : Math.min(totalPages, Math.max(1, Number(page) || 1));
             if (target === currentState.page) return;
-            loadList(target);
-            document.getElementById('songlist-grid').scrollTo({ top: 0, behavior: 'smooth' });
+            const showAll = isShowAllMode();
+            if (!showAll) {
+                document.getElementById('songlist-grid')?.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            if (currentState.isSearch && currentState.searchText) {
+                return this.search(target, showAll && target > currentState.page);
+            }
+            return loadList(target);
+        },
+        jumpToPage: function () {
+            const input = document.getElementById('songlist-jump-page-input');
+            if (!input) return;
+            const totalPages = getTotalPages();
+            const raw = parseInt(input.value, 10);
+            if (!Number.isFinite(raw) || raw < 1) {
+                input.value = String(currentState.page);
+                return;
+            }
+            const target = Math.min(totalPages, Math.max(1, raw));
+            input.value = String(target);
+            return this.goToPage(target);
         },
         openDetail: function (id, source) {
             if (window.ListSearch) window.ListSearch.resetState();
@@ -1065,11 +1178,27 @@ window.SongListManager = (function () {
         },
         cancelSearch: cancelSearch,
         returnHome: returnHome,
-        search: async function () {
+        search: async function (page = 1, append = false) {
             const text = document.getElementById('songlist-search-input')?.value.trim() || '';
             if (!text) {
                 // 搜索框为空时不进行任何操作，不回到主页
                 return;
+            }
+
+            const targetPage = Math.max(1, parseInt(page, 10) || 1);
+            const isSameSearch = currentState.isSearch && currentState.searchText === text;
+            const shouldAppend = Boolean(append && isSameSearch && targetPage > 1);
+            const previousList = shouldAppend ? currentState.list.slice() : [];
+            const gridEl = document.getElementById('songlist-grid');
+            const savedScrollTop = shouldAppend && gridEl ? gridEl.scrollTop : 0;
+
+            currentState.isSearch = true;
+            currentState.searchText = text;
+            currentState.page = targetPage;
+            if (!isSameSearch) {
+                currentState.total = 0;
+                currentState.searchTotalPages = 0;
+                currentState.searchSourceTotals = {};
             }
 
             if (activeSearchAbortController) {
@@ -1080,14 +1209,18 @@ window.SongListManager = (function () {
             const isCurrent = () => activeSearchAbortController === currentController && !currentController.signal.aborted;
 
             const container = document.getElementById('songlist-container');
-            container.innerHTML = '<div class="col-span-full py-20 text-center t-text-muted"><i class="fas fa-spinner fa-spin text-4xl mb-4 text-emerald-500"></i><p>正在搜索歌单...</p></div>';
-
             const pagination = document.getElementById('songlist-pagination');
-            if (pagination) pagination.classList.add('hidden');
+            if (!shouldAppend) {
+                container.innerHTML = '<div class="col-span-full py-20 text-center t-text-muted"><i class="fas fa-spinner fa-spin text-4xl mb-4 text-emerald-500"></i><p>正在搜索歌单...</p></div>';
+                if (pagination) pagination.classList.add('hidden');
+            } else {
+                updatePaginationUI(true);
+            }
 
             const source = currentState.source;
             const sources = ['wy', 'tx', 'kg', 'kw', 'mg'];
             const sourceName = typeof getSourceName === 'function' ? getSourceName(source) : source;
+            const perPage = getConfiguredItemsPerPage();
 
             if (source === 'all') {
                 setSongListSearchStatus(`已完成 0/${sources.length} 个音源，找到 0 条结果`, true);
@@ -1110,7 +1243,7 @@ window.SongListManager = (function () {
 
                             let data;
                             try {
-                                const res = await fetch(`${API_BASE}/songList/search?source=${s}&text=${encodeURIComponent(text)}&page=1`, {
+                                const res = await fetch(`${API_BASE}/songList/search?source=${s}&text=${encodeURIComponent(text)}&page=${targetPage}&limit=${perPage}`, {
                                     signal: subController.signal
                                 });
                                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1122,8 +1255,16 @@ window.SongListManager = (function () {
 
                             const items = Array.isArray(data) ? data : (data && Array.isArray(data.list) ? data.list : null);
                             if (!items) throw new Error('音源返回数据异常');
+                            const sourceLimit = Number(data && data.limit) || perPage;
+                            const reportedSourceTotal = Number(data && data.total) || 0;
+                            const prevSourceInfo = currentState.searchSourceTotals[s];
+                            const sourceTotal = reportedSourceTotal > 0
+                                ? reportedSourceTotal
+                                : (isSameSearch && prevSourceInfo ? prevSourceInfo.total : items.length);
+                            currentState.searchSourceTotals[s] = { total: sourceTotal, limit: sourceLimit };
+
                             const tagged = items.map(item => ({ ...item, source: s }));
-                            if (isCurrent() && tagged.length > 0) {
+                            if (!shouldAppend && isCurrent() && tagged.length > 0) {
                                 partial.push(...tagged);
                                 currentState.list = typeof window.sortSearchResults === 'function'
                                     ? window.sortSearchResults(partial, text, false)
@@ -1151,13 +1292,23 @@ window.SongListManager = (function () {
                     }
 
                     const flatList = results.flat();
-                    if (typeof window.sortSearchResults === 'function') {
-                        currentState.list = window.sortSearchResults(flatList, text, false);
-                    } else {
-                        currentState.list = flatList;
-                    }
-                    currentState.total = currentState.list.length;
+                    const sortedBatch = typeof window.sortSearchResults === 'function'
+                        ? window.sortSearchResults(flatList, text, false)
+                        : flatList;
+                    currentState.list = shouldAppend
+                        ? mergeUniqueSongLists(previousList, sortedBatch)
+                        : sortedBatch;
+                    const sourceEntries = Object.values(currentState.searchSourceTotals);
+                    const sumTotal = sourceEntries.reduce((acc, entry) => acc + (entry.total || 0), 0);
+                    const maxPages = sourceEntries.reduce((max, entry) => {
+                        const pages = Math.max(1, Math.ceil((entry.total || 0) / (entry.limit || perPage)));
+                        return Math.max(max, pages);
+                    }, 1);
+                    currentState.limit = perPage;
+                    currentState.total = sumTotal || currentState.list.length;
+                    currentState.searchTotalPages = maxPages;
                     renderList();
+                    if (shouldAppend && gridEl) gridEl.scrollTop = savedScrollTop;
 
                     const totalCount = currentState.total;
                     const successCount = sources.length - failures.length;
@@ -1178,7 +1329,7 @@ window.SongListManager = (function () {
 
                     let data;
                     try {
-                        const url = `${API_BASE}/songList/search?source=${source}&text=${encodeURIComponent(text)}&page=1`;
+                        const url = `${API_BASE}/songList/search?source=${source}&text=${encodeURIComponent(text)}&page=${targetPage}&limit=${perPage}`;
                         const res = await fetch(url, { signal: subController.signal });
                         if (!res.ok) throw new Error(`HTTP ${res.status}`);
                         data = await res.json();
@@ -1188,12 +1339,22 @@ window.SongListManager = (function () {
                     }
 
                     if (!isCurrent()) return;
-                    currentState.list = data.list || [];
-                    currentState.total = data.total || currentState.list.length;
+                    const nextItems = (data.list || []).map(item => ({ ...item, source: item.source || source }));
+                    currentState.list = shouldAppend
+                        ? mergeUniqueSongLists(previousList, nextItems, source)
+                        : nextItems;
+                    currentState.limit = Number(data.limit) || perPage;
+                    const reportedTotal = Number(data.total) || 0;
+                    currentState.total = reportedTotal > 0
+                        ? reportedTotal
+                        : (isSameSearch && currentState.total > 0 ? currentState.total : currentState.list.length);
+                    currentState.searchTotalPages = 0;
                     renderList();
+                    if (shouldAppend && gridEl) gridEl.scrollTop = savedScrollTop;
                     setSongListSearchStatus(`找到 ${currentState.total} 条结果`, false);
                 }
-                if (pagination) pagination.classList.add('hidden');
+                updatePaginationUI();
+                if (pagination) pagination.classList.toggle('hidden', currentState.list.length === 0);
             } catch (e) {
                 if (!isCurrent()) return;
                 console.error('[SongList] Search failed:', e);
@@ -1204,7 +1365,7 @@ window.SongListManager = (function () {
                         ? window.renderErrorState({
                             title: '搜索歌单失败',
                             subtitle: '请检查网络连接或稍后重试',
-                            retryOnClick: 'window.SongListManager.search()',
+                            retryOnClick: `window.SongListManager.search(${targetPage})`,
                             wrapperClass: 'col-span-full py-16'
                         })
                         : `<div class="col-span-full py-20 text-center text-red-500">搜索失败: ${escapeHtml(e.message)}</div>`;
@@ -1493,7 +1654,11 @@ window.SongListManager = (function () {
         },
         toggleViewMode,
         retryList: function () {
-            loadList(currentState.page);
+            if (currentState.isSearch && currentState.searchText) {
+                this.search(currentState.page);
+            } else {
+                loadList(currentState.page);
+            }
         },
         retryDetail: function () {
             if (detailState.id) {
