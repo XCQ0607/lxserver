@@ -49,6 +49,9 @@ function playlistFixture() {
             listeners.get('scroll')?.({ currentTarget: scroller });
             frames.splice(0).forEach(callback => callback());
         },
+        touch(event, ...identifiers) {
+            listeners.get(event)?.({ currentTarget: scroller, changedTouches: identifiers.map(identifier => ({ identifier })) });
+        },
         settle() {
             const pending = [...timers.values()];
             timers.clear();
@@ -84,4 +87,26 @@ test('returning to the top or closing the playlist cancels a pending collapse', 
     playlist.close();
     playlist.settle();
     assert.equal(playlist.compact(), false);
+});
+
+test('a pause during a touch swipe does not collapse the intro before release and scroll settles', () => {
+    const playlist = playlistFixture();
+    playlist.touch('touchstart', 1, 2);
+    playlist.scroll(100);
+    playlist.settle();
+    assert.equal(playlist.compact(), false);
+    assert.equal(playlist.scroller.scrollTop, 100);
+
+    playlist.touch('touchend', 1);
+    playlist.settle();
+    assert.equal(playlist.compact(), false);
+
+    playlist.touch('touchcancel', 2);
+    playlist.scroller.scrollTop = 140;
+    playlist.settle();
+    assert.equal(playlist.compact(), false);
+    playlist.scroll(140);
+    playlist.settle();
+    assert.equal(playlist.compact(), true);
+    assert.equal(playlist.scroller.scrollTop, 8);
 });

@@ -1721,6 +1721,7 @@ function formatPlayCount(count) {
 let slScrollRaf = null;
 let slMiniBarHideTimeout = null;
 let slMobileMinimizeTimeout = null;
+const slActivePlaylistTouches = new Set();
 const songListPageScroll = window.matchMedia('(max-width: 1024px)');
 const mobilePlaylistCollapseThreshold = 35;
 const mobilePlaylistTopInset = 8; // Keep in sync with the scroll-back space in app.css.
@@ -1759,18 +1760,40 @@ function handleSongListScrollEvent(event) {
         if (scroller !== getSongListDetailScroller()) return;
         const scrollTop = scroller.scrollTop;
         if (songListPageScroll.matches) {
-            clearTimeout(slMobileMinimizeTimeout);
             if (document.getElementById('sl-mini-bar')?.classList.contains('sl-mini-scroll')) {
                 if (scrollTop <= 1) updateMobileSongListMiniBar();
-            } else if (scrollTop > mobilePlaylistCollapseThreshold) {
-                // Let the first swipe finish before moving to the first song.
-                slMobileMinimizeTimeout = setTimeout(() => updateMobileSongListMiniBar(scroller.scrollTop), 120);
+            } else {
+                scheduleMobilePlaylistMinimize(scroller);
             }
             return;
         }
         updateSlMiniExpandButton(scrollTop);
         if (scrollTop > 35) collapseSongListDetailHeader();
     });
+}
+
+function scheduleMobilePlaylistMinimize(scroller) {
+    clearTimeout(slMobileMinimizeTimeout);
+    const scrollTop = scroller.scrollTop;
+    if (slActivePlaylistTouches.size || !songListPageScroll.matches ||
+        scrollTop <= mobilePlaylistCollapseThreshold ||
+        document.getElementById('sl-mini-bar')?.classList.contains('sl-mini-scroll')) return;
+
+    slMobileMinimizeTimeout = setTimeout(() => {
+        if (!slActivePlaylistTouches.size && scroller.scrollTop === scrollTop) {
+            updateMobileSongListMiniBar(scrollTop);
+        }
+    }, 120);
+}
+
+function handleSongListTouchStart(event) {
+    for (const touch of Array.from(event.changedTouches)) slActivePlaylistTouches.add(touch.identifier);
+    clearTimeout(slMobileMinimizeTimeout);
+}
+
+function handleSongListTouchEnd(event) {
+    for (const touch of Array.from(event.changedTouches)) slActivePlaylistTouches.delete(touch.identifier);
+    scheduleMobilePlaylistMinimize(event.currentTarget);
 }
 
 function updateMobileSongListMiniBar(scrollTop = 0) {
@@ -1871,6 +1894,10 @@ function initSongListScrollListener() {
     for (const id of ['sl-detail-scroll', 'sl-detail-list']) {
         document.getElementById(id)?.addEventListener('scroll', handleSongListScrollEvent, { passive: true });
     }
+    const scroller = document.getElementById('sl-detail-scroll');
+    scroller?.addEventListener('touchstart', handleSongListTouchStart, { passive: true });
+    scroller?.addEventListener('touchend', handleSongListTouchEnd, { passive: true });
+    scroller?.addEventListener('touchcancel', handleSongListTouchEnd, { passive: true });
     songListPageScroll.addEventListener('change', resetMobileSongListMiniBar);
 }
 
@@ -1881,6 +1908,7 @@ function resetMobileSongListMiniBar() {
 
 function removeSongListScrollListener() {
     clearTimeout(slMobileMinimizeTimeout);
+    slActivePlaylistTouches.clear();
     if (slMiniBarHideTimeout) {
         clearTimeout(slMiniBarHideTimeout);
         slMiniBarHideTimeout = null;
@@ -1892,6 +1920,10 @@ function removeSongListScrollListener() {
     for (const id of ['sl-detail-scroll', 'sl-detail-list']) {
         document.getElementById(id)?.removeEventListener('scroll', handleSongListScrollEvent);
     }
+    const scroller = document.getElementById('sl-detail-scroll');
+    scroller?.removeEventListener('touchstart', handleSongListTouchStart);
+    scroller?.removeEventListener('touchend', handleSongListTouchEnd);
+    scroller?.removeEventListener('touchcancel', handleSongListTouchEnd);
     songListPageScroll.removeEventListener('change', resetMobileSongListMiniBar);
     const miniBar = document.getElementById('sl-mini-bar');
     if (miniBar) {
