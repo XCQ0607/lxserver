@@ -17070,6 +17070,9 @@ async function handleUrlImport() {
                     showError(result.message || '已禁用VM');
                     return;
                 }
+                if (!retryResp.ok || result.success === false) {
+                    throw new Error(result.error || `HTTP ${retryResp.status}`);
+                }
             } else {
                 showInfo('已取消导入');
                 return;
