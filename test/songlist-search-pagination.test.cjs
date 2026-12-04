@@ -50,6 +50,7 @@ function setupSongListManager(fetchImpl, settingsObj = { itemsPerPage: 20 }) {
 
     const storage = new Map([['songlist-source', 'tx']]);
     const windowObj = {
+        matchMedia: () => ({ matches: false }),
         localStorage: {
             getItem: k => storage.get(k) ?? null,
             setItem: (k, v) => storage.set(k, String(v))
