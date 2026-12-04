@@ -17013,13 +17013,15 @@ async function handleUrlImport() {
         const adminPass = localStorage.getItem('lx_admin_password');
         if (adminPass) headers['x-frontend-auth'] = adminPass;
 
+        const filename = url.split('/').pop().split('?')[0] || '';
+
         // 从服务器代理下载
         const response = await fetch(`/api/custom-source/import`, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify({
                 url,
-                filename: url.split('/').pop().split('?')[0] || '',
+                filename,
                 username: username
             })
         });
@@ -17067,6 +17069,9 @@ async function handleUrlImport() {
                 if (result.disabledVM) {
                     showError(result.message || '已禁用VM');
                     return;
+                }
+                if (!retryResp.ok || result.success === false) {
+                    throw new Error(result.error || `HTTP ${retryResp.status}`);
                 }
             } else {
                 showInfo('已取消导入');
