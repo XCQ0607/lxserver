@@ -2138,13 +2138,13 @@
                         </div>
 
                         <!-- Detail Content -->
-                        <div class="flex-1 flex flex-col overflow-hidden">
+                        <div id="sl-detail-scroll" class="flex-1 flex flex-col overflow-hidden">
                             <!-- Info Section (Hero Card / 大窗) -->
                             <div id="sl-detail-header"
                                 class="flex-shrink-0 transition-all duration-300 ease-in-out max-h-[1000px]">
                                 <div class="relative p-6 md:p-8 t-bg-panel/50 border-b t-border-main overflow-hidden group/header">
                                     <!-- Ambient top-right glow -->
-                                    <div class="absolute -right-12 -top-12 w-52 h-52 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
+                                    <div id="sl-detail-glow" class="absolute -right-12 -top-12 w-52 h-52 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
 
                                     <!-- Small Absolute Back Button -->
                                     <button onclick="closeSongListDetail()"
@@ -2319,7 +2319,7 @@
                             </div>
 
                             <!-- List Section -->
-                            <div class="flex-1 flex flex-col overflow-hidden">
+                            <div id="sl-detail-track-section" class="flex-1 flex flex-col overflow-hidden">
                                 <div
                                     class="flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-3 sm:px-5 py-1.5 sm:py-3 border-b t-border-main t-bg-main text-gray-500 text-xs font-bold uppercase tracking-wider flex-shrink-0 sm:pr-6">
                                     <div

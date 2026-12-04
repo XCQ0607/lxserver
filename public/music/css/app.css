@@ -1218,6 +1218,47 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
     #songlist-detail-view {
         padding-bottom: var(--player-footer-inset, 11rem) !important;
     }
+    #sl-detail-scroll {
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior-y: contain;
+        overflow-anchor: none;
+    }
+    #sl-mini-bar.sl-mini-scroll {
+        background: var(--bg-panel);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+        transition: none;
+    }
+    #sl-mini-bar.sl-mini-scroll ~ #sl-detail-scroll #sl-detail-header {
+        display: none;
+    }
+    /* Keep a swipe back to the introduction available even for one song. */
+    #sl-mini-bar.sl-mini-scroll ~ #sl-detail-scroll::before {
+        content: '';
+        flex: 0 0 8px;
+    }
+    #sl-mini-bar.sl-mini-scroll ~ #sl-detail-scroll #sl-detail-track-section {
+        min-height: 100%;
+    }
+    #sl-detail-glow {
+        background: radial-gradient(circle, color-mix(in srgb, var(--c-500) 12%, transparent), transparent 70%);
+        filter: none;
+    }
+    #sl-detail-track-section,
+    #sl-detail-list {
+        flex: none;
+        overflow: visible;
+    }
+    #sl-detail-list {
+        /* The detail view already reserves space for the player. */
+        padding-bottom: 1rem;
+        -webkit-mask-image: none;
+        mask-image: none;
+    }
+    #sl-detail-header:not(.sl-hero-collapsed) {
+        max-height: none;
+    }
     #main-sidebar {
         padding-bottom: var(--player-footer-inset, 11rem) !important;
         transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), translate 0.3s cubic-bezier(0.22, 1, 0.36, 1) !important;
