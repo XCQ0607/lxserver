@@ -6549,7 +6549,22 @@ class SubsonicHandler {
               const playbackSignal = AbortSignal.timeout(4000)
               const cloudQualities = this.getCacheProbeOrder(quality, maxBitrate).qualities
               if (global.lx.config['subsonic.transcode.enabled']) {
-                for (const q of this.getCacheProbeOrder('flac', 0).qualities) if (!cloudQualities.includes(q)) cloudQualities.push(q)
+                // [clientFormatFirst] 客户端显式声明了 format（如 mp3）时，容器匹配的候选排在前面，
+                // 容器不匹配的（请求 mp3 却只有 flac 副本）排到最后：
+                // 既避免为了同一首歌多传 20MB 无损文件，也让 quality.priority 只在客户端未声明时才占主导。
+                const reqFmt = this.getRequestedAudioFormat(params)
+                const extras = this.getCacheProbeOrder('flac', 0).qualities
+                  .filter((q) => !cloudQualities.includes(q))
+                if (reqFmt) {
+                  const kbpsOf = (q: string) => (/flac|master|hires/.test(q) ? 9999 : parseInt(q, 10) || 0)
+                  const containerOf = (q: string) => (/flac|master|hires/.test(q) ? 'flac' : 'mp3')
+                  extras.sort((a, b) => {
+                    const am = containerOf(a) === reqFmt ? 0 : 1
+                    const bm = containerOf(b) === reqFmt ? 0 : 1
+                    return am - bm || kbpsOf(b) - kbpsOf(a)
+                  })
+                }
+                cloudQualities.push(...extras)
               }
               for (const q of cloudQualities) {
                 for (const folder of ['cache', 'music'] as const) {
@@ -6968,9 +6983,12 @@ class SubsonicHandler {
         subsonicLog.info(`[Subsonic] transcode start: target=${maxBitrate}k format=${targetFormat} url=${String(url).slice(0, 60)}`)
 
         // [transcodeOffset] 从指定秒数开始转码（-ss 放在 -i 前做快速定位），用于客户端在转码流里跳转
+        // [transcodeCoverArt] -vn 丢弃内嵌封面图等视频流：带封面的 flac/mp3 在受限带宽的网盘直链上，
+        // 探测阶段会被封面图拖住 6~15 秒才吐出第一个音频包（实测封面版 mp3 15.05s、flac 6.60s）。
+        // 只取音频流后首包降到 0.4~1.3 秒，且输出本就是纯音频，不影响音质。
         const args = [
             ...(timeOffsetSec > 0 ? ['-ss', String(timeOffsetSec)] : []),
-            '-i', url, '-b:a', `${maxBitrate}k`, '-ar', '48000', '-f', targetFormat, '-',
+            '-i', url, '-vn', '-b:a', `${maxBitrate}k`, '-ar', '48000', '-f', targetFormat, '-',
         ]
         const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] })
         const contentType = targetFormat === 'mp3' ? 'audio/mpeg'
