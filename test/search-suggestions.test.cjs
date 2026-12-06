@@ -79,6 +79,7 @@ function fixture() {
         appendChild(node) { this.children.push(node); }
         replaceChildren() { this.children = []; }
         querySelectorAll() { return this.children; }
+        closest(selector) { return selector === '.search-tip-item' && this.dataset.tip ? this : null; }
         contains(node) { return this === node || this.children.some(child => child.contains(node)); }
         scrollIntoView() {}
     }
@@ -93,8 +94,50 @@ function fixture() {
     });
     vm.runInContext(source, context); events.DOMContentLoaded();
     const runDebounce = () => { for (const [id, { fn, ms }] of [...timers]) if (ms === 300) { timers.delete(id); fn(); } };
-    return { nodes, context, requests, runDebounce, searches: () => searches };
+    return { nodes, context, requests, runDebounce, searches: () => searches,
+        dispatch: (name, event) => events[name]?.(event) };
 }
+
+test('a pressed autocomplete suggestion survives blur and submits exactly once on release', async () => {
+    const f = fixture();
+    const field = f.nodes['search-input'];
+    const popup = f.nodes['search-suggestions'];
+    field.value = 'imag'; field.emit('input'); f.runDebounce(); await tick();
+    f.requests[0].resolve(['imagination']); await tick();
+    const item = f.nodes['search-suggestions-list'].children[0];
+    const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 20, clientY: 30 };
+    popup.emit('pointerdown', { ...pointer, target: item });
+    f.context.document.activeElement = null;
+    field.emit('blur');
+    assert.equal(field.attributes['aria-expanded'], 'true');
+    f.context.document.elementFromPoint = () => item;
+    f.dispatch('pointerup', { ...pointer, type: 'pointerup' });
+    item.onclick({ detail: 1, stopPropagation() {} });
+    assert.equal(field.value, 'imagination');
+    assert.equal(f.searches(), 1);
+    assert.equal(field.attributes['aria-expanded'], 'false');
+});
+
+test('swiping cancels suggestion selection and allows deferred updates to render', async () => {
+    const f = fixture();
+    const field = f.nodes['search-input'];
+    const list = f.nodes['search-suggestions-list'];
+    field.value = 'imag'; field.emit('input'); f.runDebounce(); await tick();
+    f.requests[0].resolve(['imagination']); await tick();
+    const item = list.children[0];
+    const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 20, clientY: 30 };
+    f.nodes['search-suggestions'].emit('pointerdown', { ...pointer, target: item });
+    f.requests[1].resolve(['imagine dragons', 'imagination']); await tick();
+    assert.equal(list.children[0], item);
+    f.dispatch('pointermove', { ...pointer, clientY: 70 });
+    f.context.document.elementFromPoint = () => item;
+    f.dispatch('pointerup', { ...pointer, type: 'pointerup' });
+    item.onclick({ detail: 1, stopPropagation() {} });
+    assert.equal(f.searches(), 0);
+    assert.equal(list.children.length, 2);
+    assert.equal(field.attributes['aria-expanded'], 'true');
+    f.context.window.SearchSuggestions.hide();
+});
 
 test('IME sends no request until composition ends, and selecting a word searches once in aggregate mode', async () => {
     const f = fixture(), field = f.nodes['search-input'];

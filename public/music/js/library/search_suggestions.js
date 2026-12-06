@@ -72,6 +72,7 @@
     if (typeof document === 'undefined') return;
 
     let engine, timer, composing = false, selected = -1, context = '', lastContext = '';
+    let press = null;
     const input = () => document.getElementById('search-input');
     const box = () => document.getElementById('search-suggestions');
     const list = () => document.getElementById('search-suggestions-list');
@@ -83,6 +84,7 @@
         engine?.cancel();
         context = '';
         selected = -1;
+        press = null;
         box()?.classList.add('hidden');
         input()?.setAttribute('aria-expanded', 'false');
         input()?.removeAttribute('aria-activedescendant');
@@ -107,6 +109,11 @@
     function render(tips) {
         const target = list(), field = input(), container = box();
         if (!target || !field || !container) return;
+        // Late providers can reorder the options. Keep the pressed option in place.
+        if (press) {
+            press.tips = tips;
+            return;
+        }
         const previous = selected >= 0 ? target.children[selected]?.dataset.tip : null;
         target.replaceChildren();
         tips.forEach((tip, index) => {
@@ -122,8 +129,11 @@
             label.className = 'truncate';
             label.textContent = tip;
             item.append(icon, label);
-            item.onpointerdown = event => event.preventDefault();
-            item.onclick = event => { event.stopPropagation(); choose(tip); };
+            item.onclick = event => {
+                event.stopPropagation();
+                // Pointer selection is handled on release. Keep assistive clicks working.
+                if (event.detail === 0 && !container.classList.contains('hidden')) choose(tip);
+            };
             target.appendChild(item);
         });
         container.classList.toggle('hidden', !tips.length);
@@ -170,7 +180,35 @@
             if (!field.value.trim() && window.currentSearchScope === 'network') window.returnSearchHome?.();
         });
         field.addEventListener('focus', () => request());
-        field.addEventListener('blur', hide);
+        field.addEventListener('blur', () => { if (!press) hide(); });
+        container.addEventListener('pointerdown', event => {
+            const item = event.target.closest('.search-tip-item');
+            if (press || !item || !event.isPrimary || event.button !== 0) return;
+            press = { id: event.pointerId, item, x: event.clientX, y: event.clientY, moved: false, tips: null };
+            event.preventDefault();
+        });
+        function trackMovement(event) {
+            if (event.pointerId === press?.id && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+                press.moved = true;
+            }
+        }
+        function finishPress(event) {
+            if (!press || event.pointerId !== press.id) return;
+            trackMovement(event);
+            const { item, moved, tips } = press;
+            press = null;
+            if (event.type === 'pointerup' && !moved &&
+                document.elementFromPoint(event.clientX, event.clientY)?.closest('.search-tip-item') === item) {
+                choose(item.dataset.tip);
+            } else if (document.activeElement !== field) {
+                hide();
+            } else if (tips) {
+                render(tips);
+            }
+        }
+        document.addEventListener('pointermove', trackMovement);
+        document.addEventListener('pointerup', finishPress);
+        document.addEventListener('pointercancel', finishPress);
         field.addEventListener('keydown', event => {
             if (composing || event.isComposing || event.keyCode === 229) return;
             const items = container.classList.contains('hidden') ? [] : list()?.querySelectorAll('.search-tip-item') || [];
