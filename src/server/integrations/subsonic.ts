@@ -6549,22 +6549,30 @@ class SubsonicHandler {
               const playbackSignal = AbortSignal.timeout(4000)
               const cloudQualities = this.getCacheProbeOrder(quality, maxBitrate).qualities
               if (global.lx.config['subsonic.transcode.enabled']) {
-                // [clientFormatFirst] 客户端显式声明了 format（如 mp3）时，容器匹配的候选排在前面，
-                // 容器不匹配的（请求 mp3 却只有 flac 副本）排到最后：
-                // 既避免为了同一首歌多传 20MB 无损文件，也让 quality.priority 只在客户端未声明时才占主导。
+                // [clientFormatFirst] 先合并 extras，再对「实际探测的完整候选列表」排序：
+                //   1) cap(maxBitrate) 内的候选优先，超出上限的兜底候选靠后——避免请求 mp3&128 时把 320k
+                //      排到精确 128k 之前而先命中超限候选并触发转码；
+                //   2) 容器匹配的候选优先（请求 mp3 优先 mp3 副本，flac 副本排最后）；
+                //   3) 同组内按码率降序。
+                // 客户端未声明 format 时完全不排序，保持 getCacheProbeOrder 的原结果。
                 const reqFmt = this.getRequestedAudioFormat(params)
                 const extras = this.getCacheProbeOrder('flac', 0).qualities
                   .filter((q) => !cloudQualities.includes(q))
+                cloudQualities.push(...extras)
                 if (reqFmt) {
+                  const cap = maxBitrate === 0 ? Infinity : maxBitrate
                   const kbpsOf = (q: string) => (/flac|master|hires/.test(q) ? 9999 : parseInt(q, 10) || 0)
                   const containerOf = (q: string) => (/flac|master|hires/.test(q) ? 'flac' : 'mp3')
-                  extras.sort((a, b) => {
-                    const am = containerOf(a) === reqFmt ? 0 : 1
-                    const bm = containerOf(b) === reqFmt ? 0 : 1
-                    return am - bm || kbpsOf(b) - kbpsOf(a)
+                  cloudQualities.sort((a, b) => {
+                    const capA = kbpsOf(a) <= cap ? 0 : 1
+                    const capB = kbpsOf(b) <= cap ? 0 : 1
+                    if (capA !== capB) return capA - capB
+                    const contA = containerOf(a) === reqFmt ? 0 : 1
+                    const contB = containerOf(b) === reqFmt ? 0 : 1
+                    if (contA !== contB) return contA - contB
+                    return kbpsOf(b) - kbpsOf(a)
                   })
                 }
-                cloudQualities.push(...extras)
               }
               for (const q of cloudQualities) {
                 for (const folder of ['cache', 'music'] as const) {
