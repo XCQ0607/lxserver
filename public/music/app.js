@@ -17013,13 +17013,15 @@ async function handleUrlImport() {
         const adminPass = localStorage.getItem('lx_admin_password');
         if (adminPass) headers['x-frontend-auth'] = adminPass;
 
+        const filename = url.split(/[?#]/)[0].split('/').pop() || '';
+
         // 从服务器代理下载
         const response = await fetch(`/api/custom-source/import`, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify({
                 url,
-                filename: url.split('/').pop().split('?')[0] || '',
+                filename,
                 username: username
             })
         });
@@ -17032,7 +17034,13 @@ async function handleUrlImport() {
             return;
         }
 
-        let result = await response.json();
+        let result;
+        try {
+            result = await response.json();
+        } catch {
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            throw new Error('服务器返回了无效响应');
+        }
 
         if (result.disabledVM) {
             showError(result.message || '已禁用VM');
@@ -17063,10 +17071,18 @@ async function handleUrlImport() {
                     showError('管理员验证校验失败');
                     return;
                 }
-                result = await retryResp.json();
+                try {
+                    result = await retryResp.json();
+                } catch {
+                    if (!retryResp.ok) throw new Error(`HTTP ${retryResp.status}`);
+                    throw new Error('服务器返回了无效响应');
+                }
                 if (result.disabledVM) {
                     showError(result.message || '已禁用VM');
                     return;
+                }
+                if (!retryResp.ok || result.success === false) {
+                    throw new Error(result.error || `HTTP ${retryResp.status}`);
                 }
             } else {
                 showInfo('已取消导入');
@@ -21832,7 +21848,9 @@ window.GlobalScrollTop = {
         if (isShown(document.getElementById('view-songlist'))) {
             const detail = document.getElementById('songlist-detail-view');
             if (detail && !detail.classList.contains('hidden') && !detail.classList.contains('translate-x-full')) {
-                return document.getElementById('sl-detail-list');
+                const isMobilePlaylistScroll = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+                    && window.matchMedia('(max-width: 1024px)').matches;
+                return document.getElementById(isMobilePlaylistScroll ? 'sl-detail-scroll' : 'sl-detail-list');
             }
             return document.getElementById('songlist-grid');
         }
@@ -21885,6 +21903,7 @@ window.GlobalScrollTop = {
         const scrollerIds = [
             'discover-scroll-container',
             'songlist-grid',
+            'sl-detail-scroll',
             'sl-detail-list',
             'search-results',
             'lb-songs-list',
