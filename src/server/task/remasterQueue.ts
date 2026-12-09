@@ -117,7 +117,9 @@ const waitForRetry = (attempt: number, signal: AbortSignal) => new Promise<void>
 
 const runTask = async (task: RemasterTask, items: RemasterableItem[], allItems: RemasterableItem[]) => {
   if (!resolver) throw new Error('洗版解析器尚未初始化')
-  const availableQualities = new Set(allItems.map(item => `${item.id}\0${item.quality}`))
+  const normId = (entry: RemasterableItem) => fileCache.normalizeSongId(entry) || entry.id
+  const qualityScopeKey = (entry: RemasterableItem, quality: string) => `${normId(entry)}\0${entry.subPath || ''}\0${quality}`
+  const availableQualities = new Set(allItems.map(item => qualityScopeKey(item, item.quality)))
 
   itemLoop: for (const item of items) {
     if (task.controller.signal.aborted) break
@@ -144,7 +146,7 @@ const runTask = async (task: RemasterTask, items: RemasterableItem[], allItems: 
       addResult(task, { ...baseResult, actualQuality: item.quality, status: 'skipped', message: '当前已经是目标音质' })
       continue
     }
-    if (availableQualities.has(`${item.id}\0${task.targetQuality}`)) {
+    if (availableQualities.has(qualityScopeKey(item, task.targetQuality))) {
       addResult(task, {
         ...baseResult,
         actualQuality: task.targetQuality,
@@ -198,7 +200,7 @@ const runTask = async (task: RemasterTask, items: RemasterableItem[], allItems: 
           })
           continue itemLoop
         }
-        if (availableQualities.has(`${item.id}\0${actualQuality}`)) {
+        if (availableQualities.has(qualityScopeKey(item, actualQuality))) {
           addResult(task, {
             ...baseResult,
             actualQuality,
@@ -227,8 +229,8 @@ const runTask = async (task: RemasterTask, items: RemasterableItem[], allItems: 
             task.controller.signal,
           )
         }
-        availableQualities.delete(`${item.id}\0${item.quality}`)
-        availableQualities.add(`${item.id}\0${actualQuality}`)
+        availableQualities.delete(qualityScopeKey(item, item.quality))
+        availableQualities.add(qualityScopeKey(item, actualQuality))
         const didFallback = actualQuality !== task.targetQuality
         addResult(task, {
           ...baseResult,

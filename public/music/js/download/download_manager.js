@@ -982,8 +982,8 @@ class DownloadManager {
                 }
             }
 
-            // [优化] 如果是本地缓存文件，不需要经过下载代理（已经有标签了）
-            const isLocalCache = finalUrl.startsWith('/api/music/cache/file');
+            // [优化] 如果是本地缓存/自定义目录文件，不需要经过下载代理（已经有标签了）
+            const isLocalCache = finalUrl.startsWith('/api/music/cache/file') || finalUrl.startsWith('/api/music/custom/file');
             finalUrl = this.extractRawDownloadUrl(finalUrl);
 
             if (shouldProxyDownload && !finalUrl.startsWith('/api/music/download') && !isLocalCache) {

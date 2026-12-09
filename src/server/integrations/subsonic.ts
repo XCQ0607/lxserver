@@ -9,8 +9,8 @@ import { URL } from 'url'
 import { getUserSpace, getUserDirname, getUserConfig } from '@/user'
 import { createRatingSnapshot, withMetaLock } from '../rating/ratingSnapshot'
 import { callUserApiGetMusicUrl } from '@/server/sources/userApi'
-import { downloadAndCache, checkCache, serveCacheFile, getFileName, getCacheDir } from '@/server/music/fileCache'
-import { resolveOpenlistCacheEntry, onSongPlayed, onExplicitDownload } from '@/server/openlist/openlistBackup'
+import { downloadAndCache, checkCache, serveCacheFile, getFileName, getCacheDir, getCacheCover } from '@/server/music/fileCache'
+import { resolveOpenlistCacheEntry, onSongPlayed, onExplicitDownload, isOpenlistCacheFirstEnabled } from '@/server/openlist/openlistBackup'
 import {
     getSingerPic, getSingerDetail, getSingerMid, nameSimilarity,
     resolveSingerSources, getOrderedSingerSources, normalizeName as normalizeSingerName,
@@ -27,7 +27,7 @@ import { subsonicLog } from '@/utils/log4js'
 import { fetchGenres, fetchRadios, fetchPlaylistsByGenre, fetchRadioSongs, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
-import { getCustomMusicDir, serveCustomFile } from '@/server/music/customMusicManager'
+import { getCustomMusicDir, serveCustomFile, getCustomCover } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
 import { readSubsonicData, subsonicFilePath, updateSubsonicField } from '@/server/music/subsonicStore'
 import { probeFfmpeg, getFfmpegPath } from '@/server/utils/ffmpeg'
@@ -1567,7 +1567,7 @@ class SubsonicHandler {
         const local = localLyrics(track)
         if (local.trim()) return parseLyrics(local)
         const match = /^(wy|tx|kw|kg|mg|bd)_(.+)$/.exec(track.platformId || '')
-        const songInfo: any = { id: track.platformId || track.id, source: match?.[1] || 'local', songmid: match?.[2] || '', name: track.title, singer: track.artist }
+        const songInfo: any = { id: track.platformId || track.id, source: match?.[1] || 'local', songmid: match?.[2] || '', name: track.title, singer: track.artist, includeEmbedded: true }
         // Reuse the website's indexed lyric lookup, including name/artist fallback.
         try {
             const cached = lookupLocalLyrics(songInfo, user)
@@ -2003,11 +2003,15 @@ class SubsonicHandler {
             }
         } catch { /* 资料缺失时继续现有解析路径 */ }
 
+        const seenRatingKeys = new Set<string>()
         for (const [id, music] of all) {
-            const star = ratings[(music.meta as any)?.localTrack ? localRatingId((music.meta as any).localTrack) : id]
+            const ratingKey = (music.meta as any)?.localTrack ? localRatingId((music.meta as any).localTrack) : id
+            const star = ratings[ratingKey]
             // ratings 来自可手工编辑的 subsonic-meta.json；只接受 1~5 的整数，
             // 否则 groups.get(1.5) 为 undefined，push 会让整个 getPlaylists 请求 500。
             if (typeof star === 'number' && Number.isInteger(star) && star >= 1 && star <= 5) {
+                if (seenRatingKeys.has(ratingKey)) continue
+                seenRatingKeys.add(ratingKey)
                 groups.get(star)!.push(music)
             }
         }
@@ -6212,7 +6216,7 @@ class SubsonicHandler {
 
         let ffmpegOk = false
         try { ffmpegOk = await probeFfmpeg() } catch { ffmpegOk = false }
-        if (localTrack && !global.lx.config['subsonic.transcode.enabled']) ffmpegOk = false
+        if (!global.lx.config['subsonic.transcode.enabled']) ffmpegOk = false
 
         const targetFormat = String(global.lx.config['subsonic.transcode.format'] || 'mp3').toLowerCase()
         const targetBitrate = 320 // kbps
@@ -6274,6 +6278,7 @@ class SubsonicHandler {
         if (!mediaId) return this.sendError(res, 10, 'Required parameter is missing: mediaId', format)
         const decision = verifyTranscodeParams(params.get('transcodeParams') || '')
         if (!decision) return this.sendError(res, 10, 'Invalid or expired transcodeParams', format)
+        if (decision.id !== mediaId) return this.sendError(res, 10, 'Ticket media mismatch', format)
 
         const offset = Math.max(0, Math.floor(Number(params.get('offset') || 0)) || 0)
         const targetFormat = String(decision.format || 'mp3').toLowerCase()
@@ -6551,7 +6556,10 @@ class SubsonicHandler {
             // OpenList 命中后交付：本地缓存未命中但 OpenList 已有该文件时，
             // 按「交付方式」配置决定：direct=302 直链（客户端直连，省服务器出向流量）；proxy=服务端代理转发（兼容不支持跳转的客户端）。
             // 仅在「缓存优先 + 优先使用 OpenList」同时开启时生效。
-            if ((method === 'stream' || method === 'download') && global.lx.config['subsonic.playCacheFirst'] !== false && global.lx.config['subsonic.playCacheFirstUseOpenlist'] === true) {
+            const openlistPlaybackEnabled = typeof isOpenlistCacheFirstEnabled === 'function'
+                ? isOpenlistCacheFirstEnabled()
+                : (global.lx.config['openlist.playback.enable'] === true || (global.lx.config['openlist.playback.enable'] === undefined && global.lx.config['subsonic.playCacheFirstUseOpenlist'] === true))
+            if ((method === 'stream' || method === 'download') && global.lx.config['subsonic.playCacheFirst'] !== false && openlistPlaybackEnabled) {
               let openlistHit: Awaited<ReturnType<typeof resolveOpenlistCacheEntry>> = null
               const playbackSignal = AbortSignal.timeout(4000)
               const cloudQualities = this.getCacheProbeOrder(
@@ -7319,6 +7327,19 @@ class SubsonicHandler {
                 const songmid = ['alb', 'art', 'hot-songs'].includes(parts[0]) ? parts.slice(2).join('_') : parts.slice(1).join('_')
 
                 if (musicSdk[source]) {
+                    const localCached = checkCache({ source, songmid, id }, username, false)
+                    if (localCached.exists && localCached.filename) {
+                        const localArt = localCached.folder === 'custom'
+                            ? await getCustomCover(localCached.filename, username)
+                            : await getCacheCover(localCached.filename, username)
+                        if (localArt?.data?.length) {
+                            res.writeHead(200, {
+                                'Content-Type': localArt.mime || 'image/jpeg',
+                                'Cache-Control': 'private, max-age=86400',
+                            })
+                            return res.end(localArt.data)
+                        }
+                    }
                     const music: any = { source, id, songmid, name: '', singer: '' }
                     const sdkPic = await getPicViaSDK(music as any)
                     if (sdkPic) return this.proxyCover(res, sdkPic)
@@ -7986,8 +8007,21 @@ class SubsonicHandler {
         )
 
         if (found) {
-            params.set('id', found.id)
-            return this.handleGetLyricsBySongId(res, username, params, format)
+            if (isLocalSong(found.id)) {
+                const track = await findLocalTrack(username, found.id)
+                if (track) {
+                    const lyricData = await this.resolveLocalLyrics(username, track)
+                    const value = lyricData?.lyric || ''
+                    if (value.trim()) {
+                        const lyricsData = { artist: track.artist || artist, title: track.title || title, value }
+                        if (format === 'json') return this.sendResponse(res, { lyrics: lyricsData }, format)
+                        return this.sendResponse(res, { lyrics: { attrs: { artist: lyricsData.artist, title: lyricsData.title }, value } }, format)
+                    }
+                }
+            } else {
+                params.set('id', found.id)
+                return this.handleGetLyricsBySongId(res, username, params, format)
+            }
         }
 
         const lyricsData = {

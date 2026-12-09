@@ -100,13 +100,15 @@ window.ServerFileState = {
         if (!window.checkServerCache) return out;
         await Promise.all(qualities.map(async q => {
             const r = await window.checkServerCache(song, q, true);
-            if (r && r.exists && !r.isCollision) out[q] = r.folder === 'music' ? 'music' : 'cache';
+            if (r && r.exists && !r.isCollision) out[q] = r.folder === 'music' ? 'music' : r.folder === 'custom' ? 'custom' : 'cache';
         }));
         return out;
     },
 
     stateText(folder) {
-        return folder === 'music' ? '服务器已下载' : '服务器已缓存';
+        if (folder === 'music') return '服务器已下载';
+        if (folder === 'custom') return '自定义目录';
+        return '服务器已缓存';
     },
 
     qualityName(quality) {

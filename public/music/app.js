@@ -5947,10 +5947,13 @@ function getImgUrl(item) {
     if (!rawUrl && (s.filename || s._localFilename)) {
         const fn = s.filename || s._localFilename;
         if (s.hasCover !== false) {
-            const isCustom = s.isCustomDir || s._isCustom || s.customMusic || s.source === 'custom' || s.folder === 'custom';
+            const isCustom = s.isCustomDir || s._isCustomDir || s._isCustom || s.customMusic || s.source === 'custom' || s.folder === 'custom' ||
+                (typeof s.url === 'string' && s.url.startsWith('/api/music/custom/file'));
             const basePath = isCustom ? '/api/music/custom/cover' : '/api/music/cache/cover';
             const username = (window.currentListData && window.currentListData.username) || localStorage.getItem('lx_sync_user') || '';
-            rawUrl = `${basePath}?filename=${encodeURIComponent(fn)}&user=${encodeURIComponent(username)}`;
+            const browseLoc = (!isCustom && (s._localLocation === 'root' || s._localLocation === 'data'))
+                ? `&browseLocation=${encodeURIComponent(s._localLocation)}` : '';
+            rawUrl = `${basePath}?filename=${encodeURIComponent(fn)}&user=${encodeURIComponent(username)}${browseLoc}`;
         }
     }
 
@@ -6794,8 +6797,16 @@ function getPlaybackCacheFileKey(url, folderHint) {
     try {
         const page = window.location.href;
         const media = new URL(url, page);
+        if (media.origin !== new URL(page).origin) return null;
+        if (media.pathname === '/api/music/custom/file' || media.pathname.startsWith('/api/music/custom/file/')) {
+            const rawFilename = media.searchParams.get('filename') ||
+                (media.pathname.startsWith('/api/music/custom/file/')
+                    ? decodeURIComponent(media.pathname.slice('/api/music/custom/file/'.length))
+                    : '');
+            return rawFilename ? JSON.stringify(['custom', rawFilename]) : null;
+        }
         const folder = media.searchParams.get('folder') || folderHint;
-        if (media.origin !== new URL(page).origin || !media.pathname.startsWith('/api/music/cache/file/') ||
+        if (!media.pathname.startsWith('/api/music/cache/file/') ||
             (folder !== 'cache' && folder !== 'music')) return null;
         const filename = decodeURIComponent(media.pathname.slice(media.pathname.lastIndexOf('/') + 1));
         return filename ? JSON.stringify([folder, filename]) : null;
@@ -9288,7 +9299,7 @@ async function playSong(song, index, forceQuality = null, noPlay = false, isRetr
             let detail = '解析成功';
             if (urlResult.sourceType === 'cache') detail = '命中缓存链接';
             else if (urlResult.sourceType === 'openlist') detail = '命中 OpenList 文件';
-            else if (urlResult.sourceType === 'server_cache') detail = urlResult.folder === 'music' ? '命中已下载文件' : '命中服务器缓存';
+            else if (urlResult.sourceType === 'server_cache') detail = urlResult.folder === 'music' ? '命中已下载文件' : urlResult.folder === 'custom' ? '命中自定义目录文件' : '命中服务器缓存';
             else if (sourceName) detail = `${sourceName} 解析成功`;
             showSuccess(`[预读] ${song.name} ${detail}`);
         } else if (urlResult.sourceType !== 'normal') {
@@ -9600,7 +9611,7 @@ function setPlayerStatus(status, isPlaying = null, isLoading = false) {
     if (currentSourceType === 'cache') {
         statusText += ' 【缓存链接】';
     } else if (currentSourceType === 'server_cache') {
-        statusText += currentCacheFolder === 'music' ? ' 【已下载】' : ' 【缓存】';
+        statusText += currentCacheFolder === 'music' ? ' 【已下载】' : currentCacheFolder === 'custom' ? ' 【自定义】' : ' 【缓存】';
     } else if (currentSourceType === 'openlist') {
         statusText += ' 【OpenList】';
     }
@@ -12830,7 +12841,7 @@ function getLyricSongKey(song) {
 async function fetchEmbedLyricForLocalSong(song, silent = false, isCurrent = () => currentPlayingSong === song) {
     const filename = song._localFilename;
     const username = song._localUsername || '';
-    const isCustomDir = !!song._isCustomDir;
+    const isCustomDir = !!(song._isCustomDir || song.folder === 'custom' || song._localFolder === 'custom');
 
     // 显示加载状态（若非静默模式）
     if (!silent) {

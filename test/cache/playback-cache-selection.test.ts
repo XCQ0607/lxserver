@@ -18,10 +18,12 @@ after(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 mock.timers.enable({ apis: ['setTimeout'] })
-const { checkCache, checkLyricCache, getCacheDir, indexManager, CACHE_ROOTS } = require('../../src/server/music/fileCache') as typeof import('../../src/server/music/fileCache')
+const { checkCache, checkLyricCache, saveLyricCache, removeCacheFile, getCacheDir, indexManager, CACHE_ROOTS } = require('../../src/server/music/fileCache') as typeof import('../../src/server/music/fileCache')
 const { selectPlaybackCache } = require('../../src/server/music/playbackCacheSelection') as typeof import('../../src/server/music/playbackCacheSelection')
 const { customIndexManager, checkCustomLyricCache, saveCustomLyricCache } = require('../../src/server/music/customMusicManager') as typeof import('../../src/server/music/customMusicManager')
 const { lookupLocalLyrics } = require('../../src/server/music/localLyrics') as typeof import('../../src/server/music/localLyrics')
+const { hasExactUpgradeCopy } = require('../../src/server/music/cacheUpgrade') as typeof import('../../src/server/music/cacheUpgrade')
+const { createLocalChangedChecker } = require('../../src/server/openlist/openlistLocalChange') as typeof import('../../src/server/openlist/openlistLocalChange')
 mock.timers.reset()
 
 const song = { id: 'tx_track', source: 'tx', name: 'A Song', singer: 'Singer A & Singer B', interval: '02:35' }
@@ -322,4 +324,60 @@ test('checkCache, selectPlaybackCache and custom lyric helpers support linked so
   const saved = saveCustomLyricCache({ source: 'kg', id: '001abc', songmid: '001abc' }, { lyric: '[00:00.00]wrong' }, owner)
   assert.equal(saved, false)
   assert.match(fs.readFileSync(lyricFull, 'utf8'), /许嵩对白版本/)
+
+  // 5. checkCache with includeCustom: false skips custom dir (prevents downloadAndCacheImpl short-circuiting)
+  const noCustomHit = checkCache({ source: 'tx', songmid: '001abc', id: 'tx_001abc', quality: '320k', exactQuality: true, includeCustom: false }, owner, false)
+  assert.equal(noCustomHit.exists, false)
+
+  // 6. cacheUpgrade.hasExactUpgradeCopy detects linked custom dir copy
+  assert.equal(hasExactUpgradeCopy({ source: 'tx', songmid: '001abc', id: 'tx_001abc' }, '320k', owner), true)
+  assert.equal(hasExactUpgradeCopy({ source: 'tx', songmid: '001abc', id: 'tx_001abc' }, 'flac', owner), false)
+})
+
+test('saveLyricCache, removeCacheFile, cacheUpgrade and openlistLocalChange handle secondary root and ENOENT safely', async t => {
+  const owner = `secondary_ops_user_${process.pid}_${++counter}`
+  const secondaryMusicDir = getCacheDir(owner, true, CACHE_ROOTS.ROOT, true)
+  t.after(() => {
+    indexManager.discard(owner, 'music', CACHE_ROOTS.ROOT)
+    indexManager.discard(owner, 'cache', CACHE_ROOTS.ROOT)
+    fs.rmSync(secondaryMusicDir, { recursive: true, force: true })
+  })
+
+  const audioFile = path.join(secondaryMusicDir, 'sec-upgrade.flac')
+  fs.writeFileSync(audioFile, fixtureAudio)
+  indexManager.update(owner, {
+    ...song,
+    songmid: 'track',
+    album: '',
+    size: fixtureAudio.length,
+    mtime: 0,
+    ext: 'flac',
+    folder: 'music',
+    quality: 'flac',
+    filename: 'sec-upgrade.flac',
+  }, 'music', CACHE_ROOTS.ROOT)
+
+  // hasExactUpgradeCopy finds secondary-root file
+  assert.equal(hasExactUpgradeCopy(song, 'flac', owner), true)
+
+  // saveLyricCache writes .lrc alongside secondary-root audio and updates secondary-root index
+  const saved = saveLyricCache({ ...song, quality: 'flac' }, { lyric: '[00:01.00]Secondary root lyric' }, owner, true)
+  assert.equal(saved, true)
+  assert.equal(fs.existsSync(path.join(secondaryMusicDir, 'sec-upgrade.lrc')), true)
+  const updated = indexManager.get(owner, 'tx_track', 'music', 'flac', true, CACHE_ROOTS.ROOT, false)
+  assert.equal(updated?.hasLyric, true)
+
+  // removeCacheFile removes audio, .lrc and index entry from secondary root
+  const removed = removeCacheFile('sec-upgrade.flac', owner, 'music')
+  assert.equal(removed.deleted, true)
+  assert.equal(fs.existsSync(audioFile), false)
+  assert.equal(fs.existsSync(path.join(secondaryMusicDir, 'sec-upgrade.lrc')), false)
+
+  // openlistLocalChange catches ENOENT race instead of crashing sync loop
+  const detector = createLocalChangedChecker({
+    exists: () => true,
+    stat: () => { const err: any = new Error('gone'); err.code = 'ENOENT'; throw err },
+    hash: () => '',
+  })
+  assert.equal(detector.changed({ local_path: '/tmp/vanished.mp3', size: 10, local_mtime: 1, local_hash: 'abc' }), false)
 })

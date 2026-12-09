@@ -414,12 +414,48 @@ class CacheIndexManager {
         }
     }
 
+    private makeDisambiguatedKey(index: Map<string, CacheItem>, baseKey: string, filename: string, reservedKeys?: Set<string>): string {
+        const digest = crypto.createHash('sha256').update(filename).digest('hex')
+        for (let len = 8; len <= digest.length; len += 4) {
+            const candidate = `${baseKey}#${digest.slice(0, len)}`
+            const existing = index.get(candidate)
+            if (!reservedKeys?.has(candidate) && (!existing || existing.filename === filename)) {
+                return candidate
+            }
+        }
+        let seq = 1
+        while (true) {
+            const candidate = `${baseKey}#${digest.slice(0, 8)}_${seq++}`
+            const existing = index.get(candidate)
+            if (!reservedKeys?.has(candidate) && (!existing || existing.filename === filename)) {
+                return candidate
+            }
+        }
+    }
+
+    resolveEntryKey(index: Map<string, CacheItem>, baseKey: string, filename: string, oldKey?: string, reservedKeys?: Set<string>): string {
+        if (oldKey && (oldKey === baseKey || oldKey.startsWith(`${baseKey}#`)) && !reservedKeys?.has(oldKey)) {
+            const existingAtOld = index.get(oldKey)
+            if (!existingAtOld || existingAtOld.filename === filename) return oldKey
+        }
+        const existingAtBase = index.get(baseKey)
+        if (!reservedKeys?.has(baseKey) && (!existingAtBase || existingAtBase.filename === filename)) {
+            return baseKey
+        }
+        return this.makeDisambiguatedKey(index, baseKey, filename, reservedKeys)
+    }
+
     get(username: string, songId: string, folder: 'cache' | 'music', quality?: string, exact: boolean = false, location?: string, createDirectory = true) {
         const key = this.getKey(username, folder, location)
         const index = this.indexes.get(key) || this.load(username, folder, location, createDirectory)
         if (quality) {
-            const item = index.get(`${songId}_${quality}`)
+            const exactKey = `${songId}_${quality}`
+            const item = index.get(exactKey)
             if (item) return item
+            const exactPrefix = `${exactKey}#`
+            for (const [k, candidate] of index.entries()) {
+                if (k.startsWith(exactPrefix)) return candidate
+            }
             // exact 模式：精确匹配失败则不 fallback，直接返回 undefined
             if (exact) return undefined
         }
@@ -499,20 +535,55 @@ class CacheIndexManager {
     update(username: string, item: CacheItem, folder: 'cache' | 'music', location?: string) {
         const key = this.getKey(username, folder, location)
         const index = this.indexes.get(key) || this.load(username, folder, location)
-        // Use composite key id_quality
-        const itemKey = `${item.id}_${item.quality || 'unknown'}`
-        index.set(itemKey, item)
+        const baseKey = `${item.id}_${item.quality || 'unknown'}`
+        let existingKey: string | undefined
+        if (item.filename) {
+            for (const [k, candidate] of index.entries()) {
+                if (candidate.filename === item.filename) {
+                    existingKey = k
+                    break
+                }
+            }
+        }
+        const targetKey = item.filename
+            ? this.resolveEntryKey(index, baseKey, item.filename, existingKey)
+            : baseKey
+        if (existingKey && existingKey !== targetKey) {
+            index.delete(existingKey)
+        }
+        index.set(targetKey, item)
         this.save(username, folder, location)
+    }
+
+    removeByFilename(username: string, filename: string, folder: 'cache' | 'music', location?: string) {
+        const key = this.getKey(username, folder, location)
+        const index = this.indexes.get(key) || this.load(username, folder, location)
+        let deleted = false
+        for (const [k, item] of Array.from(index.entries())) {
+            if (item.filename === filename) {
+                index.delete(k)
+                deleted = true
+            }
+        }
+        if (deleted) this.save(username, folder, location)
+        return deleted
     }
 
     remove(username: string, songId: string, folder: 'cache' | 'music', quality?: string, location?: string) {
         const key = this.getKey(username, folder, location)
         const index = this.indexes.get(key) || this.load(username, folder, location)
         if (quality) {
-            if (index.delete(`${songId}_${quality}`)) {
-                this.save(username, folder, location)
-                return true
+            const exactKey = `${songId}_${quality}`
+            const exactPrefix = `${exactKey}#`
+            let deleted = index.delete(exactKey)
+            for (const k of Array.from(index.keys())) {
+                if (k.startsWith(exactPrefix)) {
+                    index.delete(k)
+                    deleted = true
+                }
             }
+            if (deleted) this.save(username, folder, location)
+            return deleted
         }
         // Legacy or bulk remove by ID
         let deleted = false
@@ -1318,15 +1389,33 @@ export const syncCacheIndex = async (username?: string, roots: Array<'cache' | '
 
             // Cleanup may have removed this file while metadata/lyrics were being inspected.
             if (!fs.existsSync(filePath)) continue
-            const compositeKey = `${normalizedId}_${finalQuality || 'unknown'}`
+            const baseKey = `${normalizedId}_${finalQuality || 'unknown'}`
+            const compositeKey = typeof indexManager.resolveEntryKey === 'function'
+                ? indexManager.resolveEntryKey(index, baseKey, file, oldKey, foundKeysOnDisk)
+                : (() => {
+                    if (oldKey && (oldKey === baseKey || oldKey.startsWith(`${baseKey}#`)) && !foundKeysOnDisk.has(oldKey)) {
+                        const existingAtOld = index.get(oldKey)
+                        if (!existingAtOld || existingAtOld.filename === file) return oldKey
+                    }
+                    const existingAtBase = index.get(baseKey)
+                    if (!foundKeysOnDisk.has(baseKey) && (!existingAtBase || existingAtBase.filename === file)) {
+                        return baseKey
+                    }
+                    let seq = 1
+                    while (foundKeysOnDisk.has(`${baseKey}#${seq}`) || (index.has(`${baseKey}#${seq}`) && index.get(`${baseKey}#${seq}`)?.filename !== file)) {
+                        seq++
+                    }
+                    return `${baseKey}#${seq}`
+                })()
             foundKeysOnDisk.add(compositeKey)
 
             if (oldKey && oldKey !== compositeKey) {
                 index.delete(oldKey)
                 index.set(compositeKey, existing!)
                 updated = true
-            } else if (!oldKey) {
+            } else if (!oldKey || index.get(compositeKey) !== existing) {
                 index.set(compositeKey, existing!)
+                updated = true
             }
 
             // Yield control back to Node.js event loop
@@ -1651,8 +1740,8 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
     }
 
     // 2. Update Index
-    // Remove old entry (keyed by old ID and quality)
-    indexManager.remove(normalizedUsername, item.id, folder, item.quality)
+    // Remove old entry strictly by old filename so sibling files sharing (id, quality) are untouched
+    indexManager.removeByFilename(normalizedUsername, oldFilename, folder)
 
     // Update item properties
     item.id = newId
@@ -1729,7 +1818,7 @@ const downloadCoverImage = async (imageUrl: string, redirects = 0): Promise<{ da
 
 const setIndexCoverState = (filename: string, username: string, coverType: CacheItem['coverType'], stats?: Stats, location?: string) => {
     for (const folder of ['cache', 'music'] as const) {
-        const item = indexManager.getAll(username, folder, location).find(candidate => candidate.filename === filename)
+        const item = indexManager.getAll(username, folder, location, false).find(candidate => candidate.filename === filename)
         if (!item) continue
         item.coverType = coverType
         item.hasCover = coverType !== 'none'
@@ -1850,17 +1939,21 @@ export const cleanEmptyParentDirs = (filePath: string, baseDir: string) => {
 /**
  * Remove a specific cache file
  */
-export const removeCacheFile = (filename: string, username?: string, requestedFolder?: CacheFolder): RemoveCacheFileResult => {
+export const removeCacheFile = (filename: string, username?: string, requestedFolder?: CacheFolder, location?: string): RemoveCacheFileResult => {
     if (!filename || typeof filename !== 'string') throw new Error('Invalid filename')
     if (requestedFolder && requestedFolder !== 'cache' && requestedFolder !== 'music') throw new Error('Invalid folder')
 
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const candidateFolders: CacheFolder[] = requestedFolder ? [requestedFolder] : ['cache', 'music']
-    const matches = candidateFolders.map(folder => {
-        const dir = getCacheDir(normalizedUsername, folder === 'music')
-        const filePath = resolveCacheRelativePath(dir, filename)
-        return filePath && fs.existsSync(filePath) ? { folder, dir, filePath } : null
-    }).filter((entry): entry is { folder: CacheFolder; dir: string; filePath: string } => entry !== null)
+    const candidateLocations = location ? [location] : getCacheLocations(normalizedUsername)
+    const matches: Array<{ folder: CacheFolder; loc: string; dir: string; filePath: string }> = []
+    for (const loc of candidateLocations) {
+        for (const folder of candidateFolders) {
+            const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+            const filePath = resolveCacheRelativePath(dir, filename)
+            if (filePath && fs.existsSync(filePath)) matches.push({ folder, loc, dir, filePath })
+        }
+    }
 
     // Older clients only sent a filename. Keep that format safe when the file has
     // a unique location, but never guess if cache and download both contain it.
@@ -1869,7 +1962,7 @@ export const removeCacheFile = (filename: string, username?: string, requestedFo
     }
     if (matches.length === 0) return { deleted: false }
 
-    const { folder, dir, filePath } = matches[0]
+    const { folder, loc, dir, filePath } = matches[0]
     let coverCacheHash = ''
     try {
         coverCacheHash = getCoverCacheHash(filename, fs.statSync(filePath))
@@ -1899,16 +1992,25 @@ export const removeCacheFile = (filename: string, username?: string, requestedFo
     // 删除音频与歌词后，清理可能变空的父级歌单分类目录
     cleanEmptyParentDirs(filePath, dir)
 
-    const items = indexManager.getAll(normalizedUsername, folder)
+    const items = indexManager.getAll(normalizedUsername, folder, loc, false)
     const item = items.find(i => i.filename === filename)
-    if (item) indexManager.remove(normalizedUsername, item.id, folder, item.quality)
+    if (item) indexManager.removeByFilename(normalizedUsername, item.filename, folder, loc)
 
     // Cover cache is shared by filename. Preserve it while the same relative file
-    // still exists in the other root so deleting cache does not affect downloads.
-    const otherFolder: CacheFolder = folder === 'cache' ? 'music' : 'cache'
-    const otherDir = getCacheDir(normalizedUsername, otherFolder === 'music')
-    const otherPath = resolveCacheRelativePath(otherDir, filename)
-    const hasCounterpart = !!otherPath && fs.existsSync(otherPath)
+    // still exists in any other folder or cache root.
+    let hasCounterpart = false
+    for (const checkLoc of getCacheLocations(normalizedUsername)) {
+        for (const checkFolder of ['cache', 'music'] as const) {
+            if (checkLoc === loc && checkFolder === folder) continue
+            const otherDir = getCacheDir(normalizedUsername, checkFolder === 'music', checkLoc, false)
+            const otherPath = resolveCacheRelativePath(otherDir, filename)
+            if (otherPath && fs.existsSync(otherPath)) {
+                hasCounterpart = true
+                break
+            }
+        }
+        if (hasCounterpart) break
+    }
     if (!hasCounterpart) {
         try {
             const coverCacheDir = getCoverCacheDir(normalizedUsername)
@@ -1981,7 +2083,7 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
                                 (cached.size && cached.size < 750 * 1024 && expectedSec > 120 && cached.quality === '128k')
                             if (isCachedTeaser) {
                                 console.warn(`[文件缓存] 命中损坏的试听片段缓存 (${cached.filename})，予以忽略并剔除`)
-                                indexManager.remove(normalizedUsername, id, folder, cached.quality, loc)
+                                indexManager.removeByFilename(normalizedUsername, cached.filename, folder, loc)
                                 try { fs.unlinkSync(filePath) } catch { }
                                 continue
                             }
@@ -1997,14 +2099,14 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
                         }
                     } else {
                         // Stale index entry, cleanup
-                        if (!isLyricCheck) indexManager.remove(normalizedUsername, id, folder, cached.quality, loc)
+                        if (!isLyricCheck) indexManager.removeByFilename(normalizedUsername, cached.filename, folder, loc)
                     }
                 }
             }
         }
 
         // 1b. Search linked audio in Custom Music Directory (exact ID match beats cross-source naming collisions)
-        if (!isLyricCheck && normalizedUsername !== '_open') {
+        if (!isLyricCheck && songInfo.includeCustom !== false && normalizedUsername !== '_open') {
             try {
                 const { checkCustomAudioCache } = require('./customMusicManager') as typeof import('./customMusicManager')
                 const customHit = checkCustomAudioCache(songInfo, normalizedUsername)
@@ -2079,7 +2181,7 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
                                     (cachedAny.size && cachedAny.size < 750 * 1024 && expectedSec > 120 && cachedAny.quality === '128k')
                                 if (isCachedTeaser) {
                                     console.warn(`[文件缓存] 命中损坏的试听片段缓存 (${cachedAny.filename})，予以忽略并剔除`)
-                                    indexManager.remove(normalizedUsername, id, folder, cachedAny.quality, loc)
+                                    indexManager.removeByFilename(normalizedUsername, cachedAny.filename, folder, loc)
                                     try { fs.unlinkSync(filePath) } catch { }
                                     continue
                                 }
@@ -2252,19 +2354,25 @@ export const saveLyricCache = (songInfo: any, lyricsObj: any, username?: string,
             ? [explicitFolder]
             : (isOnlyDownload ? ['music', 'cache'] : ['cache', 'music'])
 
+        const locations: Array<string | undefined> = typeof getCacheLocations === 'function' ? getCacheLocations(normalizedUsername) : [undefined]
+
         const findCachedAudio = (folder: 'cache' | 'music', exact: boolean) => {
-            const cached = indexManager.get(normalizedUsername, id, folder, songInfo.quality, exact)
-            if (!cached?.filename) return null
-            const root = getCacheDir(normalizedUsername, folder === 'music')
-            const filePath = path.join(root, cached.filename)
-            if (!fs.existsSync(filePath)) return null
-            return {
-                exists: true,
-                path: filePath,
-                quality: cached.quality,
-                folder,
-                filename: cached.filename
+            for (const loc of locations) {
+                const cached = indexManager.get(normalizedUsername, id, folder, songInfo.quality, exact, loc, false)
+                if (!cached?.filename) continue
+                const root = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+                const filePath = path.join(root, cached.filename)
+                if (!fs.existsSync(filePath)) continue
+                return {
+                    exists: true,
+                    path: filePath,
+                    quality: cached.quality,
+                    folder,
+                    location: loc,
+                    filename: cached.filename
+                }
             }
+            return null
         }
 
         let audioResult: any = { exists: false }
@@ -2321,12 +2429,13 @@ export const saveLyricCache = (songInfo: any, lyricsObj: any, username?: string,
             ? [audioResult.folder]
             : preferredFolders
         for (const folder of foldersToUpdate) {
-            const existing = indexManager.get(normalizedUsername, id, folder, quality, !!audioResult.exists)
+            const targetLoc = audioResult.exists ? audioResult.location : undefined
+            const existing = indexManager.get(normalizedUsername, id, folder, quality, !!audioResult.exists, targetLoc, false)
             if (existing) {
-                const root = getCacheDir(normalizedUsername, folder === 'music')
+                const root = getCacheDir(normalizedUsername, folder === 'music', targetLoc, false)
                 existing.lyricFilename = path.relative(root, finalPath).replace(/\\/g, '/')
                 existing.hasLyric = true
-                indexManager.save(normalizedUsername, folder)
+                indexManager.save(normalizedUsername, folder, targetLoc)
                 break
             }
         }
@@ -2608,7 +2717,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
     const downloadSource = detectDownloadSource(url, provenance.downloadSource || songInfo.downloadSource || songInfo.source)
     const sourceName = provenance.sourceName || songInfo.sourceName
 
-    const result = checkCache({ ...songInfo, quality, exactQuality: true }, username, false)
+    const result = checkCache({ ...songInfo, quality, exactQuality: true, includeCustom: false }, username, false)
     if (result.path) protectCachePath(result.path)
     if (result.exists && !result.isCollision) {
         const targetFolder: 'cache' | 'music' = isOnlyDownload ? 'music' : 'cache'
@@ -2709,6 +2818,18 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                 console.warn(`[文件缓存] 删除缓存副本失败: ${result.filename}`, e)
             }
 
+            // 通知 OpenList 上传监听器：晋升到 music 目录的新文件可纳入上传
+            const lxPromote = (globalThis as any).lx
+            if (lxPromote?.fileCachedUploadListeners?.length) {
+                for (const fn of lxPromote.fileCachedUploadListeners) {
+                    try {
+                        fn({ user: normalizedUsername, folderType: 'music', localPath: finalPath, meta: { source: metadata.source, songmid: id, quality: actualQuality, origin: 'platform', explicit: provenance.explicitDownload === true } })
+                    } catch (e) {
+                        console.warn('[fileCache] fileCachedUpload listener error:', e)
+                    }
+                }
+            }
+
             console.log(`[文件缓存] 已复制缓存歌曲至下载目录: ${path.basename(finalPath)}`)
             cacheProgress.set(songKey, { progress: 100, status: 'finished', total: stat.size, received: stat.size })
             expireProgress(songKey)
@@ -2729,11 +2850,12 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
     // 因为 OpenList 上传备份本身也是全局触发（见 downloadAndCacheImpl 的 fileCachedUploadListeners），
     // 故「优先使用 OpenList 取回」不限定 Subsonic。是否启用由 openlist 自身开关（enable + 用户备份配置）决定，
     // 由 openlist.playback.enable 总开关控制；Subsonic 的入口开关不影响 Web 下载器。
-    if (username) {
+    const restoreUser = (username && username !== 'default') ? username : '_open'
+    {
       const targetFolder: 'cache' | 'music' = isOnlyDownload ? 'music' : 'cache'
       const restoreResolver = (globalThis as any).lx?.cacheRestoreResolver
       protectCachePath(path.join(dir, baseName + '.mp3'))
-      const restored = restoreResolver ? await restoreResolver(username, targetFolder, dir, baseName, quality || 'unknown', signal) : null
+      const restored = restoreResolver ? await restoreResolver(restoreUser, targetFolder, dir, baseName, quality || 'unknown', signal) : null
       if (restored) {
         cacheProgress.set(songKey, { progress: 100, status: 'finished', total: restored.size, received: restored.size })
         expireProgress(songKey)
@@ -2995,20 +3117,22 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
                     const folderType: 'cache' | 'music' = isOnlyDownload ? 'music' : 'cache'
 
-                    indexManager.update(normalizedUsername, {
-                        id, songmid: id, name: metadata.name, singer: metadata.singer,
-                        album: metadata.album, albumId: metadata.albumId, img: metadata.img,
-                        interval: metadata.interval, source: metadata.source, requestedSource,
-                        downloadSource, sourceName,
-                        quality: actualQuality, filename: finalBaseName + ext,
-                        folder: folderType, mtime: Date.now(), size: received,
-                        ext: ext.replace('.', ''), hasCover: false, hasLyric: false,
-                        audioContainer: inspection.audioContainer,
-                        bitrate: inspection.bitrate,
-                        sampleRate: inspection.sampleRate,
-                        bitDepth: inspection.bitDepth,
-                        nativeIds: extractNativeIds(songInfo)
-                    }, folderType)
+                    if (!provenance.customTargetDir) {
+                        indexManager.update(normalizedUsername, {
+                            id, songmid: id, name: metadata.name, singer: metadata.singer,
+                            album: metadata.album, albumId: metadata.albumId, img: metadata.img,
+                            interval: metadata.interval, source: metadata.source, requestedSource,
+                            downloadSource, sourceName,
+                            quality: actualQuality, filename: finalBaseName + ext,
+                            folder: folderType, mtime: Date.now(), size: received,
+                            ext: ext.replace('.', ''), hasCover: false, hasLyric: false,
+                            audioContainer: inspection.audioContainer,
+                            bitrate: inspection.bitrate,
+                            sampleRate: inspection.sampleRate,
+                            bitDepth: inspection.bitDepth,
+                            nativeIds: extractNativeIds(songInfo)
+                        }, folderType)
+                    }
 
                     let tagger: any
                     let metadataWritable = false
@@ -3176,8 +3300,8 @@ export const replaceDownloadedMusicItem = async (
 ) => {
     const normalizedUsername = normalizeCacheUsername(username)
     const root = getCacheDir(normalizedUsername, true)
-    const currentItem = indexManager.get(normalizedUsername, originalItem.id, 'music', originalItem.quality, true)
-    if (!currentItem || currentItem.filename !== originalItem.filename) {
+    const currentItem = indexManager.getAll(normalizedUsername, 'music').find(item => item.filename === originalItem.filename)
+    if (!currentItem || currentItem.id !== originalItem.id || currentItem.quality !== originalItem.quality) {
         throw new Error('原文件已发生变化或已不存在')
     }
     if (quality === currentItem.quality) throw new Error('实际音质与原音质相同，无需替换')
@@ -3317,10 +3441,10 @@ export const replaceDownloadedMusicItem = async (
             size: finalStats.size,
         }
         replacementItem.hasCover = replacementItem.coverType !== 'none'
+        indexManager.removeByFilename(normalizedUsername, currentItem.filename, 'music')
+        removedOldIndex = true
         indexManager.update(normalizedUsername, replacementItem, 'music')
         updatedNewIndex = true
-        indexManager.remove(normalizedUsername, currentItem.id, 'music', currentItem.quality)
-        removedOldIndex = true
 
         try {
             if (backedUpOldAudio && fs.existsSync(oldAudioBackup)) fs.unlinkSync(oldAudioBackup)
@@ -3336,7 +3460,7 @@ export const replaceDownloadedMusicItem = async (
     } catch (err) {
         try {
             if (updatedNewIndex && replacementItem) {
-                indexManager.remove(normalizedUsername, replacementItem.id, 'music', replacementItem.quality)
+                indexManager.removeByFilename(normalizedUsername, replacementItem.filename, 'music')
             }
             if (installedNewLyric && targetLyricPath && fs.existsSync(targetLyricPath)) fs.unlinkSync(targetLyricPath)
             if (installedNewAudio && targetAudioPath && fs.existsSync(targetAudioPath)) fs.unlinkSync(targetAudioPath)
@@ -3432,14 +3556,16 @@ export const setIndexEmbedLyric = (
     metadata?: Pick<CacheItem, 'audioContainer' | 'metadataWritable' | 'metadataError' | 'embedLyricError'>,
 ) => {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-    for (const folder of ['cache', 'music'] as const) {
-        const items = indexManager.getAll(normalizedUsername, folder)
-        const found = items.find((i: any) => i.filename === filename)
-        if (found) {
-            (found as any).hasEmbedLyric = value
-            if (metadata) Object.assign(found, metadata)
-            indexManager.save(normalizedUsername, folder)
-            return true
+    for (const loc of getCacheLocations(normalizedUsername)) {
+        for (const folder of ['cache', 'music'] as const) {
+            const items = indexManager.getAll(normalizedUsername, folder, loc, false)
+            const found = items.find((i: any) => i.filename === filename)
+            if (found) {
+                (found as any).hasEmbedLyric = value
+                if (metadata) Object.assign(found, metadata)
+                indexManager.save(normalizedUsername, folder, loc)
+                return true
+            }
         }
     }
     return false
@@ -3867,7 +3993,7 @@ export const switchFolder = async (filenames: string[], username: string | undef
                 }
 
                 // Update Index
-                const removed = indexManager.remove(normalizedUsername, item.id, sourceFolder, item.quality)
+                const removed = indexManager.removeByFilename(normalizedUsername, filename, sourceFolder)
                 console.log(`[文件缓存][调试] 索引移除结果`, { filename, removed })
                 item.folder = targetFolder
                 indexManager.update(normalizedUsername, item, targetFolder)
@@ -3961,7 +4087,7 @@ export const switchBaseLocation = async (filenames: string[], username: string |
                 }
 
                 // Update Indices
-                indexManager.remove(normalizedUsername, item.id, sourceFolder, item.quality, sourceLoc)
+                indexManager.removeByFilename(normalizedUsername, filename, sourceFolder, sourceLoc)
                 // item is now in the other location's index
                 indexManager.update(normalizedUsername, item, sourceFolder, targetLoc)
 
@@ -4059,13 +4185,18 @@ export const categorizeFiles = async (filenames: string[], targetSubPath: string
         try {
             // Physically move file
             if (fs.existsSync(oldPath)) {
+                if (fs.existsSync(newPath)) {
+                    console.warn(`[文件缓存] 分类归档冲突: 目标文件已存在，已跳过 (${newFilename})`)
+                    failCount++
+                    continue
+                }
                 safeRenameSync(oldPath, newPath)
 
                 // Move lyrics if exist
                 const ext = path.extname(filename)
                 const oldLrcPath = oldPath.substring(0, oldPath.length - ext.length) + '.lrc'
                 const newLrcPath = newPath.substring(0, newPath.length - ext.length) + '.lrc'
-                if (fs.existsSync(oldLrcPath)) {
+                if (fs.existsSync(oldLrcPath) && !fs.existsSync(newLrcPath)) {
                     safeRenameSync(oldLrcPath, newLrcPath)
                 }
 
@@ -4155,7 +4286,7 @@ export const deleteSubDirectory = (username: string | undefined, folder: 'cache'
     if (deleteSongs) {
         // Remove from index
         for (const item of affectedItems) {
-            indexManager.remove(normalizedUsername, item.id, folder, item.quality)
+            indexManager.removeByFilename(normalizedUsername, item.filename, folder)
         }
         indexManager.save(normalizedUsername, folder)
 
@@ -4170,6 +4301,7 @@ export const deleteSubDirectory = (username: string | undefined, folder: 'cache'
     } else {
         // Move songs and lyrics to root
         let movedCount = 0
+        let skippedConflicts = 0
         for (const item of affectedItems) {
             const oldAudioPath = path.join(root, item.filename)
             const newFilename = path.basename(item.filename)
@@ -4178,6 +4310,11 @@ export const deleteSubDirectory = (username: string | undefined, folder: 'cache'
             try {
                 if (fs.existsSync(oldAudioPath)) {
                     if (oldAudioPath !== newAudioPath) {
+                        if (fs.existsSync(newAudioPath)) {
+                            console.warn(`[文件缓存] 移动至根目录冲突: 目标文件已存在，已跳过 (${item.filename})`)
+                            skippedConflicts++
+                            continue
+                        }
                         safeRenameSync(oldAudioPath, newAudioPath)
                     }
                 }
@@ -4185,10 +4322,12 @@ export const deleteSubDirectory = (username: string | undefined, folder: 'cache'
                     const oldLrcPath = path.join(root, item.lyricFilename)
                     const newLrcFilename = path.basename(item.lyricFilename)
                     const newLrcPath = path.join(root, newLrcFilename)
-                    if (fs.existsSync(oldLrcPath) && oldLrcPath !== newLrcPath) {
+                    if (fs.existsSync(oldLrcPath) && oldLrcPath !== newLrcPath && !fs.existsSync(newLrcPath)) {
                         safeRenameSync(oldLrcPath, newLrcPath)
+                        item.lyricFilename = newLrcFilename
+                    } else if (!fs.existsSync(oldLrcPath)) {
+                        item.lyricFilename = newLrcFilename
                     }
-                    item.lyricFilename = newLrcFilename
                 }
 
                 item.filename = newFilename
@@ -4196,17 +4335,20 @@ export const deleteSubDirectory = (username: string | undefined, folder: 'cache'
                 movedCount++
             } catch (e: any) {
                 console.error('[文件缓存] 移动歌曲至根目录失败 (' + item.filename + '):', e)
+                skippedConflicts++
             }
         }
         indexManager.save(normalizedUsername, folder)
 
-        // Remove empty directory (or with leftover unknown files)
-        try {
-            fs.rmSync(targetDir, { recursive: true, force: true })
-        } catch (e: any) {
-            console.warn('[文件缓存] 删除已清空分类目录警告:', e)
+        // Remove empty directory only when no conflicting files remain inside
+        if (skippedConflicts === 0) {
+            try {
+                fs.rmSync(targetDir, { recursive: true, force: true })
+            } catch (e: any) {
+                console.warn('[文件缓存] 删除已清空分类目录警告:', e)
+            }
         }
-        return { success: true, affectedCount: movedCount, action: 'moved_to_root' }
+        return { success: true, affectedCount: movedCount, skippedConflicts, action: 'moved_to_root' }
     }
 }
 

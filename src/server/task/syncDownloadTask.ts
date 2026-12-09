@@ -568,7 +568,7 @@ export const migrateSyncStorage = async (
       for (const item of fileCache.indexManager.getAll(username, 'music', currentLoc)) {
         const dstFile = path.join(fileCache.getCacheDir(username, true, targetLocStr), item.filename)
         if (fs.existsSync(dstFile)) {
-          fileCache.indexManager.remove(username, item.id, 'music', item.quality, currentLoc)
+          fileCache.indexManager.removeByFilename(username, item.filename, 'music', currentLoc)
         }
       }
     }
@@ -610,8 +610,7 @@ export const migrateSyncStorage = async (
           }
         }
 
-        const idxKey = `${item.id}_${item.quality || 'unknown'}`
-        customIndex.set(idxKey, { ...item, filename: targetFilename, lyricFilename: finalLyricFilename })
+        customIndex.set(targetFilename, { ...item, filename: targetFilename, folder: 'custom' as any, lyricFilename: finalLyricFilename })
         
         fileCache.cleanEmptyParentDirs(srcFile, srcDir)
         moved++
@@ -623,7 +622,7 @@ export const migrateSyncStorage = async (
       for (const item of fileCache.indexManager.getAll(username, 'music', currentLoc)) {
         const dstFile = path.join(customDir, item.filename)
         if (fs.existsSync(dstFile)) {
-          fileCache.indexManager.remove(username, item.id, 'music', item.quality, currentLoc)
+          fileCache.indexManager.removeByFilename(username, item.filename, 'music', currentLoc)
         }
       }
     }
@@ -824,10 +823,9 @@ export const downloadSongToSubPath = async (
         const stat = fs.statSync(audioFullPath)
 
         const customIndex = loadCustomSyncIndex(customDir)
-        const idxKey = `${songId}_${finalQuality}`
         const metadata = fileCache.extractSongMetadata(finalSongInfo)
 
-        customIndex.set(idxKey, {
+        customIndex.set(targetFilename, {
           id: songId,
           songmid: songId,
           name: metadata.name,
@@ -842,7 +840,7 @@ export const downloadSongToSubPath = async (
           sourceName: finalSongInfo.sourceName,
           quality: finalQuality,
           filename: targetFilename,
-          folder: 'music',
+          folder: 'custom' as any,
           subPath,
           mtime: stat.mtimeMs,
           size: stat.size,
@@ -965,7 +963,10 @@ const getLocalSongsMap = (username: string, subPath: string, cacheLocation: stri
     if (!customDir) return new Map()
     const map = new Map<string, fileCache.CacheItem>()
     for (const item of Array.from(loadCustomSyncIndex(customDir).values())) {
-      if (item.subPath === subPath) map.set(item.id, item)
+      if (item.subPath === subPath) {
+        const normId = fileCache.normalizeSongId(item) || item.id
+        map.set(normId, item)
+      }
     }
     return map
   }
@@ -1000,7 +1001,8 @@ const deleteLocalSong = (username: string, songId: string, subPath: string, cach
     const index = loadCustomSyncIndex(customDir)
     let deleted = false
     for (const [key, item] of Array.from(index.entries())) {
-      if (item.id === songId && item.subPath === subPath) {
+      const normId = fileCache.normalizeSongId(item) || item.id
+      if ((normId === songId || item.id === songId) && item.subPath === subPath) {
         const filePath = path.join(customDir, item.filename)
         try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath) } catch { }
         if (item.lyricFilename) {
@@ -1019,7 +1021,7 @@ const deleteLocalSong = (username: string, songId: string, subPath: string, cach
   let deleted = false
   for (const item of toDelete) {
     try {
-      fileCache.removeCacheFile(item.filename, username, 'music')
+      fileCache.removeCacheFile(item.filename, username, 'music', cacheLocation)
       deleted = true
     } catch (e: any) {
       syncLog.warn(`[同步下载] 删除文件失败: ${item.filename}: ${e.message}`)
@@ -1233,14 +1235,34 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
             // 体积缩水保护：获取新下载文件的大小，防止音源返回假高音质文件覆盖本地高质量文件
             const songId = fileCache.normalizeSongId(song)
             const effectiveLoc = getEffectiveCacheLocation(username)
-            const newItem = fileCache.indexManager.get(username, songId, 'music', quality, false, effectiveLoc)
+            const isCustomLoc = effectiveLoc === CACHE_LOCATION_CUSTOM
+            const customDirForUpgrade = isCustomLoc ? getCustomSyncDir(username) : null
+            const newItem = isCustomLoc
+              ? (customDirForUpgrade
+                  ? Array.from(loadCustomSyncIndex(customDirForUpgrade).values()).find(it =>
+                      (fileCache.normalizeSongId(it) || it.id) === songId && it.filename !== oldExisting.filename
+                    )
+                  : undefined)
+              : fileCache.indexManager.get(username, songId, 'music', quality, false, effectiveLoc)
             const oldSize = oldExisting.size ?? 0
             const newSize = newItem?.size ?? 0
             const isTargetHigher = getQualityRank(quality) > getQualityRank(oldExisting.quality)
             if (isTargetHigher && oldSize > 0 && newSize > 0 && newSize < oldSize) {
               // 新文件体积小于旧文件，疑似假高音质，拒绝替换并清除刚下载的劣质文件
               addLog(progress, `  ⚠ 体积缩水保护：${song.name} 新文件 (${newSize}B) < 旧文件 (${oldSize}B)，已拒绝替换`)
-              try { if (newItem?.filename) fileCache.removeCacheFile(newItem.filename, username, 'music') } catch { }
+              try {
+                if (newItem?.filename) {
+                  if (isCustomLoc && customDirForUpgrade) {
+                    const idx = loadCustomSyncIndex(customDirForUpgrade)
+                    const fp = path.join(customDirForUpgrade, newItem.filename)
+                    if (fs.existsSync(fp)) fs.unlinkSync(fp)
+                    idx.delete(newItem.filename)
+                    saveCustomSyncIndex(customDirForUpgrade, idx)
+                  } else {
+                    fileCache.removeCacheFile(newItem.filename, username, 'music', effectiveLoc)
+                  }
+                }
+              } catch { }
               progress.failCount++
               totalFailed++
               const cover = song.img || song.pic || song.picUrl || song.meta?.picUrl || song.meta?.pic || song.meta?.albumPic || song.meta?.cover || song.album?.picUrl || song.album?.pic || song.album?.img || song.otherSource?.meta?.picUrl || ''
@@ -1259,7 +1281,17 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
               continue
             }
             try {
-              fileCache.removeCacheFile(oldExisting.filename, username, 'music')
+              if (isCustomLoc && customDirForUpgrade) {
+                const idx = loadCustomSyncIndex(customDirForUpgrade)
+                const fp = path.join(customDirForUpgrade, oldExisting.filename)
+                if (fs.existsSync(fp)) fs.unlinkSync(fp)
+                for (const [k, v] of Array.from(idx.entries())) {
+                  if (v.filename === oldExisting.filename) idx.delete(k)
+                }
+                saveCustomSyncIndex(customDirForUpgrade, idx)
+              } else {
+                fileCache.removeCacheFile(oldExisting.filename, username, 'music', effectiveLoc)
+              }
             } catch { }
           }
           progress.successCount++

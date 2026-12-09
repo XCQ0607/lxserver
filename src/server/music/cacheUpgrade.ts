@@ -10,9 +10,10 @@ import { resolveContainedPath, resolvePublicUrl } from '../auth/security'
 import { collectCacheMediaAsync } from './cacheCleanup'
 import { inspectCompleteFlac, inspectCompleteMp3 } from './completeAudio'
 import {
-  cacheProgress, extractNativeIds, extractSongMetadata, getCacheDir, getProgressKey,
+  cacheProgress, extractNativeIds, extractSongMetadata, getCacheDir, getCacheLocations, getProgressKey,
   getUserCacheLocation, indexManager, normalizeSongId, parseDurationSeconds,
 } from './fileCache'
+import { checkCustomAudioCache } from './customMusicManager'
 
 const MAX_BYTES = 96 * 1024 * 1024
 const MAX_TOTAL_TIME_MS = 3 * 60_000
@@ -75,20 +76,21 @@ export function validateUpgradeInput(song: any, quality: string) {
 // Cache admission is non-destructive: an upgrade never deletes, relabels, or repairs an existing file.
 export function hasExactUpgradeCopy(song: any, quality: string, username: string) {
   const id = normalizeSongId(song)
-  const location = getUserCacheLocation(username)
-  for (const folder of ['music', 'cache'] as const) {
-    const index = indexManager.load(username, folder, location, false)
-    for (const tier of [quality, ...upgradeAliases(quality)]) {
-      const entry = index.get(`${id}_${tier}`)
-      if (!entry?.filename || entry.source !== song.source || entry.audioContainer === 'encrypted' ||
-          !isSameUpgradeTier(entry.quality, quality)) continue
-      try {
-        const file = fs.lstatSync(resolveContainedPath(getCacheDir(username, folder === 'music', location, false), entry.filename))
-        if (file.isFile() && file.size > 0 && (!entry.size || entry.size === file.size)) return true
-      } catch { /* Missing/unreadable entries are not hits. */ }
+  for (const location of getCacheLocations(username)) {
+    for (const folder of ['music', 'cache'] as const) {
+      const index = indexManager.load(username, folder, location, false)
+      for (const tier of [quality, ...upgradeAliases(quality)]) {
+        const entry = index.get(`${id}_${tier}`)
+        if (!entry?.filename || entry.source !== song.source || entry.audioContainer === 'encrypted' ||
+            !isSameUpgradeTier(entry.quality, quality)) continue
+        try {
+          const file = fs.lstatSync(resolveContainedPath(getCacheDir(username, folder === 'music', location, false), entry.filename))
+          if (file.isFile() && file.size > 0 && (!entry.size || entry.size === file.size)) return true
+        } catch { /* Missing/unreadable entries are not hits. */ }
+      }
     }
   }
-  return false
+  return checkCustomAudioCache({ ...song, quality, exactQuality: true }, username).exists
 }
 
 async function openAudioResponse(url: string, signal: AbortSignal, redirects = 0): Promise<IncomingMessage> {

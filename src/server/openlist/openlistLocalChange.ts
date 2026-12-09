@@ -40,19 +40,24 @@ export function createLocalChangedChecker(deps: LocalChangeDeps) {
     /** useMemo=false 用于文件刚落盘的钩子，避免读到本轮早期对同一路径的旧判定。 */
     changed(row: LocalChangeRow, useMemo = true): boolean {
       if (!deps.exists(row.local_path)) return false
-      const st = deps.stat(row.local_path)
-      if (!row.local_hash) return row.size !== st.size || row.local_mtime == null || st.mtimeMs !== row.local_mtime
-      const hit = useMemo ? memo?.get(row.local_path) : undefined
-      if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.localHash === row.local_hash) return hit.changed
-      const changed = deps.hash(row.local_path) !== row.local_hash
-      const after = deps.stat(row.local_path)
-      if (after.size !== st.size || after.mtimeMs !== st.mtimeMs) return true
-      // 后台已确认内容相同，更新观察基线，避免仅 touch 后永久显示待上传。
-      if (!changed && row.id && (row.size !== st.size || row.local_mtime !== st.mtimeMs)) {
-        deps.onBaseline?.(row, st.size, st.mtimeMs)
+      try {
+        const st = deps.stat(row.local_path)
+        if (!row.local_hash) return row.size !== st.size || row.local_mtime == null || st.mtimeMs !== row.local_mtime
+        const hit = useMemo ? memo?.get(row.local_path) : undefined
+        if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs && hit.localHash === row.local_hash) return hit.changed
+        const changed = deps.hash(row.local_path) !== row.local_hash
+        const after = deps.stat(row.local_path)
+        if (after.size !== st.size || after.mtimeMs !== st.mtimeMs) return true
+        // 后台已确认内容相同，更新观察基线，避免仅 touch 后永久显示待上传。
+        if (!changed && row.id && (row.size !== st.size || row.local_mtime !== st.mtimeMs)) {
+          deps.onBaseline?.(row, st.size, st.mtimeMs)
+        }
+        if (useMemo) memo?.set(row.local_path, { size: st.size, mtimeMs: st.mtimeMs, localHash: row.local_hash, changed })
+        return changed
+      } catch (e: any) {
+        if (e?.code === 'ENOENT') return false
+        throw e
       }
-      if (useMemo) memo?.set(row.local_path, { size: st.size, mtimeMs: st.mtimeMs, localHash: row.local_hash, changed })
-      return changed
     },
   }
 }

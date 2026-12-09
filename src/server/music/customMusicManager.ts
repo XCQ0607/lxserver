@@ -404,7 +404,7 @@ const scanCustomIndex = async (username: string) => {
         // 若当前条目尚未关联（source 为 custom 或缺少 songmid），尝试从目录内的索引文件中借用关联信息
         // relPath 形如 "歌手 - 歌名.mp3" 或 "subdir/歌手 - 歌名.mp3"，与 cache/music 索引中 filename 字段匹配
         const needLink = !existing || existing.source === 'custom' || !existing.songmid || existing.songmid === existing.id
-        const borrowed = needLink ? (linkedInfoMap.get(relPath) ?? linkedInfoMap.get(path.basename(relPath))) : undefined
+        const borrowed = needLink ? linkedInfoMap.get(relPath) : undefined
 
         const newItem: CustomCacheItem = {
             id: borrowed?.id || id,
@@ -427,7 +427,7 @@ const scanCustomIndex = async (username: string) => {
             coverType: hasEmbedCover ? 'embedded' : (borrowed?.coverType || existing?.coverType || 'none'),
             hasLyric: hasLyricOnDisk,
             hasEmbedLyric,
-            lyricFilename: hasLyricOnDisk ? path.basename(lrcFilePath) : undefined,
+            lyricFilename: hasLyricOnDisk ? path.relative(customDir, lrcFilePath).replace(/\\/g, '/') : undefined,
             bitrate,
             sampleRate,
             bitDepth
@@ -501,14 +501,26 @@ export const getCustomCover = async (filename: string, username: string) => {
             for (const pic of pics) {
                 if (pic && pic.data) {
                     const data = Buffer.from(pic.data)
-                    const mime = detectImageMime(data) || pic.mimeType || 'image/jpeg'
-                    return { data, mime }
+                    const detected = detectImageMime(data)
+                    if (!detected) continue
+                    return { data, mime: detected }
                 }
             }
         }
     } catch (e) {
     } finally {
         try { if (tagger) tagger.dispose() } catch (e) { }
+    }
+    const item = customIndexManager.load(username).get(filename)
+    if (item?.img && /^https?:\/\//i.test(item.img)) {
+        try {
+            const resp = await fetch(item.img, { signal: AbortSignal.timeout(8000) })
+            if (resp.ok) {
+                const data = Buffer.from(await resp.arrayBuffer())
+                const detected = detectImageMime(data)
+                if (detected) return { data, mime: detected }
+            }
+        } catch { /* ignore remote cover fetch failure */ }
     }
     return null
 }
@@ -615,30 +627,42 @@ const linkCustomSongUnlocked = async (filename: string, songInfo: any, username:
     if (!filePath || !fs.existsSync(filePath)) throw new Error('音频文件未找到: ' + filename)
 
     // 1. 尝试使用 MusicTagger 写入 ID3 标签
+    let tagger: any
     try {
-        const tagger = new MusicTagger()
+        tagger = new MusicTagger()
         tagger.loadPath(filePath)
         if (songInfo.name) tagger.title = songInfo.name
         if (songInfo.singer) tagger.artist = songInfo.singer
         if (songInfo.albumName) tagger.album = songInfo.albumName
         tagger.save()
-        tagger.dispose()
     } catch (e: any) {
         console.warn(`[自定义音乐] 写入音频标签失败: ${e.message}，继续更新索引`)
+    } finally {
+        try { if (tagger) tagger.dispose() } catch { }
     }
 
     // 2. 更新 custom_index.json 中的元数据
     const index = customIndexManager.load(username)
     const existing = index.get(filename)
     const stats = fs.statSync(filePath)
+    const relDir = path.dirname(filename).replace(/\\/g, '/')
+    const derivedSubPath = relDir === '.' ? '' : relDir
+    const linkedSource = songInfo.source || 'custom'
+    const normalizedLinkedId = linkedSource !== 'custom' && linkedSource !== 'local'
+        ? fileCache.normalizeSongId({ id: songInfo.id, songmid: songInfo.songmid, source: linkedSource })
+        : ''
+    const resolvedCoverType: CustomCacheItem['coverType'] =
+        existing?.coverType && existing.coverType !== 'none'
+            ? existing.coverType
+            : (songInfo.img ? 'remote' : 'none')
 
     const updatedItem: CustomCacheItem = {
         ...(existing || {}),
         filename,
-        subPath: existing?.subPath || '',
+        subPath: existing?.subPath || derivedSubPath,
         folder: 'custom',
-        source: songInfo.source || 'custom',
-        id: songInfo.id || existing?.id || `custom_${crypto.createHash('md5').update(filename).digest('hex')}`,
+        source: linkedSource,
+        id: normalizedLinkedId || songInfo.id || existing?.id || `custom_${crypto.createHash('md5').update(filename).digest('hex')}`,
         songmid: songInfo.songmid || songInfo.id || existing?.songmid,
         name: songInfo.name || existing?.name || path.basename(filename),
         singer: songInfo.singer || existing?.singer || '未知歌手',
@@ -651,6 +675,7 @@ const linkCustomSongUnlocked = async (filename: string, songInfo: any, username:
         mtime: stats.mtimeMs,
         ext: path.extname(filePath).replace('.', ''),
         hasCover: existing?.hasCover || !!songInfo.img,
+        coverType: resolvedCoverType,
         hasLyric: existing?.hasLyric || false,
         hasEmbedLyric: existing?.hasEmbedLyric || false
     }
@@ -1113,6 +1138,9 @@ export const replaceCustomMusicItem = async (
 
         targetAudioPath = resolveSafePath(customDir, targetAudioFilename)!
         targetLyricPath = resolveSafePath(customDir, targetLyricFilename)!
+        if (targetAudioPath !== oldAudioPath && fs.existsSync(targetAudioPath)) {
+            throw new Error(`目标文件已存在，已取消替换以避免覆盖: ${targetAudioFilename}`)
+        }
 
         // 备份旧音频
         fs.renameSync(oldAudioPath, oldAudioBackup)

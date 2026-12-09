@@ -4712,7 +4712,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
             // Fire and forget (background download) with Abort support
             const reqUsername = (req.headers['x-user-name'] as string) || ''
-            const isPublic = !reqUsername || reqUsername === 'default'
+            const isPublic = !reqUsername || reqUsername === 'default' || reqUsername === 'open' || reqUsername === '_open'
             let username = '_open'
 
             if (!isPublic) {
@@ -4864,6 +4864,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             username = verified
           }
           const folderParam = urlObj.searchParams.get('folder')
+          if (folderParam === 'custom') {
+            customMusicManager.serveCustomFile(req, res, decodedFilename, username)
+            return
+          }
           const requestedFolder = folderParam === 'cache' || folderParam === 'music' ? folderParam as fileCache.CacheFolder : undefined
           fileCache.serveCacheFile(req, res, decodedFilename, username, requestedFolder)
           return
@@ -5100,7 +5104,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end('Missing filename')
           return
         }
-        const originalCover = await fileCache.getCacheCover(filename, username) as any
+        const coverFolder = urlObj.searchParams.get('folder')
+        const originalCover = (coverFolder === 'custom'
+          ? await customMusicManager.getCustomCover(filename, username)
+          : await fileCache.getCacheCover(filename, username)) as any
         const cover = originalCover?.data && urlObj.searchParams.has('size') ? await coverThumbnail(originalCover, urlObj.searchParams.get('size')) : originalCover
         if (cover && cover.data) {
           res.writeHead(200, {
@@ -5609,7 +5616,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       // [新增-GET] 读取本地缓存音频文件内嵌歌词（供播放时使用）
       if (pathname === '/api/music/cache/embedLyric' && req.method === 'GET') {
         const reqUsername = (req.headers['x-user-name'] as string) || ''
-        const isPublic = !reqUsername || reqUsername === 'default'
+        const isPublic = !reqUsername || reqUsername === 'default' || reqUsername === 'open' || reqUsername === '_open'
         let username = '_open'
         if (!isPublic) {
           const verified = verifyUserAuth(req)
@@ -5621,27 +5628,49 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           username = verified
         }
         const filename = urlObj.searchParams.get('filename') || ''
-        const folder = (urlObj.searchParams.get('folder') || 'cache') as 'cache' | 'music'
+        const folderParam = urlObj.searchParams.get('folder')
         if (!filename) {
           res.writeHead(400, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: 'Missing filename' }))
           return
         }
         try {
-          const dir = fileCache.getCacheDir(username, folder === 'music')
-          const filePath = path.join(dir, filename)
-          if (!fs.existsSync(filePath)) {
+          let filePath = ''
+          if (folderParam === 'custom') {
+            const customDir = customMusicManager.getCustomMusicDir(username)
+            if (customDir) {
+              const candidate = resolveContainedPath(customDir, filename)
+              if (fs.existsSync(candidate)) filePath = candidate
+            }
+          } else {
+            const folders: Array<'cache' | 'music'> = (folderParam === 'cache' || folderParam === 'music') ? [folderParam] : ['cache', 'music']
+            for (const loc of fileCache.getCacheLocations(username)) {
+              for (const f of folders) {
+                const dir = fileCache.getCacheDir(username, f === 'music', loc, false)
+                const candidate = resolveContainedPath(dir, filename)
+                if (fs.existsSync(candidate)) {
+                  filePath = candidate
+                  break
+                }
+              }
+              if (filePath) break
+            }
+          }
+          if (!filePath) {
             res.writeHead(404, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, message: '文件不存在' }))
             return
           }
           const { MusicTagger: MT } = require('music-tag-native')
           const tagger = new MT()
-          tagger.loadPath(filePath)
-          const lrc = tagger.lyrics || ''
-          tagger.dispose()
-          res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: true, lrc }))
+          try {
+            tagger.loadPath(filePath)
+            const lrc = tagger.lyrics || ''
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: true, lrc }))
+          } finally {
+            try { tagger.dispose() } catch { }
+          }
         } catch (e: any) {
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: e.message || '读取内嵌歌词失败' }))
@@ -5677,17 +5706,22 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
             for (const filename of filenames) {
               let filePath = ''
-              let folder: 'cache' | 'music' = 'cache'
+              let foundDir = ''
 
-              // 在 cache 和 music 两个目录中查找文件
-              for (const f of ['cache', 'music'] as const) {
-                const dir = fileCache.getCacheDir(username, f === 'music')
-                const candidate = path.join(dir, filename)
-                if (fs.existsSync(candidate)) {
-                  filePath = candidate
-                  folder = f
-                  break
+              // 在双根目录的 cache 和 music 中安全查找文件
+              for (const loc of fileCache.getCacheLocations(username)) {
+                for (const f of ['cache', 'music'] as const) {
+                  const dir = fileCache.getCacheDir(username, f === 'music', loc, false)
+                  try {
+                    const candidate = resolveContainedPath(dir, filename)
+                    if (fs.existsSync(candidate)) {
+                      filePath = candidate
+                      foundDir = dir
+                      break
+                    }
+                  } catch { /* reject traversal */ }
                 }
+                if (filePath) break
               }
 
               if (!filePath) {
@@ -5740,8 +5774,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 const ext = path.extname(filename)
                 const baseName = filename.slice(0, filename.length - ext.length)
                 const lrcFilename = baseName + '.lrc'
-                const dir = fileCache.getCacheDir(username, folder === 'music')
-                const lrcPath = path.join(dir, lrcFilename)
+                const lrcPath = resolveContainedPath(foundDir, lrcFilename)
 
                 let lyricText: string | null = null
 
@@ -5847,18 +5880,27 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const { identifyLocalSong } = require('./utils/identify')
             const username = verified
 
-            const dir = folder === 'custom'
-              ? customMusicManager.getCustomMusicDir(username)
-              : fileCache.getCacheDir(username, folder === 'music')
-
-            if (!dir) {
-              res.writeHead(404, { 'Content-Type': 'application/json' })
-              res.end(JSON.stringify({ success: false, message: 'Directory not found' }))
-              return
+            let filePath = ''
+            if (folder === 'custom') {
+              const customDir = customMusicManager.getCustomMusicDir(username)
+              if (!customDir) {
+                res.writeHead(404, { 'Content-Type': 'application/json' })
+                res.end(JSON.stringify({ success: false, message: 'Directory not found' }))
+                return
+              }
+              filePath = resolveContainedPath(customDir, filename)
+            } else {
+              for (const loc of fileCache.getCacheLocations(username)) {
+                const dir = fileCache.getCacheDir(username, folder === 'music', loc, false)
+                const candidate = resolveContainedPath(dir, filename)
+                if (fs.existsSync(candidate)) {
+                  filePath = candidate
+                  break
+                }
+              }
             }
-            const filePath = path.join(dir, filename) // [Fix] Allow subfolders
 
-            if (!fs.existsSync(filePath)) {
+            if (!filePath || !fs.existsSync(filePath)) {
               throw new Error('文件不存在: ' + filename)
             }
 
@@ -5923,8 +5965,19 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
         const name = urlObj.searchParams.get('name') || ''
         const singer = urlObj.searchParams.get('singer') || ''
-        let result: { exists: boolean; content?: any }
-        try { result = lookupLocalLyrics({ source, songmid, id: songId, name, singer, filename: urlObj.searchParams.get('filename'), folder: urlObj.searchParams.get('folder') || 'cache' }, username) }
+        const rawFilename = urlObj.searchParams.get('filename')
+        const explicitFolder = urlObj.searchParams.get('folder')
+        let result: { exists: boolean; content?: any } = { exists: false }
+        try {
+          if (rawFilename && !explicitFolder) {
+            for (const f of ['cache', 'music', 'custom'] as const) {
+              result = lookupLocalLyrics({ source, songmid, id: songId, name, singer, filename: rawFilename, folder: f, includeEmbedded: true }, username)
+              if (result.exists) break
+            }
+          } else {
+            result = lookupLocalLyrics({ source, songmid, id: songId, name, singer, filename: rawFilename, folder: explicitFolder || 'cache', includeEmbedded: true }, username)
+          }
+        }
         catch { res.writeHead(400); res.end(JSON.stringify({ success: false, message: '本地歌词路径无效' })); return }
         if (result.exists) {
           res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -5941,7 +5994,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           try {
             const { songInfo, lyricsObj, enableOnlyDownloadMode } = JSON.parse(body)
             const reqUsername = (req.headers['x-user-name'] as string) || ''
-            const isPublic = !reqUsername || reqUsername === 'default'
+            const isPublic = !reqUsername || reqUsername === 'default' || reqUsername === 'open' || reqUsername === '_open'
             let username = '_open'
 
             if (!isPublic) {
@@ -6243,20 +6296,31 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
                       if (imageUrl) {
                         try {
-                          let imgBuf: Buffer | null = null;
+                          let imgBuf: Buffer | null = null
+                          let imgMime = 'image/jpeg'
                           if (/^https?:\/\//i.test(imageUrl)) {
                             imgBuf = await fetchPublicBuffer(imageUrl)
                           } else if (imageUrl.startsWith('/api/music/cache/cover?')) {
                             // Read through the authenticated cache accessor; never trust Host for a loopback fetch.
                             const coverUrl = new URL(imageUrl, 'http://localhost')
                             const cover = await fileCache.getCacheCover(coverUrl.searchParams.get('filename') || '', proxyUser || '_open')
-                            if (cover) imgBuf = cover.data
+                            if (cover) {
+                              imgBuf = cover.data
+                              if (cover.mime) imgMime = cover.mime
+                            }
+                          } else if (imageUrl.startsWith('/api/music/custom/cover?')) {
+                            const coverUrl = new URL(imageUrl, 'http://localhost')
+                            const cover = await customMusicManager.getCustomCover(coverUrl.searchParams.get('filename') || '', proxyUser || '_open')
+                            if (cover) {
+                              imgBuf = cover.data
+                              if (cover.mime) imgMime = cover.mime
+                            }
                           }
 
                           if (imgBuf && imgBuf.length > 0) {
                             try {
                               // music-tag-native signature: (mime, data, type)
-                              tagger.pictures = [new MetaPicture('image/jpeg', new Uint8Array(imgBuf), 'Cover')]
+                              tagger.pictures = [new MetaPicture(imgMime, new Uint8Array(imgBuf), 'Cover')]
                             } catch (picErr) {
                               console.warn('[下载代理] 封面标签创建失败:', picErr)
                             }
@@ -7987,13 +8051,19 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             // 前端在音频加载失败后会把这首歌回退到本接口换取播放地址，若这里按「平台源」处理
             // 就会抛 PLATFORM_SOURCE_UNAVAILABLE，前端据此认定该曲无解并自动切歌。
             // 因此对已带本地直链的 custom 歌曲，直接原样回传该直链。
-            const customLocalUrl = (source === 'custom' || songInfo._isCustomDir || songInfo.folder === 'custom') &&
+            const isCustomReq = source === 'custom' || songInfo._isCustomDir || songInfo.folder === 'custom'
+            const customLocalUrl = isCustomReq &&
               typeof songInfo.url === 'string' && songInfo.url.startsWith('/api/music/custom/file')
               ? songInfo.url
               : null
             if (customLocalUrl) {
               console.log(`[歌曲播放] custom 目录歌曲直接回传本地直链 (请求ID: ${reqId || '无'})`)
               result = { url: customLocalUrl, source, quality: quality || '320k' }
+            } else if (isCustomReq && verifiedUsername && verifiedUsername !== '_open') {
+              const customHit = customMusicManager.checkCustomAudioCache({ ...songInfo, quality }, verifiedUsername)
+              if (customHit.exists && customHit.url) {
+                result = { url: customHit.url, source, quality: customHit.quality || quality || '320k' }
+              }
             }
 
             let customSourceError: string | null = null
@@ -9225,7 +9295,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 const raw = global.lx.config['openlist.userBackups']
                 let rules: any[] = []
                 try { rules = typeof raw === 'string' ? JSON.parse(raw) : raw || [] } catch { /* 校验警告已返回 */ }
-                const udRules = Array.isArray(rules) ? rules.filter(r => r?.enabled && (global.lx.config['backup.openlist.types'] === undefined || r.backupCache === true) && r.mode === 'upload-delete') : []
+                const udRules = Array.isArray(rules) ? rules.filter(r => r?.enabled && (global.lx.config['backup.openlist.types'] === undefined || r.backupCache === true || r.backupDownload === true) && r.mode === 'upload-delete') : []
                 if (udRules.length) {
                   // 保存为 upload-delete 时，对存量本地文件触发一次性迁移（异步，不阻塞保存响应）
                   for (const r of udRules) void triggerBackfillUploadDelete(r.user).catch(err => console.warn('[OpenList] 存量缓存迁移失败:', err?.message || err))

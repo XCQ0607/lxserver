@@ -2398,7 +2398,10 @@ window.LocalMusicManager = {
             const username = this.getCurrentUsername();
             const authToken = (window.getUserAuthHeaders ? window.getUserAuthHeaders()['x-user-token'] : null) || localStorage.getItem('lx_user_token') || '';
 
-            const resp = await fetch('/api/music/identify', {
+            const identifyUrl = typeof this.localMusicBrowseUrl === 'function'
+                ? this.localMusicBrowseUrl('/api/music/identify')
+                : '/api/music/identify';
+            const resp = await fetch(identifyUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -2656,7 +2659,10 @@ window.LocalMusicManager = {
             const username = this.getCurrentUsername();
             const authToken = (window.getUserAuthHeaders ? window.getUserAuthHeaders()['x-user-token'] : null) || localStorage.getItem('lx_user_token') || '';
 
-            const resp = await fetch('/api/music/identify', {
+            const identifyUrl = typeof this.localMusicBrowseUrl === 'function'
+                ? this.localMusicBrowseUrl('/api/music/identify')
+                : '/api/music/identify';
+            const resp = await fetch(identifyUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

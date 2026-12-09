@@ -533,7 +533,7 @@ function resolveUserDir(entry: UserBackupCfg, folderType: 'cache' | 'music' | 'l
   const legacy = folderType === 'music' ? entry.downloadDir : entry.cacheDir
   if (legacy && fs.existsSync(legacy)) return legacy
   try {
-    return getCacheDir(entry.user, folderType === 'music')
+    return getCacheDir(entry.user, folderType === 'music', undefined, false)
   } catch {
     return null
   }
@@ -859,15 +859,24 @@ export function isOpenlistCacheFirstEnabled(): boolean {
 }
 
 /** 在 OpenList 备份中按「确定性缓存文件名 base」匹配 verified/completed 记录 */
-function findOpenlistBackupRow(user: string, folderType: 'cache' | 'music', baseName: string): any | null {
-  const rows = listBackupsByUserFolder(user, folderType)
-  for (const row of rows) {
-    if (row.status !== 'verified' && row.status !== 'completed') continue
-    if (row.cloud_missing_count > 0) continue
-    if (!row.remote_path) continue
+function findOpenlistBackupRow(user: string, folderType: 'cache' | 'music', baseName: string, quality?: string): any | null {
+  const dbUser = normalizeUser(user)
+  const rows = listBackupsByUserFolder(dbUser, folderType)
+  const matchRow = (row: any) => {
+    if (row.status !== 'verified' && row.status !== 'completed') return false
+    if (row.cloud_missing_count > 0) return false
+    if (!row.remote_path) return false
+    if (quality && quality !== 'unknown' && row.quality && row.quality !== quality) return false
     const rowBase = path.basename(row.local_path, path.extname(row.local_path))
-    if (rowBase !== baseName) continue
-    return row
+    return rowBase === baseName
+  }
+  const direct = rows.find(matchRow)
+  if (direct) return direct
+  // 统一备份模式下，位于 CACHE_ROOTS.DATA 的 music 文件归属 _system/data（_data/music/<user>/...）
+  if (folderType === 'music' && (global.lx?.config as any)?.['backup.openlist.types'] !== undefined) {
+    const dataMusicDir = path.resolve(global.lx.dataPath, 'music', dbUser)
+    const dataRows = listBackupsByUserFolder('_system', 'data')
+    return dataRows.find(row => isSubPath(row.local_path, dataMusicDir) && matchRow(row)) || null
   }
   return null
 }
@@ -885,9 +894,11 @@ export async function tryRestoreFromOpenlist(
   quality: string,
   signal?: AbortSignal,
 ): Promise<{ size: number } | null> {
+  const dbUser = normalizeUser(user)
   const cfg = getConfig()
-  if (!cfg.enable || !isOpenlistCacheFirstEnabled() || !folderEnabled(user, folderType, cfg)) return null
-  const row = findOpenlistBackupRow(user, folderType, baseName)
+  const allowUnifiedMusic = folderType === 'music' && (global.lx?.config as any)?.['backup.openlist.types'] !== undefined
+  if (!cfg.enable || !isOpenlistCacheFirstEnabled() || (!allowUnifiedMusic && !folderEnabled(dbUser, folderType, cfg))) return null
+  const row = findOpenlistBackupRow(dbUser, folderType, baseName, quality)
   if (!row) return null
   try {
     const cl = getClient()
@@ -899,8 +910,8 @@ export async function tryRestoreFromOpenlist(
     fs.mkdirSync(path.dirname(finalPath), { recursive: true })
     await cl.download(row.remote_path, finalPath, signal, undefined, row.local_hash || undefined)
     if (signal?.aborted) return null
-    upsertLocalFile({ user, source: row.source, folderType, localPath: finalPath })
-    registerDownloadedCache(user, folderType, finalPath)
+    upsertLocalFile({ user: dbUser, source: row.source, folderType, localPath: finalPath })
+    registerDownloadedCache(dbUser, folderType, finalPath)
     await downloadAttachmentsForFile(row, cl)
     let size = 0
     try { size = fs.statSync(finalPath).size } catch { /* ignore */ }
@@ -935,14 +946,16 @@ export async function resolveOpenlistCacheEntry(
   song?: { id: string; source: string; quality: string },
   signal?: AbortSignal,
 ): Promise<{ url: string; filename: string; quality: string } | null> {
+  const dbUser = normalizeUser(user)
   const cfg = getConfig()
   if (signal?.aborted) return null
   if (!cfg.enable) return null
-  if (!folderEnabled(user, folderType, cfg)) return null
+  const allowUnifiedMusic = folderType === 'music' && (global.lx?.config as any)?.['backup.openlist.types'] !== undefined
+  if (!allowUnifiedMusic && !folderEnabled(dbUser, folderType, cfg)) return null
   if (!isOpenlistCacheFirstEnabled()) return null
-  const row = song ? listBackupsByUserFolder(user, folderType).find(r =>
+  const row = song ? listBackupsByUserFolder(dbUser, folderType).find(r =>
     ['verified', 'completed'].includes(r.status) && !(r.cloud_missing_count > 0) && r.songmid === song.id && r.source === song.source && r.quality === song.quality,
-  ) || findOpenlistBackupRow(user, folderType, baseName) : findOpenlistBackupRow(user, folderType, baseName)
+  ) || findOpenlistBackupRow(dbUser, folderType, baseName, song.quality) : findOpenlistBackupRow(dbUser, folderType, baseName)
   if (!row) return null
   try {
     const cl = getClient()
@@ -1235,15 +1248,15 @@ export function onFileCached(
     return
   }
 
-  const item = getIndexItemByFilename(path.basename(localPath), user)
+  const item = getIndexItemByFilename(relative, user) || getIndexItemByFilename(path.basename(localPath), user)
   const row = upsertBackupFile({
     user,
     folderType,
     localPath,
     remotePath,
-    source: meta.source || null,
-    songmid: meta.songmid || null,
-    quality: meta.quality || null,
+    source: meta.source || item?.source || existing?.source || null,
+    songmid: meta.songmid || item?.id || existing?.songmid || null,
+    quality: meta.quality || item?.quality || existing?.quality || null,
     mode,
     status: 'pending',
     direction: 'upload',
@@ -1323,15 +1336,15 @@ export async function triggerBackfillUploadDelete(user: string): Promise<void> {
       if (shouldSkipUnplayed(cfg, user, folderType, existing?.songmid, localPath)) continue
       const relative = path.relative(dir, localPath).replace(/\\/g, '/')
       const remotePath = cl.resolveRemotePath(`${user}/${folderType}/${relative}`)
-      const item = getIndexItemByFilename(path.basename(localPath), user)
+      const item = getIndexItemByFilename(relative, user) || getIndexItemByFilename(path.basename(localPath), user)
       const row = upsertBackupFile({
         user,
         folderType,
         localPath,
         remotePath,
-        source: existing?.source || null,
-        songmid: existing?.songmid || null,
-        quality: existing?.quality || null,
+        source: existing?.source || item?.source || null,
+        songmid: existing?.songmid || item?.id || null,
+        quality: existing?.quality || item?.quality || null,
         mode: 'upload-delete',
         status: 'pending',
         direction: 'upload',
