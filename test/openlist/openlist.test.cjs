@@ -1025,4 +1025,20 @@ test('Subsonic OpenList delivery uses the production stream handler', async t =>
     cloudPath = '/slow-body'
     assert.equal(await (await fetch(endpoint)).text(), 'abcdef')
   })
+  await t.test('explicit format prioritizes matching container while keeping maxBitrate cap first', async () => {
+    config['subsonic.quality.priority'] = 'FLAC,atmos,320k,128k'
+    assert.deepEqual(
+      Array.from(h.getCacheProbeOrder('128k', 128, 'mp3', true).qualities),
+      ['128k', '320k', 'FLAC', 'atmos'],
+    )
+    assert.deepEqual(
+      Array.from(h.getCacheProbeOrder('flac', 0, 'mp3', false).qualities),
+      ['320k', '128k', 'FLAC', 'atmos'],
+    )
+    assert.deepEqual(
+      Array.from(h.getCacheProbeOrder('flac', 0, '', false).qualities),
+      ['FLAC', 'atmos', '320k', '128k'],
+    )
+    delete config['subsonic.quality.priority']
+  })
 })

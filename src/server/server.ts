@@ -35,6 +35,7 @@ import { encodeAlbumRule } from '@/modules/dislike/utils'
 import { normalizeText } from '@/server/utils/songVersion'
 import { invalidateDislikeCache } from '@/server/utils/dislikeCache'
 import { invalidateSubsonicPlaylistCache, syncRatingsToDislike, syncDislikesToRating, readSubsonicMeta, readScrobbles } from '@/server/integrations/subsonic'
+import { getFfmpegStatus, ensureFfmpegBinary } from '@/server/utils/ffmpeg'
 import { exportRatingBackup, createRatingSnapshot, saveRatingImport, listRatingSnapshots, readRatingSnapshot, restoreRatingSnapshot, deleteRatingSnapshot, normalizeRatingMeta, isValidSnapshotId } from './rating/ratingSnapshot'
 import { createMsg2call } from 'message2call'
 import { handleFileManager } from './integrations/fileManager'
@@ -8721,6 +8722,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
 
         if (req.method === 'GET') {
+          const subsonicFfmpegStatus = await getFfmpegStatus()
           const config = {
             serverName: global.lx.config.serverName,
             'debug.enabled': global.lx.config['debug.enabled'] || false,
@@ -8814,6 +8816,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'subsonic.source.priority': global.lx.config['subsonic.source.priority'] ?? 'kw,tx,wy,mg,kg',
             'subsonic.source.crossPlatform': global.lx.config['subsonic.source.crossPlatform'] ?? true,
             'subsonic.source.autoSwitchCustom': global.lx.config['subsonic.source.autoSwitchCustom'] ?? true,
+            'subsonic.transcode.enabled': global.lx.config['subsonic.transcode.enabled'] === true,
+            'subsonic.transcode.format': global.lx.config['subsonic.transcode.format'] || 'mp3',
+            'subsonic.transcode.maxConcurrent': global.lx.config['subsonic.transcode.maxConcurrent'] ?? 2,
             'singer.sourcePriority': (global.lx.config['singer.sourcePriority'] || ['tx', 'wy']).join(','),
             'artist.maxFetchPages': global.lx.config['artist.maxFetchPages'] ?? 20,
             'system.allowUnsafeVM': global.lx.config['system.allowUnsafeVM'] || false,
@@ -8849,7 +8854,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'Content-Type': 'application/json',
             'Cache-Control': 'no-cache, no-store, must-revalidate'
           })
-          res.end(JSON.stringify(config))
+          res.end(JSON.stringify({ ...config, subsonicFfmpegStatus }))
           return
         }
 
@@ -9142,6 +9147,22 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (newConfig['subsonic.source.priority'] !== undefined) global.lx.config['subsonic.source.priority'] = String(newConfig['subsonic.source.priority'])
               if (newConfig['subsonic.source.crossPlatform'] !== undefined) global.lx.config['subsonic.source.crossPlatform'] = !!newConfig['subsonic.source.crossPlatform']
               if (newConfig['subsonic.source.autoSwitchCustom'] !== undefined) global.lx.config['subsonic.source.autoSwitchCustom'] = !!newConfig['subsonic.source.autoSwitchCustom']
+              if (newConfig['subsonic.transcode.enabled'] !== undefined) {
+                global.lx.config['subsonic.transcode.enabled'] = !!newConfig['subsonic.transcode.enabled']
+              }
+              if (newConfig['subsonic.transcode.format'] !== undefined) {
+                const tf = String(newConfig['subsonic.transcode.format'] || 'mp3').trim().toLowerCase()
+                global.lx.config['subsonic.transcode.format'] = (tf === 'mp3' || tf === 'opus' || tf === 'aac') ? tf : 'mp3'
+              }
+              if (newConfig['subsonic.transcode.maxConcurrent'] !== undefined) {
+                const mc = Number(newConfig['subsonic.transcode.maxConcurrent'])
+                global.lx.config['subsonic.transcode.maxConcurrent'] = Number.isFinite(mc) && mc >= 1
+                  ? Math.min(Math.floor(mc), 16)
+                  : 2
+              }
+              if (global.lx.config['subsonic.transcode.enabled'] === true) {
+                void ensureFfmpegBinary()
+              }
               if (newConfig['singer.sourcePriority'] !== undefined) {
                 const priority = String(newConfig['singer.sourcePriority']).split(',').filter(s => s === 'tx' || s === 'wy') as Array<'tx' | 'wy'>
                 if (priority.length > 0) global.lx.config['singer.sourcePriority'] = priority

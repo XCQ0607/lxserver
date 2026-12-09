@@ -3856,6 +3856,29 @@ class App {
             if (form.elements['subsonic.source.autoSwitchCustom']) {
                 form.elements['subsonic.source.autoSwitchCustom'].checked = config['subsonic.source.autoSwitchCustom'] !== false;
             }
+            if (form.elements['subsonic.transcode.enabled']) {
+                form.elements['subsonic.transcode.enabled'].checked = config['subsonic.transcode.enabled'] === true;
+            }
+            if (form.elements['subsonic.transcode.format']) {
+                form.elements['subsonic.transcode.format'].value = config['subsonic.transcode.format'] || 'mp3';
+            }
+            if (form.elements['subsonic.transcode.maxConcurrent']) {
+                form.elements['subsonic.transcode.maxConcurrent'].value = config['subsonic.transcode.maxConcurrent'] ?? 2;
+            }
+            const ffmpegStatusEl = document.getElementById('subsonic-ffmpeg-status');
+            if (ffmpegStatusEl && config.subsonicFfmpegStatus) {
+                const st = config.subsonicFfmpegStatus;
+                if (st.available) {
+                    const srcLabel = st.source === 'system' ? '系统已安装' : '内置已就绪';
+                    ffmpegStatusEl.textContent = `ffmpeg 状态：${srcLabel}`;
+                } else if (st.downloading) {
+                    ffmpegStatusEl.textContent = 'ffmpeg 状态：正在后台自动下载匹配当前平台的二进制，完成后自动生效…';
+                } else if (st.lastError) {
+                    ffmpegStatusEl.textContent = `ffmpeg 状态：未就绪（${st.lastError}）`;
+                } else {
+                    ffmpegStatusEl.textContent = 'ffmpeg 状态：未安装（开启并保存后将自动按平台下载，关闭时不占用空间）';
+                }
+            }
 
             this.initCustomSelects();
             this.syncCustomSelects();
@@ -3911,6 +3934,9 @@ class App {
             'subsonic.source.priority': (formData.get('subsonic.source.priority') || '').trim() || 'kw,tx,wy,mg,kg',
             'subsonic.source.crossPlatform': formData.get('subsonic.source.crossPlatform') === 'on',
             'subsonic.source.autoSwitchCustom': formData.get('subsonic.source.autoSwitchCustom') === 'on',
+            'subsonic.transcode.enabled': formData.get('subsonic.transcode.enabled') === 'on',
+            'subsonic.transcode.format': (formData.get('subsonic.transcode.format') || 'mp3').trim(),
+            'subsonic.transcode.maxConcurrent': Math.max(1, Math.min(16, parseInt(formData.get('subsonic.transcode.maxConcurrent') || '2', 10) || 2)),
             'singer.sourcePriority': formData.get('singer.sourcePriority'),
         };
         // [校验] 启用独立监听端口时，端口必须是 1-65535 的合法整数，否则独立监听无法启动；

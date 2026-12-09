@@ -88,6 +88,9 @@ module.exports = {
   // 环境变量: CACHE_MAX_AGE_DAYS
   "cache.maxAgeDays": 14,
 
+  // 未完成播放的播放缓存(预加载/试听)优先滚动清理天数 (单位: 天，0 表示不额外加速清理)
+  "cache.unplayedMaxAgeDays": 7,
+
   // 最大快照数 (用于数据回滚)
   // 环境变量: MAX_SNAPSHOT_NUM
   "maxSnapshotNum": 10,
@@ -149,6 +152,12 @@ module.exports = {
   // WebDAV 全量备份远端路径
   // 环境变量: WEBDAV_BACKUP_PATH
   "webdav.backupPath": "/lx-sync-backups",
+
+  // WebDAV 全量 ZIP 备份最多保留份数 (始终保留最新一份)
+  "webdav.retentionCount": 5,
+
+  // WebDAV 全量 ZIP 备份保留天数 (0 表示不按天数清理)
+  "webdav.retentionDays": 0,
 
   // 同步检测间隔 (分钟)
   // 环境变量: SYNC_INTERVAL
@@ -215,6 +224,12 @@ module.exports = {
   // 环境变量: CONFIG_BACKUP_RETENTION_DAYS
   "configBackup.retentionDays": 7,
 
+  // 本地配置自动备份周期 (小时，默认 24)
+  "configBackup.intervalHours": 24,
+
+  // 本地配置备份锚点时间 (HH:mm，空字符串表示从启动/保存时起计时)
+  "configBackup.scheduleTime": "00:00",
+
   // 本地配置备份目录 (留空默认为 <data>/backups，相对路径基于 data 目录，绝对路径直接使用)
   // 环境变量: CONFIG_BACKUP_DIR
   "configBackup.dir": "",
@@ -240,6 +255,9 @@ module.exports = {
   // 环境变量: SUBSONIC_PATH
   "subsonic.path": "/rest",
 
+  // 是否启用 Subsonic 独立监听端口 (默认关闭；关闭后仅走主端口 subsonic.path)
+  "subsonic.standalone": false,
+
   // Subsonic 独立监听端口 (默认 4050；需配合 subsonic.standalone=true 才单独监听，否则共用主服务端口)
   // 环境变量: SUBSONIC_PORT
   "subsonic.port": 4050,
@@ -260,6 +278,15 @@ module.exports = {
   // 环境变量: SUBSONIC_ONLINE_SEARCH_SOURCES
   "subsonic.onlineSearchSources": "wy,tx,kw,kg,mg",
 
+  // 是否在 Subsonic 歌单首位返回当前用户的本地歌曲只读歌单
+  "subsonic.localPlaylist": true,
+
+  // 本地歌单开启时，是否单独返回自定义目录歌单
+  "subsonic.customPlaylist": true,
+
+  // 本地歌曲歌单是否包含 cache 缓存目录歌曲
+  "subsonic.cachePlaylist": false,
+
   // 是否开启 Subsonic 公开排行榜歌单 (将在线排行榜映射为只读歌单)
   // 环境变量: SUBSONIC_PUBLIC_LEADERBOARDS (true/false)
   "subsonic.publicLeaderboards": false,
@@ -267,6 +294,42 @@ module.exports = {
   // Subsonic 公开排行榜默认音源平台 (tx / wy / kg / kw / mg)
   // 环境变量: SUBSONIC_LEADERBOARD_SOURCE
   "subsonic.leaderboardSource": "tx",
+
+  // Subsonic 共享歌单内容模式 (leaderboard: 排行榜, playlist: 歌单, both: 两者)
+  "subsonic.sharedListMode": "leaderboard",
+
+  // Subsonic 共享歌单排序方式 (hot: 最热, new: 最新)
+  "subsonic.sharedListSort": "hot",
+
+  // Subsonic 评分联动不喜欢阈值 (0 < rating <= 该值 视为不喜欢；设为 0 关闭)
+  "subsonic.dislikeRating": 1,
+
+  // 是否向 Subsonic 客户端暴露 1~5 星评星歌单 (虚拟只读，不落盘)
+  "subsonic.ratingPlaylists": true,
+
+  // 评星 -> 不喜欢 自动联动开关 (false=仅记录评分，不写入不喜欢规则)
+  "subsonic.linkRatingToDislike": false,
+
+  // 是否在 Subsonic 列表中隐藏 dislike 命中的歌曲
+  "subsonic.hideDisliked": true,
+
+  // dislike 是否跨平台同名命中 (默认关闭，避免误伤同名歌手/专辑)
+  "subsonic.dislikeCrossSource": false,
+
+  // 推荐类接口 (每日推荐/随机/相似) 是否排除 dislike 歌曲
+  "subsonic.dislikeNoRecommend": true,
+
+  // 合唱歌曲匹配模式 (any: 任一歌手命中, all: 全部命中, primary: 仅主唱)
+  "subsonic.dislikeDuetMode": "any",
+
+  // 歌名去版本后缀归一化 (如「晴天 (Live)」命中「晴天」规则)
+  "subsonic.dislikeNormalizeName": true,
+
+  // 歌曲/专辑级别是否要求歌手同时匹配 (关闭则纯歌名规则可单独命中)
+  "subsonic.dislikeRequireSinger": true,
+
+  // Subsonic 推荐池容量 (影响推荐专辑/歌曲列表可翻页总量)
+  "subsonic.recommendPoolSize": 100,
 
   // 是否在 Subsonic 歌词中包含翻译
   // 环境变量: SUBSONIC_LYRIC_TRANSLATION
@@ -280,9 +343,18 @@ module.exports = {
   // 环境变量: SUBSONIC_ADD_TO_DEFAULT_LIST (true/false)
   "subsonic.addToDefaultList": true,
 
-  // 是否在 Subsonic 播放音乐时优先使用本地缓存/下载文件直接流式传输 (默认开启)
+  // Subsonic 下载请求是否保存到服务器 music 下载目录 (默认否：仅投递给客户端，服务器不留档)
+  "subsonic.saveDownload": false,
+
+  // 是否在 Subsonic 播放音乐时优先使用本地缓存/下载文件直接流式传输 (默认关闭)
   // 环境变量: SUBSONIC_PLAY_CACHE_FIRST (true/false)
   "subsonic.playCacheFirst": false,
+
+  // 在「缓存优先」开启时，是否优先使用 OpenList 云端备份并以直链/代理交付客户端
+  "subsonic.playCacheFirstUseOpenlist": false,
+
+  // OpenList 命中后交付方式 (direct: 302 直链, proxy: 服务端代理, sign: /d/ 签名直链+预检降级代理)
+  "subsonic.openlistDelivery": "direct",
 
   // Subsonic 音质优选总开关 (按优先级主动选最优可用音质，关闭则仅做单次解析)
   // 环境变量: SUBSONIC_QUALITY_ENABLED (true/false)
@@ -291,6 +363,27 @@ module.exports = {
   // Subsonic 音质优先级列表 (从高到低，以英文逗号分隔)
   // 环境变量: SUBSONIC_QUALITY_PRIORITY (例如: flac,320k,128k)
   "subsonic.quality.priority": "flac,320k,128k",
+
+  // Subsonic 跨平台优选顺序 (逗号分隔，客户端所选源始终优先)
+  // 环境变量: SUBSONIC_SOURCE_PRIORITY
+  "subsonic.source.priority": "kw,tx,wy,mg,kg",
+
+  // 是否允许 Subsonic 跨平台优选 (按歌名+歌手在其它平台搜索替身)
+  // 环境变量: SUBSONIC_SOURCE_CROSS_PLATFORM (true/false)
+  "subsonic.source.crossPlatform": true,
+
+  // 同源解析失败时是否自动切换其它自定义源脚本
+  // 环境变量: SUBSONIC_SOURCE_AUTOSWITCH_CUSTOM (true/false)
+  "subsonic.source.autoSwitchCustom": true,
+
+  // Subsonic 服务端转码总开关 (默认关闭；开启后缺少 ffmpeg 时自动按平台下载静态二进制，下载期间自动降级直链)
+  "subsonic.transcode.enabled": false,
+
+  // Subsonic 服务端转码默认目标格式 (mp3 | opus | aac)
+  "subsonic.transcode.format": "mp3",
+
+  // Subsonic 服务端转码最大并发数 (1-16，防止 CPU 过载)
+  "subsonic.transcode.maxConcurrent": 2,
 
   // 歌手信息源优先级 (多个源用逗号分隔，如 tx,wy)
   // 环境变量: SINGER_SOURCE_PRIORITY
@@ -309,5 +402,57 @@ module.exports = {
 
   // 是否允许运行 VM 模式自定义源脚本 (默认关闭)
   // 环境变量: SYSTEM_ALLOW_UNSAFE_VM
-  "system.allowUnsafeVM": false
+  "system.allowUnsafeVM": false,
+
+  // ===== OpenList 备份 / 同步配置 =====
+  // 本地未命中时是否允许 Web / Subsonic 使用已登记的 OpenList 云端文件作为播放来源
+  "openlist.playback.enable": false,
+
+  // 是否启用 OpenList 备份/同步
+  "openlist.enable": false,
+
+  // OpenList 服务地址 (例如: http://127.0.0.1:5244)
+  "openlist.endpoint": "",
+
+  // OpenList 管理员账号 (可选，与 openlist.token 二选一)
+  "openlist.username": "",
+
+  // OpenList 管理员密码 (可选，与 openlist.token 二选一)
+  "openlist.password": "",
+
+  // OpenList 用户令牌 (推荐，与账号密码二选一)
+  "openlist.token": "",
+
+  // OpenList 中 lx-music 备份根目录
+  "openlist.root": "/lx_music",
+
+  // OpenList 远端可用性校验周期 (分钟)
+  "openlist.verifyInterval": 5,
+
+  // OpenList 双向同步周期 (分钟)
+  "openlist.syncInterval": 60,
+
+  // OpenList 云端历史版本保留天数
+  "openlist.historyRetentionDays": 7,
+
+  // OpenList 各用户备份目录配置 (JSON 数组字符串)
+  "openlist.userBackups": "[]",
+
+  // OpenList 是否同步非音频文件 (图片/封面等)
+  "openlist.includeNonAudio": false,
+
+  // OpenList 是否仅上传实际播放过的缓存 (排除预加载/试听探测文件)
+  "openlist.onlyPlayed": false,
+
+  // OpenList 严格模式：仅上传「完成播放」的缓存
+  "openlist.onlyPlayedCompleted": false,
+
+  // OpenList 外网访问地址 (留空则同 openlist.endpoint)
+  "openlist.externalUrl": "",
+
+  // OpenList /d/ 直链签名有效期 (小时，0 表示不过期)
+  "openlist.signExpireHours": 6,
+
+  // 是否把系统配置 (config.js) 同步备份到 OpenList
+  "openlist.backupSystemConfig": false
 }

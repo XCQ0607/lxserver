@@ -31,6 +31,7 @@ import { getCustomMusicDir } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
 import { readSubsonicData, subsonicFilePath, updateSubsonicField } from '@/server/music/subsonicStore'
 import { checkLyricCache } from '@/server/music/fileCache'
+import { probeFfmpeg, getFfmpegPath } from '@/server/utils/ffmpeg'
 import { parseLyrics } from '@/utils/lrcTool'
 import type { LocalTrack } from '@/server/music/subsonicLocal'
 
@@ -178,24 +179,8 @@ function interleaveBySource<T>(groups: T[][], max: number): T[] {
 }
 
 // ─────────────────────────────────────────────
-// Subsonic 服务端转码:ffmpeg 可用性检测 + 并发限流
+// Subsonic 服务端转码:并发限流（ffmpeg 探测与按需下载见 @/server/utils/ffmpeg）
 // ─────────────────────────────────────────────
-let ffmpegProbeDone = false
-let ffmpegAvailable = false
-async function probeFfmpeg(): Promise<boolean> {
-    if (ffmpegProbeDone) return ffmpegAvailable
-    try {
-        await new Promise<void>((resolve) => {
-            const p = spawn('ffmpeg', ['-version'])
-            p.on('error', () => { ffmpegAvailable = false; resolve() })
-            p.on('close', code => { ffmpegAvailable = code === 0; resolve() })
-        })
-    } catch {
-        ffmpegAvailable = false
-    }
-    ffmpegProbeDone = true
-    return ffmpegAvailable
-}
 
 class TranscodeSemaphore {
     private active = 0
@@ -6511,7 +6496,7 @@ class SubsonicHandler {
             // 按确定性规则探测缓存(精确优先 + cap 内降序, 见 getCacheProbeOrder)，命中即直接回传本地文件；
             // 播放与下载共用此逻辑，仅在投递层做附件头区分，不针对 download 做特殊降级。
             if (global.lx.config['subsonic.playCacheFirst'] !== false) {
-                const probe = this.getCacheProbeOrder(quality, maxBitrate)
+                const probe = this.getCacheProbeOrder(quality, maxBitrate, this.getRequestedAudioFormat(params))
                 for (const q of probe.qualities) {
                     const c = checkCache({ source, songmid, id, quality: q, exactQuality: true }, username, false)
                     if (c.exists && c.filename) {
@@ -6547,10 +6532,12 @@ class SubsonicHandler {
             if ((method === 'stream' || method === 'download') && global.lx.config['subsonic.playCacheFirst'] !== false && global.lx.config['subsonic.playCacheFirstUseOpenlist'] === true) {
               let openlistHit: Awaited<ReturnType<typeof resolveOpenlistCacheEntry>> = null
               const playbackSignal = AbortSignal.timeout(4000)
-              const cloudQualities = this.getCacheProbeOrder(quality, maxBitrate).qualities
-              if (global.lx.config['subsonic.transcode.enabled']) {
-                for (const q of this.getCacheProbeOrder('flac', 0).qualities) if (!cloudQualities.includes(q)) cloudQualities.push(q)
-              }
+              const cloudQualities = this.getCacheProbeOrder(
+                quality,
+                maxBitrate,
+                this.getRequestedAudioFormat(params),
+                Boolean(global.lx.config['subsonic.transcode.enabled']),
+              ).qualities
               for (const q of cloudQualities) {
                 for (const folder of ['cache', 'music'] as const) {
                   const openlistBase = getFileName(musicInfo, q, folder === 'music', username)
@@ -6865,21 +6852,72 @@ class SubsonicHandler {
      *  - 候选 = 优先级列表中 KBPS ≤ cap 的音质, 按码率降序(更大码率优先)
      *  - 客户端请求的精确音质若落在 cap 内, 提到最前(精确优先, 满足则不凑其他码率)
      */
-    private getCacheProbeOrder(requestedQuality: string, maxBitrate: number): { qualities: string[] } {
+    private getCacheProbeOrder(
+        requestedQuality: string,
+        maxBitrate: number,
+        requestedFormat = '',
+        includeOverCap = false,
+    ): { qualities: string[] } {
         const cfg = global.lx.config
-        const KBPS: Record<string, number> = { master: 9999, hires: 9999, 'flac24bit': 9999, flac: 9999, '320k': 320, '192k': 192, '128k': 128 }
+        const KBPS: Record<string, number> = {
+            master: 9999,
+            hires: 9999,
+            flac24bit: 9999,
+            flac: 9999,
+            atmos: 9999,
+            atmos_plus: 9999,
+            '320k': 320,
+            '192k': 192,
+            '128k': 128,
+        }
+        const kbpsOf = (q: string): number => {
+            const k = String(q).toLowerCase()
+            if (k in KBPS) return KBPS[k]
+            return /flac|master|hires|atmos/i.test(k) ? 9999 : (parseInt(k, 10) || 128)
+        }
+        const containerOf = (q: string): string => {
+            const k = String(q).toLowerCase()
+            if (k === 'atmos' || k === 'atmos_plus') return 'mp4'
+            return /flac|master|hires/i.test(k) ? 'flac' : 'mp3'
+        }
         const pri = String(cfg['subsonic.quality.priority'] || 'flac,320k,128k').split(',').map(s => s.trim()).filter(Boolean)
         const cap = maxBitrate === 0 ? Infinity : maxBitrate
-        const inCap = (q: string) => (KBPS[q] ?? 128) <= cap
+        const inCap = (q: string) => kbpsOf(q) <= cap
         // 候选: 优先级列表中 ≤ cap 的音质, 按码率降序(更大优先)
         const ordered = pri.filter(inCap)
-        ordered.sort((a, b) => (KBPS[b] ?? 128) - (KBPS[a] ?? 128))
+        ordered.sort((a, b) => kbpsOf(b) - kbpsOf(a))
         // 精确优先: 请求的精确音质若落在 cap 内, 提到最前(即使不在优先级列表也探测一次)
         const req = String(requestedQuality).toLowerCase()
-        if ((KBPS[req] ?? 128) <= cap) {
-            const i = ordered.indexOf(req)
+        if (kbpsOf(req) <= cap) {
+            const i = ordered.findIndex(q => q.toLowerCase() === req)
             if (i > 0) ordered.unshift(ordered.splice(i, 1)[0])
             else if (i === -1) ordered.unshift(req)
+        }
+        // 开启服务端转码时，追加超出 cap 的高音质候选作为兜底（用于降码率/换容器转码）
+        if (includeOverCap) {
+            const extras = [...pri]
+            if (!extras.some(q => q.toLowerCase() === 'flac')) extras.unshift('flac')
+            extras.sort((a, b) => kbpsOf(b) - kbpsOf(a))
+            for (const q of extras) {
+                if (!ordered.some(item => item.toLowerCase() === q.toLowerCase())) ordered.push(q)
+            }
+        }
+        // [clientFormatFirst] 客户端显式声明 format 时，对完整候选列表重排：
+        //   1) cap(maxBitrate) 内的候选优先，超出上限的兜底候选靠后；
+        //   2) 容器匹配的候选优先（请求 mp3 优先 mp3 副本，flac 副本排最后）；
+        //   3) 同组内按码率降序。
+        // 客户端未声明 format 时保持原顺序，由 quality.priority 主导。
+        const reqFmt = String(requestedFormat || '').toLowerCase()
+        if (reqFmt) {
+            ordered.sort((a, b) => {
+                const capA = kbpsOf(a) <= cap ? 0 : 1
+                const capB = kbpsOf(b) <= cap ? 0 : 1
+                if (capA !== capB) return capA - capB
+                const contA = containerOf(a) === reqFmt ? 0 : 1
+                const contB = containerOf(b) === reqFmt ? 0 : 1
+                if (contA !== contB) return contA - contB
+                return kbpsOf(b) - kbpsOf(a)
+            })
         }
         return { qualities: ordered }
     }
@@ -6968,11 +7006,14 @@ class SubsonicHandler {
         subsonicLog.info(`[Subsonic] transcode start: target=${maxBitrate}k format=${targetFormat} url=${String(url).slice(0, 60)}`)
 
         // [transcodeOffset] 从指定秒数开始转码（-ss 放在 -i 前做快速定位），用于客户端在转码流里跳转
+        // [transcodeCoverArt] -vn 丢弃内嵌封面图等视频流：带封面的 flac/mp3 在受限带宽的网盘直链上，
+        // 探测阶段会被封面图拖住 6~15 秒才吐出第一个音频包（实测封面版 mp3 15.05s、flac 6.60s）。
+        // 只取音频流后首包降到 0.4~1.3 秒，且输出本就是纯音频，不影响音质。
         const args = [
             ...(timeOffsetSec > 0 ? ['-ss', String(timeOffsetSec)] : []),
-            '-i', url, '-b:a', `${maxBitrate}k`, '-ar', '48000', '-f', targetFormat, '-',
+            '-i', url, '-vn', '-b:a', `${maxBitrate}k`, '-ar', '48000', '-f', targetFormat, '-',
         ]
-        const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] })
+        const proc = spawn(getFfmpegPath(), args, { stdio: ['ignore', 'pipe', 'pipe'] })
         const contentType = targetFormat === 'mp3' ? 'audio/mpeg'
             : targetFormat === 'opus' ? 'audio/ogg'
                 : targetFormat === 'aac' ? 'audio/aac'

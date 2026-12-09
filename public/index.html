@@ -1719,6 +1719,40 @@
                                         <input type="hidden" name="subsonic.source.priority" value="kw,tx,wy,mg,kg" />
                                         <div class="tag-sortable-group" id="tag-group-source-priority"></div>
                                     </div>
+
+                                    <div class="config-toggle-row subsonic-item-card">
+                                        <div class="config-toggle-info">
+                                            <span class="config-toggle-label">服务端音频转码（ffmpeg） <button type="button"
+                                                    class="help-icon" aria-label="查看帮助说明"
+                                                    onclick="app.toggleHelp(this)"
+                                                    data-help="默认关闭。仅当客户端指定码率上限或目标格式、且无匹配副本时，由服务端调用 ffmpeg 实时降码率/换容器。开启后若本机未安装 ffmpeg，服务端将在后台自动下载匹配当前平台的静态二进制（无需手动配置，下载期间自动降级为原始直链）。">?</button></span>
+                                            <span class="config-toggle-desc" id="subsonic-ffmpeg-status">默认关闭；开启后缺少 ffmpeg 时自动按平台下载</span>
+                                        </div>
+                                        <label class="toggle-switch">
+                                            <input type="checkbox" name="subsonic.transcode.enabled" />
+                                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                        </label>
+                                    </div>
+
+                                    <div class="config-grid-2">
+                                        <div class="config-field subsonic-item-card">
+                                            <label class="config-label" for="subsonic-transcode-format">默认转码格式</label>
+                                            <span class="config-field-desc">客户端未显式指定 format 时使用的输出容器</span>
+                                            <select id="subsonic-transcode-format" name="subsonic.transcode.format"
+                                                class="form-input config-input">
+                                                <option value="mp3">MP3（兼容性最好）</option>
+                                                <option value="opus">Opus（低码率音质更优）</option>
+                                                <option value="aac">AAC</option>
+                                            </select>
+                                        </div>
+                                        <div class="config-field subsonic-item-card">
+                                            <label class="config-label" for="subsonic-transcode-max-concurrent">转码最大并发数</label>
+                                            <span class="config-field-desc">同时运行的 ffmpeg 进程上限，防止 CPU 过载（1-16）</span>
+                                            <input id="subsonic-transcode-max-concurrent" type="number" min="1" max="16"
+                                                name="subsonic.transcode.maxConcurrent"
+                                                class="form-input config-input" value="2" />
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
 
