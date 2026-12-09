@@ -152,7 +152,86 @@ const protectCachePath = (file: string) => {
     const resolved = path.resolve(file)
     if (scope && !scope.has(resolved)) scope.set(resolved, cacheUsageGuard.acquire(file))
 }
+const DEFAULT_MAX_CONCURRENT_DOWNLOADS = 2
+const MIN_CONCURRENT_DOWNLOADS = 1
+const MAX_CONCURRENT_DOWNLOADS_LIMIT = 8
+const MAX_COVER_BYTES = 10 * 1024 * 1024
+const parseMaxConcurrentDownloads = (raw?: string): number => {
+    const parsed = Number.parseInt(String(raw ?? ''), 10)
+    if (!Number.isFinite(parsed)) return DEFAULT_MAX_CONCURRENT_DOWNLOADS
+    return Math.min(MAX_CONCURRENT_DOWNLOADS_LIMIT, Math.max(MIN_CONCURRENT_DOWNLOADS, parsed))
+}
+const getMaxConcurrentDownloads = (): number => parseMaxConcurrentDownloads(
+    typeof process !== 'undefined' ? process.env?.LX_MAX_CONCURRENT_CACHE_DOWNLOADS : undefined,
+)
+const createDownloadSemaphore = (getLimit: () => number) => {
+    let active = 0
+    const waiters: Array<{
+        resolve: (release: () => void) => void
+        reject: (err: Error) => void
+        cleanup: () => void
+    }> = []
+
+    const createRelease = () => {
+        let released = false
+        return () => {
+            if (released) return
+            released = true
+            active = Math.max(0, active - 1)
+            drain()
+        }
+    }
+
+    const drain = () => {
+        const limit = getLimit()
+        while (active < limit && waiters.length > 0) {
+            const next = waiters.shift()!
+            next.cleanup()
+            active++
+            next.resolve(createRelease())
+        }
+    }
+
+    const acquire = (signal?: AbortSignal): Promise<() => void> => {
+        if (signal?.aborted) return Promise.reject(new Error('Aborted'))
+        const limit = getLimit()
+        if (active < limit) {
+            active++
+            return Promise.resolve(createRelease())
+        }
+        return new Promise<() => void>((resolve, reject) => {
+            const onAbort = () => {
+                const idx = waiters.indexOf(entry)
+                if (idx !== -1) waiters.splice(idx, 1)
+                cleanup()
+                reject(new Error('Aborted'))
+            }
+            const cleanup = () => {
+                if (signal) signal.removeEventListener('abort', onAbort)
+            }
+            const entry = { resolve, reject, cleanup }
+            waiters.push(entry)
+            if (signal) {
+                signal.addEventListener('abort', onAbort, { once: true })
+                if (signal.aborted) onAbort()
+            }
+        })
+    }
+
+    return {
+        acquire,
+        getStats: () => ({ active, queued: waiters.length, limit: getLimit() }),
+    }
+}
+const downloadSemaphore = createDownloadSemaphore(getMaxConcurrentDownloads)
 const downloadJobs = new Map<string, { promise: Promise<void>; signature: string }>()
+export {
+    MAX_COVER_BYTES,
+    parseMaxConcurrentDownloads,
+    getMaxConcurrentDownloads,
+    createDownloadSemaphore,
+}
+export const getDownloadConcurrencyStats = () => downloadSemaphore.getStats()
 const expireProgress = (key: string) => {
     const value = cacheProgress.get(key)
     setTimeout(() => { if (cacheProgress.get(key) === value) cacheProgress.delete(key) }, 30000).unref()
@@ -582,6 +661,22 @@ export const getAudioMetadataUnsupportedStatus = (filePath: string) => {
         audioContainer,
         metadataWritable: false,
         error: getMetadataUnsupportedMessage(audioContainer),
+    }
+}
+
+const readEmbeddedTagState = (filePath: string): { hasEmbeddedCover: boolean; hasEmbedLyric: boolean } => {
+    let tagger: any
+    try {
+        tagger = new MusicTagger()
+        tagger.loadPath(filePath)
+        const hasEmbeddedCover = hasValidEmbeddedCover(tagger.pictures)
+        const lyricsInTag = tagger.lyrics
+        const hasEmbedLyric = !!(lyricsInTag && lyricsInTag.trim().length > 10)
+        return { hasEmbeddedCover, hasEmbedLyric }
+    } catch (e) {
+        return { hasEmbeddedCover: false, hasEmbedLyric: false }
+    } finally {
+        try { if (tagger) tagger.dispose() } catch (e) { }
     }
 }
 
@@ -2283,6 +2378,8 @@ const ensureCachedLyrics = async (
     folder: 'cache' | 'music',
     shouldCacheLyric: boolean,
     shouldEmbedLyric: boolean,
+    prefetchedLyricText?: string | null,
+    embedAlreadyAttempted: boolean = false,
 ) => {
     if ((!shouldCacheLyric && !shouldEmbedLyric) || !_lyricFetcher || !fs.existsSync(audioPath)) return
 
@@ -2300,7 +2397,7 @@ const ensureCachedLyrics = async (
     let embedLyricError = item?.embedLyricError
     const audioContainer = item?.audioContainer || detectAudioContainer(audioPath)
 
-    if (shouldEmbedLyric && !hasEmbedLyric && metadataWritable) {
+    if (shouldEmbedLyric && !hasEmbedLyric && metadataWritable && !embedAlreadyAttempted) {
         let tagger: any
         try {
             tagger = new MusicTagger()
@@ -2316,7 +2413,7 @@ const ensureCachedLyrics = async (
         }
     }
 
-    const embedRequirementHandled = !shouldEmbedLyric || hasEmbedLyric || !metadataWritable
+    const embedRequirementHandled = !shouldEmbedLyric || hasEmbedLyric || !metadataWritable || embedAlreadyAttempted
     if ((!shouldCacheLyric || hasCachedLyric) && embedRequirementHandled) {
         if (item && (item.hasLyric !== hasCachedLyric || item.hasEmbedLyric !== hasEmbedLyric || item.metadataWritable !== metadataWritable || item.embedLyricError !== embedLyricError)) {
             item.hasLyric = hasCachedLyric
@@ -2334,7 +2431,9 @@ const ensureCachedLyrics = async (
     }
 
     try {
-        const lyricText = await _lyricFetcher({ ...songInfo, quality: resolvedQuality }, username)
+        const lyricText = prefetchedLyricText !== undefined
+            ? prefetchedLyricText
+            : await _lyricFetcher({ ...songInfo, quality: resolvedQuality }, username)
         if (!lyricText) return
 
         if (shouldCacheLyric && !hasCachedLyric) {
@@ -2347,7 +2446,7 @@ const ensureCachedLyrics = async (
             ) || fs.existsSync(lyricPath)
         }
 
-        if (shouldEmbedLyric && !hasEmbedLyric && metadataWritable) {
+        if (shouldEmbedLyric && !hasEmbedLyric && metadataWritable && !embedAlreadyAttempted) {
             const embedResult = embedLyricsIntoFile(audioPath, lyricText)
             hasEmbedLyric = embedResult.hasEmbedLyric
             metadataWritable = embedResult.metadataWritable
@@ -2417,7 +2516,15 @@ export const downloadAndCache = (...args: Parameters<typeof downloadAndCacheImpl
     try { releaseWrite = beginCloudBackup() } catch (error) { return Promise.reject(error) }
     const protectedFiles = new Map<string, () => void>()
     const cleanupLocation = getUserCacheLocation(username)
-    const job = cacheWriteScope.run(protectedFiles, () => downloadAndCacheImpl(...args)).finally(() => {
+    const job = cacheWriteScope.run(protectedFiles, async () => {
+        const releaseSlot = await downloadSemaphore.acquire(signal)
+        try {
+            if (signal?.aborted) throw new Error('Aborted')
+            return await downloadAndCacheImpl(...args)
+        } finally {
+            releaseSlot()
+        }
+    }).finally(() => {
         for (const release of protectedFiles.values()) release()
         // Let promise consumers open the file before it becomes eligible for eviction.
         if (!onlyDownload && !provenance.customTargetDir && !isRemasterStage(username)) {
@@ -2780,6 +2887,8 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         const imageUrl = songInfo.img || (songInfo.meta && songInfo.meta.picUrl)
                         if (imageUrl && imageUrl.startsWith('http') && !isPlaceholderCoverUrl(imageUrl)) {
                             const chunks: Buffer[] = []
+                            let receivedBytes = 0
+                            let abortedBySize = false
                             const p = imageUrl.startsWith('https') ? https : http
                             imageBuffer = await new Promise((resolveI, rejectI) => {
                                 const imgReq = p.get(imageUrl, ires => {
@@ -2788,9 +2897,29 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                                         rejectI(new Error(`Cover status: ${ires.statusCode}`))
                                         return
                                     }
+                                    const contentLength = Number.parseInt(String(ires.headers['content-length'] || '0'), 10)
+                                    if (Number.isFinite(contentLength) && contentLength > MAX_COVER_BYTES) {
+                                        abortedBySize = true
+                                        ires.resume()
+                                        imgReq.destroy(new Error(`Cover too large: ${contentLength} bytes`))
+                                        return
+                                    }
                                     imageMime = String(ires.headers['content-type'] || 'image/jpeg').split(';')[0]
-                                    ires.on('data', c => chunks.push(c))
-                                    ires.on('end', () => resolveI(Buffer.concat(chunks)))
+                                    ires.on('data', (c: Buffer) => {
+                                        if (abortedBySize) return
+                                        receivedBytes += c.length
+                                        if (receivedBytes > MAX_COVER_BYTES) {
+                                            abortedBySize = true
+                                            chunks.length = 0
+                                            imgReq.destroy(new Error(`Cover exceeded limit: ${receivedBytes} bytes`))
+                                            return
+                                        }
+                                        chunks.push(c)
+                                    })
+                                    ires.on('end', () => {
+                                        if (abortedBySize) return
+                                        resolveI(Buffer.concat(chunks))
+                                    })
                                     ires.on('error', rejectI)
                                 })
                                 imgReq.on('error', rejectI)
@@ -2800,6 +2929,15 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                             })
                         }
                     } catch (e) { }
+
+                    let prefetchedLyricText: string | null | undefined = undefined
+                    if (shouldEmbedLyric && _lyricFetcher) {
+                        try {
+                            prefetchedLyricText = await _lyricFetcher({ ...songInfo, quality: actualQuality }, username)
+                        } catch (e: any) {
+                            console.warn(`[文件缓存] 预获取待嵌入歌词失败 (${path.basename(finalPath)}): ${e?.message || e}`)
+                        }
+                    }
 
                     const metadata = extractSongMetadata(songInfo)
                     const id = metadata.id || String(songInfo.id || songInfo.songmid)
@@ -2823,6 +2961,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
 
                     let tagger: any
                     let metadataWritable = false
+                    let attemptedEmbedLyric = false
                     try {
                         tagger = new MusicTagger()
                         tagger.loadPath(finalPath)
@@ -2830,6 +2969,10 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         tagger.artist = metadata.singer
                         tagger.album = metadata.album
                         if (imageBuffer && imageBuffer.length > 0) tagger.pictures = [new MetaPicture(imageMime, new Uint8Array(imageBuffer), 'Cover')]
+                        if (shouldEmbedLyric && prefetchedLyricText && prefetchedLyricText.trim().length > 0) {
+                            tagger.lyrics = prefetchedLyricText
+                            attemptedEmbedLyric = true
+                        }
                         tagger.save()
                         metadataWritable = true
                     } catch (e) {
@@ -2838,13 +2981,30 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                     }
 
                     const taggedStats = fs.statSync(finalPath)
-                    let finalHasCover = readEmbeddedCoverState(finalPath)
+                    const { hasEmbeddedCover, hasEmbedLyric } = metadataWritable
+                        ? readEmbeddedTagState(finalPath)
+                        : { hasEmbeddedCover: false, hasEmbedLyric: false }
+                    if (attemptedEmbedLyric) {
+                        if (hasEmbedLyric) {
+                            console.log(`[文件缓存] 已成功嵌入 USLT 歌词标签: ${songInfo.name || songInfo.title || path.basename(finalPath)}`)
+                        } else if (metadataWritable) {
+                            console.warn(`[文件缓存] 歌词标签写入后校验失败 (${path.basename(finalPath)})，已保留外置歌词文件`)
+                        }
+                    }
+                    let finalHasCover = hasEmbeddedCover
                     if (!finalHasCover && imageBuffer?.length) {
                         finalHasCover = writeCoverCache(finalBaseName + ext, normalizedUsername, imageBuffer, imageMime, taggedStats)
                     }
+                    const embedLyricError = shouldEmbedLyric
+                        ? (!metadataWritable
+                            ? getMetadataUnsupportedMessage(inspection.audioContainer)
+                            : (attemptedEmbedLyric && !hasEmbedLyric
+                                ? '歌词标签写入后校验失败，已保留外置歌词文件'
+                                : undefined))
+                        : undefined
                     const taggedItem = indexManager.get(normalizedUsername, id, folderType, actualQuality)
                     if (taggedItem) {
-                        taggedItem.coverType = readEmbeddedCoverState(finalPath)
+                        taggedItem.coverType = hasEmbeddedCover
                             ? 'embedded'
                             : finalHasCover
                                 ? 'cached'
@@ -2855,6 +3015,10 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         taggedItem.audioContainer = inspection.audioContainer
                         taggedItem.metadataWritable = metadataWritable
                         taggedItem.metadataError = metadataWritable ? undefined : getMetadataUnsupportedMessage(taggedItem.audioContainer)
+                        if (shouldEmbedLyric) {
+                            taggedItem.hasEmbedLyric = hasEmbedLyric
+                            taggedItem.embedLyricError = embedLyricError
+                        }
                         taggedItem.coverCheckedVersion = COVER_CHECK_VERSION
                         taggedItem.coverCheckedMtime = taggedStats.mtimeMs
                         taggedItem.coverCheckedSize = taggedStats.size
@@ -2863,7 +3027,18 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         indexManager.save(normalizedUsername, folderType)
                     }
 
-                    await ensureCachedLyrics(songInfo, actualQuality, username, isOnlyDownload, finalPath, folderType, shouldCacheLyric, shouldEmbedLyric)
+                    await ensureCachedLyrics(
+                        songInfo,
+                        actualQuality,
+                        username,
+                        isOnlyDownload,
+                        finalPath,
+                        folderType,
+                        shouldCacheLyric,
+                        shouldEmbedLyric,
+                        prefetchedLyricText,
+                        attemptedEmbedLyric,
+                    )
                     alignOrphanLyric(username, id, actualQuality, folderType)
 
                     // [OpenList 备份] 音频落盘后，发中性事件由 openlist 模块订阅并判定是否上传

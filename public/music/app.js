@@ -16937,7 +16937,7 @@ async function handleFileUpload(input) {
         const validation = await validationRes.json();
 
         if (validation.disabledVM) {
-            showError(validation.error || '已禁用VM。当前服务器已禁用 VM 模式。');
+            showError(validation.message || '已禁用VM。该脚本需要原生 VM 模式运行，但服务器后台已禁用 VM 模式。');
             input.value = '';
             return;
         }

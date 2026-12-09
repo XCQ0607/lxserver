@@ -11,11 +11,53 @@ import {
   READ_THROUGH_CACHE_FILENAME, READ_THROUGH_STAGING_DIR, type CacheItem,
 } from './fileCache'
 
-const MAX_CAPTURE_BYTES = 96 * 1024 * 1024
+const DEFAULT_MAX_CAPTURE_BYTES = 96 * 1024 * 1024
+const READ_CHUNK_BYTES = 1024 * 1024
 const MIN_FREE_BYTES = 128 * 1024 * 1024
 const captureName = /^\.lx-readthrough-[a-f0-9]{32}\.part$/
 const spatialQuality = new Set(['atmos', 'atmos_plus'])
 const platformSources = new Set(['tx', 'wy', 'kw', 'kg', 'mg'])
+
+function getMaxCaptureBytes(): number {
+  const raw = process.env.LX_READ_THROUGH_MAX_BYTES
+  if (!raw || !/^\d+$/.test(raw.trim())) return DEFAULT_MAX_CAPTURE_BYTES
+  const parsed = Number(raw.trim())
+  if (!Number.isSafeInteger(parsed) || parsed < 1024) return DEFAULT_MAX_CAPTURE_BYTES
+  return Math.min(parsed, DEFAULT_MAX_CAPTURE_BYTES)
+}
+
+async function inspectCapturedFile(
+  handle: fs.promises.FileHandle, bytes: number, username: string, signal?: AbortSignal,
+) {
+  // Fast magic check before allocating the full capture buffer.
+  const header = Buffer.allocUnsafe(4)
+  const headRead = await handle.read(header, 0, 4, 0)
+  if (headRead.bytesRead < 4) return null
+  const isFlac = header.toString('ascii', 0, 4) === 'fLaC'
+  const isId3 = header.toString('ascii', 0, 3) === 'ID3'
+  const isMp3Sync = header[0] === 0xff && (header[1] & 0xe0) === 0xe0
+  if (!isFlac && !isId3 && !isMp3Sync) return null
+  if (isFlac && bytes < 42) return null
+
+  let data: Buffer | null = Buffer.allocUnsafe(bytes)
+  header.copy(data, 0, 0, 4)
+  try {
+    for (let position = 4; position < bytes;) {
+      if (!policyAllowsPublish(username, signal)) return null
+      const toRead = Math.min(READ_CHUNK_BYTES, bytes - position)
+      const { bytesRead } = await handle.read(data, position, toRead, position)
+      if (bytesRead === 0) return null
+      position += bytesRead
+    }
+    const ext = isFlac ? 'flac' : 'mp3'
+    const parsed = isFlac ? await inspectCompleteFlac(data, signal) : inspectCompleteMp3(data)
+    if (!parsed) return null
+    return { isFlac, ext, parsed }
+  } finally {
+    // Release the large capture buffer as soon as structural verification finishes.
+    data = null
+  }
+}
 
 function sameFile(a: Stats, b: Stats) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
@@ -66,7 +108,7 @@ async function hasRoom(directory: string, incoming: number, signal?: AbortSignal
 export async function publishReadThrough(
   tempPath: string, bytes: number, song: any, username: string, expectedCacheDir: string, signal?: AbortSignal,
 ): Promise<boolean> {
-  if (!Number.isSafeInteger(bytes) || bytes < 1024 || bytes > MAX_CAPTURE_BYTES ||
+  if (!Number.isSafeInteger(bytes) || bytes < 1024 || bytes > getMaxCaptureBytes() ||
       typeof username !== 'string' || !username || ['.', '..', 'open', '_open', 'default'].includes(username) ||
       /[\\/:\0]/.test(username) || !song || typeof song !== 'object' || !policyAllowsPublish(username, signal)) return false
   let handle: fs.promises.FileHandle | undefined
@@ -98,20 +140,12 @@ export async function publishReadThrough(
     handle = await fs.promises.open(candidate, openFlags)
     const captured = await handle.stat()
     if (!captured.isFile() || captured.size !== bytes || captured.nlink !== 1 || (process.platform !== 'win32' && (captured.mode & 0o077))) return false
-    const data = Buffer.allocUnsafe(bytes)
-    for (let position = 0; position < bytes;) {
-      if (!policyAllowsPublish(username, signal)) return false
-      const { bytesRead } = await handle.read(data, position, bytes - position, position)
-      if (bytesRead === 0) return false
-      position += bytesRead
-    }
-    const isFlac = data.toString('ascii', 0, 4) === 'fLaC'
-    const ext = isFlac ? 'flac' : 'mp3'
-    const parsed = isFlac ? await inspectCompleteFlac(data, signal) : inspectCompleteMp3(data)
-    if (!parsed) return false
+    if (!(await hasRoom(root, bytes, signal))) return false
+    const inspected = await inspectCapturedFile(handle, bytes, username, signal)
+    if (!inspected) return false
+    const { isFlac, ext, parsed } = inspected
     const quality = isFlac ? parsed.quality : (parsed.bitrate >= 320 ? '320k' : parsed.bitrate >= 192 ? '192k' : '128k')
     if (Math.abs(seconds - parsed.seconds) > Math.min(3, Math.max(0.6, 0.04 * seconds))) return false
-    if (!(await hasRoom(root, bytes, signal))) return false
     if (process.platform !== 'win32') await handle.sync()
 
     // No await from this point until both the immutable link and the index

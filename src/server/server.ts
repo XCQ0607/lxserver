@@ -6161,7 +6161,6 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                   const lyricHash = urlObj.searchParams.get('hash') || ''
                   const lyricInterval = urlObj.searchParams.get('interval') || ''
 
-                  const chunks: any[] = []
                   let received = preparedDownload?.total || 0
                   const total = parseInt(proxyRes.headers['content-length'] as string || '0', 10)
                   let lastSpeedAt = Date.now()
@@ -6172,21 +6171,47 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                     fileCache.cacheProgress.set(taskId, { progress: 0, status: 'downloading', total, received: 0, speed: 0, updatedAt: Date.now() })
                   }
 
-                  proxyRes.on('data', (c: any) => {
-                    if (!preparedDownload) chunks.push(c)
-                    if (taskId && !preparedDownload) {
-                      received += c.length
-                      const now = Date.now()
-                      if (now - lastSpeedAt >= 1000) {
-                        currentSpeed = Math.max(0, (received - lastSpeedBytes) / ((now - lastSpeedAt) / 1000))
-                        lastSpeedAt = now
-                        lastSpeedBytes = received
-                      }
-                      const progress = total > 0 ? Math.round((received / total) * 100) : 0
-                      fileCache.cacheProgress.set(taskId, { progress, status: 'downloading', total, received, speed: currentSpeed, updatedAt: now })
+                  // Use filename extension for temp file so MusicTagger can identify container format
+                  const ext = path.extname(filename) || '.mp3'
+                  let tempPath = path.join(os.tmpdir(), `lx_tag_${Date.now()}_${crypto.randomBytes(8).toString('hex')}${ext}`)
+                  const cleanupTemp = () => {
+                    if (!tempPath) return
+                    const p = tempPath
+                    tempPath = ''
+                    fs.unlink(p, () => { })
+                  }
+
+                  const streamFileToResponse = (filePath: string, onComplete: () => void): boolean => {
+                    if (res.destroyed || res.headersSent) return false
+                    const fileSize = fs.statSync(filePath).size
+                    headers['Content-Length'] = fileSize.toString()
+                    res.writeHead(200, headers)
+                    const readStream = fs.createReadStream(filePath)
+                    let finalized = false
+                    const finalize = () => {
+                      if (finalized) return
+                      finalized = true
+                      onComplete()
                     }
-                  })
-                  proxyRes.on('end', async () => {
+                    readStream.once('close', finalize)
+                    readStream.once('error', (streamErr: any) => {
+                      console.warn('[下载代理] 流式回传音频失败:', streamErr?.message || streamErr)
+                      if (!readStream.destroyed) readStream.destroy()
+                      if (!res.destroyed) res.destroy(streamErr)
+                    })
+                    res.once('close', () => {
+                      if (!readStream.destroyed) readStream.destroy()
+                    })
+                    readStream.pipe(res)
+                    return true
+                  }
+
+                  const runTagging = async () => {
+                    if (res.destroyed || res.writableEnded || downloadAbort.signal.aborted) {
+                      cleanupTemp()
+                      preparedDownload?.cleanup()
+                      return
+                    }
                     if (taskId) {
                       fileCache.cacheProgress.set(taskId, { progress: 100, status: 'tagging', total, received, speed: 0, updatedAt: Date.now() })
                     }
@@ -6195,17 +6220,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                       fileCache.cacheProgress.set(taskId, { progress: 100, status: 'finished', total: total || received, received, speed: 0, updatedAt: Date.now() })
                       setTimeout(() => fileCache.cacheProgress.delete(taskId), 30000)
                     }
-                    let tempPath = ''
                     let tagger: any = null
+                    let handedOffToResponse = false
                     try {
-                      const buffer = preparedDownload ? null : Buffer.concat(chunks)
-                      if (buffer && buffer.length < 100) throw new Error('File too small, possibly invalid');
-
-                      // Use filename extension for temp file so MusicTagger can identify container format
-                      const ext = path.extname(filename) || '.mp3'
-                      tempPath = path.join(os.tmpdir(), `lx_tag_${Date.now()}_${crypto.randomBytes(8).toString('hex')}${ext}`)
-                      if (preparedDownload) fs.copyFileSync(preparedDownload.filePath, tempPath)
-                      else fs.writeFileSync(tempPath, new Uint8Array(buffer!))
+                      if (preparedDownload) {
+                        fs.copyFileSync(preparedDownload.filePath, tempPath)
+                      } else if (received < 100) {
+                        throw new Error('File too small, possibly invalid')
+                      }
 
                       tagger = new MusicTagger()
                       tagger.loadPath(tempPath)
@@ -6272,27 +6294,88 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                         } finally { verification.dispose() }
                       }
 
-                      const tagged = fs.readFileSync(tempPath)
-                      headers['Content-Length'] = tagged.length.toString()
-                      if (!res.destroyed && !res.headersSent) {
-                        res.writeHead(200, headers)
-                        res.end(tagged)
-                      }
+                      handedOffToResponse = streamFileToResponse(tempPath, () => {
+                        cleanupTemp()
+                        preparedDownload?.cleanup()
+                      })
                       finishProgress()
                     } catch (e: any) {
                       console.warn('[下载代理] 标签处理失败，返回原始音频:', e.message || e)
-                      if (!res.destroyed && !res.headersSent) {
-                        res.writeHead(200, headers)
-                        if (preparedDownload) res.end(fs.readFileSync(preparedDownload.filePath))
-                        else res.end(Buffer.concat(chunks))
+                      if (tagger) {
+                        tagger.dispose()
+                        tagger = null
+                      }
+                      const fallbackPath = preparedDownload ? preparedDownload.filePath : tempPath
+                      if (fallbackPath && fs.existsSync(fallbackPath)) {
+                        if (preparedDownload) cleanupTemp()
+                        handedOffToResponse = streamFileToResponse(fallbackPath, () => {
+                          cleanupTemp()
+                          preparedDownload?.cleanup()
+                        })
                       }
                       finishProgress()
                     } finally {
                       if (tagger) tagger.dispose()
-                      if (tempPath) fs.unlink(tempPath, () => { })
-                      preparedDownload?.cleanup()
+                      if (!handedOffToResponse) {
+                        cleanupTemp()
+                        preparedDownload?.cleanup()
+                      }
+                    }
+                  }
+
+                  if (preparedDownload) {
+                    proxyRes.resume()
+                    proxyRes.once('end', () => { void runTagging() })
+                    return
+                  }
+
+                  const writeStream = fs.createWriteStream(tempPath)
+                  let writeAborted = false
+                  let writeFinished = false
+                  const abortTempWrite = () => {
+                    if (writeAborted) return
+                    writeAborted = true
+                    proxyRes.unpipe(writeStream)
+                    if (!writeStream.destroyed) writeStream.destroy()
+                    if (writeStream.closed) cleanupTemp()
+                  }
+                  const onClientClose = () => {
+                    if (!writeFinished) abortTempWrite()
+                  }
+                  res.once('close', onClientClose)
+                  proxyRes.once('error', abortTempWrite)
+                  proxyRes.once('aborted', abortTempWrite)
+                  writeStream.once('error', (writeErr: any) => {
+                    abortTempWrite()
+                    if (!proxyRes.destroyed) proxyRes.destroy()
+                    if (proxyReq && !proxyReq.destroyed) proxyReq.destroy()
+                    failProxy(writeErr)
+                  })
+                  writeStream.once('finish', () => {
+                    writeFinished = true
+                  })
+                  writeStream.once('close', () => {
+                    res.removeListener('close', onClientClose)
+                    if (writeAborted || !writeFinished || (typeof proxyRes.complete === 'boolean' && !proxyRes.complete)) {
+                      cleanupTemp()
+                      return
+                    }
+                    void runTagging()
+                  })
+                  proxyRes.on('data', (c: any) => {
+                    received += c.length
+                    if (taskId) {
+                      const now = Date.now()
+                      if (now - lastSpeedAt >= 1000) {
+                        currentSpeed = Math.max(0, (received - lastSpeedBytes) / ((now - lastSpeedAt) / 1000))
+                        lastSpeedAt = now
+                        lastSpeedBytes = received
+                      }
+                      const progress = total > 0 ? Math.round((received / total) * 100) : 0
+                      fileCache.cacheProgress.set(taskId, { progress, status: 'downloading', total, received, speed: currentSpeed, updatedAt: now })
                     }
                   })
+                  proxyRes.pipe(writeStream)
                   return
                 }
 

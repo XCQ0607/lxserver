@@ -4,10 +4,12 @@
 
 ### 🌟 新增功能与体验升级
 
-- **Subsonic 服务端转码后台配置、按需自动下载 ffmpeg 与 `config.js` 字段补全**：管理后台「Subsonic 配置 → 音质与音源优选」新增「服务端音频转码（ffmpeg）」开关、默认转码格式（`mp3`/`opus`/`aac`）、最大并发数配置及 `ffmpeg` 运行状态实时展示；保持 Docker 镜像精简不默认打包 `ffmpeg`，仅当开启转码且本机缺少 `ffmpeg` 时在启动或保存配置后于后台按平台自动下载静态 `ffmpeg` 二进制（同时在 `scripts/download-binary.js` 提供 `--ffmpeg` 可选下载模式，下载前自动降级为原始直链）；同步补全 `config.js` 与 `src/defaultConfig.ts` 之间缺失的 47 个配置字段及中文注释。
+- **Subsonic 服务端转码后台配置、按需自动下载 ffmpeg**：管理后台「Subsonic 配置 → 音质与音源优选」新增「服务端音频转码（ffmpeg）」开关、默认转码格式（`mp3`/`opus`/`aac`）、最大并发数配置及 `ffmpeg` 运行状态实时展示；保持 Docker 镜像精简不默认打包 `ffmpeg`，仅当开启转码且本机缺少 `ffmpeg` 时在启动或保存配置后于后台按平台自动下载静态 `ffmpeg` 二进制（同时在 `scripts/download-binary.js` 提供 `--ffmpeg` 可选下载模式，下载前自动降级为原始直链）
 
 ### 🐛 缺陷修复与体验优化
 
+- **多音源搜索播放自动下载高 CPU/内存占用与 Docker 层数优化 (#579 @qq979312399)**：为 `fileCache.downloadAndCache` 新增全局下载并发信号量（默认 `2`，支持 `LX_MAX_CONCURRENT_CACHE_DOWNLOADS` 配置与排队期间 `AbortSignal` 取消），合并单首歌曲落盘后的多次同步 `MusicTagger` 读写与重写为单次 `loadPath` + `save()`，并为封面下载新增 `10 MiB` 大小上限；修复 `userApi.ts` 中 `decontextify` 缺失循环引用检测导致指数级递归的问题，无人启用的禁用 `_open` 公开源改为按需加载不再常驻 `vm2` 沙箱；将 `/api/music/download?tag=1` 改造为流式落盘与流式回传（消除 3 倍整文件内存驻留），并为 `publishReadThrough` 增加 `LX_READ_THROUGH_MAX_BYTES` 上限、头部预检与分块读取释放；合并 `Dockerfile` `final` 阶段 `RUN` 与 `ENV` 指令、优化构建缓存并补充默认 `NODE_OPTIONS='--max-old-space-size=1024'` 与 `docker-compose.yml` 内存限制参考配置。
+- **自定义源本地文件上传禁用 VM 提示被覆盖修复 (#580 @zchunh-max)**：`/api/custom-source/validate` 在 `disabledVM: true` 时补充返回明确的 VM 禁用提示 `message`，前端 `handleFileUpload` 改为优先展示该提示而非 `validation.error`（`初始化超时...`），避免需要原生 VM 模式的混淆/自校验音源（如新版 ikun 音源）在后台未开启 `system.allowUnsafeVM` 时误报脚本未调用 `lx.send`。
 - **Subsonic 显式 `format` 优先选源与转码跳过内嵌封面图 (#574 @pyss56)**：优化 Subsonic 缓存与 OpenList 候选探测顺序（`getCacheProbeOrder`），当客户端显式指定音频 `format`（如 `mp3`）时，在满足 `maxBitRate` 上限的前提下优先命中目标容器副本、将不匹配容器（如 `flac`）置后，避免已有 `mp3` 副本却先挑 `flac` 触发无谓转码（未声明 `format` 时保持 `quality.priority` 原序）；服务端 `ffmpeg` 转码参数新增 `-vn` 丢弃内嵌封面图等视频流，大幅降低带封面曲目在网盘直链上的首包延迟。
 - **手机端搜索联想词点按失效修复 (#573 @pokemonred06-creator)**：修复移动端搜索框点按联想词时输入框提前失焦关闭弹窗导致搜索未提交、以及聚合分批结果替换按压节点的问题；改为在主指针按压期间保留当前项并暂缓列表重建，仅在原位抬起（位移不超过 `10px` 且命中同一选项）时提交一次搜索，滑动或取消时正常释放并补渲染暂存结果。
 - **搜索联想词展开与触摸交互体验优化**：为搜索联想词按压增加即时高亮反馈并在滑动取消或窗口失焦时自动清理状态；选词或提交搜索后自动失焦以收起移动端软键盘，按 `Esc` 关闭后在聚焦状态下再次点击输入框可直接复用缓存重开；连续输入关键词时改为保留旧联想列表并等待新结果平滑替换（全源无结果时再收起），消除输入过程中的闪烁并通过递增请求令牌防止同词重开竞态。
@@ -50,13 +52,14 @@
 ### 🐛 缺陷修复与体验优化
 
 - **用户目录存储精简与统一整合**：将用户目录下的 `subsonic-meta.json`、`subsonic-scrobbles.json`、`subsonic-playqueue.json`、`subsonic-bookmarks.json`、`subsonic-preferences.json`、`subsonic-local-state.json`、`subsonic-local-registry.json` 统一合并至单个 `subsonic.json`（按 `meta`、`scrobbles`、`playqueue`、`bookmarks`、`preferences`、`localState`、`localRegistry` 字段划分，并由 `subsonicStore.ts` 提供按用户串行化锁与原子写入）；同时将 `token.json` 与 `soundEffects.json` 合并存储至 `data.json` 的 `token` 与 `soundEffects` 字段中，大幅减少用户目录散落文件数量（无旧文件自动迁移逻辑）。
-
 - **本地/NAS/挂载音乐防误判断流与全网找源修复 (#541)**：Web 播放器将本地/缓存/OpenList/`custom` 目录流的缓冲卡顿超时放宽至 30 秒，修复本地曲目重试时跳过直链命中与 `runRecoveryFlow` 误走全网换源的问题；服务端修复 `/api/music/url` 中 `customLocalUrl` 兜底分支恒抛异常的逻辑缺陷，自定义目录音频传输复用 `serveFile` 补全 `Range`/416/`HEAD` 与断连销毁流支持；`playSong` 切歌时支持 `AbortController` 取消过期在线解析请求，并清理 `probeUrl`/`applyAutoProxy`/`prefetchManager` 的响应体与重复缓冲。
 - **高 CPU 占用、$O(n^2)$ 音源重载放大与 Web 播放假断连修复 (#536)**：
+
   - **自定义音源沙箱与增量重载**：为 `userApi.ts` 每个 VM2 实例代理跟踪定时器与事件并在覆盖/卸载/重载时通过 `dispose()` 彻底清理，校验用 `temp_*` 改为 `ephemeral` 模式用完即毁；单源增删改/开关/排序改为增量加载与卸载，消除 $O(n^2)$ 全量重跑并合并并发初始化请求。
   - **本地歌词与热路径 I/O 优化**：`downloadLyrics.ts` 去除无在线 SDK 时的重复本地扫描，`fileCache.ts` 去除 `checkLyricCache` 热路径同步递归全盘 `readdirSync`，`CacheIndexManager` 改为原子写盘与紧凑序列化，`checkCache()` 与 `syncCacheIndex()` 消除全表拷贝与重复 `MusicTagger` 解析，`customMusicManager.ts` 按文件状态缓存 `getVersion()` 并在大曲库扫描时定期让出事件循环。
   - **前端抗抖动与空转治理**：`checkServerOnline()` 超时放宽至 5000ms 并增加重试避免服务端高负载误报断连；本地曲目跳过 `prefetchManager.bufferer` 并发预加载；`visualizer.js` 缓存主题色与缓冲区并在暂停时停止 rAF；`sound-effects.js` 3D 环绕、`app.js` 逐字歌词与 30 秒后台轮询及 `download_manager.js` 速度刷新在暂停/后台/空闲态大幅降低无效开销。
 - **OpenList、Subsonic、下载与 WebDAV/同步稳定性加固**：
+
   - 修复 `openlistClient.ts` 并发登录与 401/探测清空 Token 竞态、元数据/完整性 JSON 损坏崩溃、`resolveOpenlistCacheEntry()` 瞬时错误 30 秒负缓存及取消信号未透传；`subsonic.ts` 统一代理 `User-Agent` 并修复转码排队断连泄漏。
   - 修复 `parallelDownload.ts` 确定性 Range 不匹配无效重试与临时目录清理、`readThroughCapture.ts` 早关闭临时文件泄漏、`downloadQuality.ts` 取消信号、`autoLinkQueue.ts` 唯一临时文件与 `userApi.ts` 音源耗尽错误码 `PLATFORM_SOURCE_UNAVAILABLE`。
   - 修复 `webdavSync.ts` 恢复失败永久锁死维护状态与路径前缀边界、`webdavTransfer.ts` 多余 `DELETE` 404、`src/server/sync/` 异常吞噬与并发同步，以及 `user_sync.js` 歌单并发读写覆盖与 `4100` 重连死循环。
@@ -67,7 +70,6 @@
 - **本地/自定义歌曲播放防跳歌与大曲库卡顿优化 (#545 @xinghuoseo)**：`/api/music/url` 对已带本地直链的 `custom` 目录歌曲直接原样回传，不再误走外部平台源解析导致 `500`；Web 播放器将本地/自定义音频缓冲停滞检测阈值从 4 秒放宽至 15 秒，并在 `runRecoveryFlow` 中为 `custom` 目录歌曲提供原地重试（最多 2 次、800ms 退避），达上限后提示失败而不触发外部换源或自动跳歌；优化 `subsonicLocal`（按 `mtime`/`size` 复用已解析路径、60 秒缓存 TTL、`registry` 按需落盘）与 `ratingService`（`WeakMap` 引用索引与 2 秒列表缓存），显著降低大曲库重建与批量评分对事件循环的阻塞。
 - **自动关联歌词匹配与跨源歌词缓存校验修复 (#537 @xinghuoseo)**：`autoLinkQueue` 搜索自动关联结果时新增歌名与歌手归一化校验（兼容声学指纹识别目标与未知标签，并支持多歌手拆分），避免仅凭时长接近误关联其它语种歌曲；`checkLyricCache` 物理扫描兜底与 `checkCustomLyricCache` 兜底匹配增加平台 `source` 一致性校验，防止不同平台同数字 ID 缓存歌词互相串号。
 - **Subsonic 302 签名透传与 OpenList 同步/校验开销收敛 (#527 @pyss56)**：`safeRedirect` 仅在 URL 含非 ASCII 字符时执行 `encodeURI`，避免破坏 AWS4 等已签名直链；事件驱动同步节流（最小间隔 5 分钟）、轮内本地 SHA-256 去重缓存、稳态已验证记录跳过逐行 `getFileInfo`、恢复清单指纹零写入、云端缺失自动重传限次（`MAX_CLOUD_MISSING_RETRIES = 3`）以及恢复时按 5 种命名模板反解析云端文件名元数据。
-
 - **自定义音源更新嗅探误判与非脚本下载校验修复 (#513)**：收紧 `userApi.ts` 中 `lx.request` 对 HTTP 响应的更新提醒自动嗅探条件，避免将普通取链响应里的 `msg` + `url`（以及音频/媒体文件链接）误判为脚本 `updateUrl`；同时在 `customSourceHandlers.ts` 的远程脚本下载阶段增加 `Content-Type` 与文件头校验，拦截音频流（如 `fLaC`）、二进制文件及 HTML 网页，防止非脚本内容传入沙箱执行。
 - **自定义音源链接探测与无损静默降级回退 (#525 @pokemonred06-creator)**：获取自定义音源音乐链接后增加带超时的 `HEAD` 探测（最多跟随 5 次重定向并按跳重算代理），自动过滤 `401`/`403`/`404`/`410` 等错误状态及非音频响应页，同时容忍 `405`/`501` 与探测超时；请求无损音质时结合扩展名、响应头与有损文件名前缀识别静默降级，多源场景下暂存首个可用有损链接并继续尝试后续音源寻找无损，全部失败后再回退兜底。跨源搜索新增 5 秒超时与超时缓存清理，替代音源搜索与解析共享 8 秒截止时间，并补齐 OpenList 元数据延迟写入的 `flushMetadata()` 刷新机制。
 - **网易云音乐歌单详情加载失败修复 (#553)**：将 `wy/songList.js` 中已失效的 `https://music.163.com/api/linux/forward`（502）转发请求切换为直连 `https://music.163.com/weapi/v3/playlist/detail`（使用现有 `weapi` 加密），同时修正仅在第一页且数量匹配时走直出分支，按页切片解析曲目并在空页时直接返回 `[]`。

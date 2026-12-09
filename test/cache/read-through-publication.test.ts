@@ -222,3 +222,20 @@ nodeTest('publishes complete FLAC/Hi-Res captures and respects user.enableCacheS
   assert.equal(saved.quality, 'hires')
   assert.equal(saved.bitDepth, 24)
 })
+
+nodeTest('respects LX_READ_THROUGH_MAX_BYTES cap and falls back safely on invalid values', async t => {
+  const previous = process.env.LX_READ_THROUGH_MAX_BYTES
+  t.after(() => {
+    if (previous === undefined) delete process.env.LX_READ_THROUGH_MAX_BYTES
+    else process.env.LX_READ_THROUGH_MAX_BYTES = previous
+  })
+  const { stageMusic, publish, finalNames } = fixture(t)
+  const audio = stageMusic()
+  process.env.LX_READ_THROUGH_MAX_BYTES = String(audio.length - 1)
+  assert.equal(await publish(audio.length), false)
+  assert.deepEqual(finalNames(), [])
+
+  process.env.LX_READ_THROUGH_MAX_BYTES = 'not-a-number'
+  assert.equal(await publish(audio.length), true)
+  assert.equal(finalNames().length, 1)
+})

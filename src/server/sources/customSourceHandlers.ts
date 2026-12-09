@@ -93,12 +93,14 @@ export async function handleValidate(req: IncomingMessage, res: ServerResponse) 
                     sourcesCount
                 }))
             } else {
+                const disabledVM = !!(result.requireUnsafe && !global.lx.config['system.allowUnsafeVM'])
                 res.writeHead(200, { 'Content-Type': 'application/json' })
                 res.end(JSON.stringify({
                     valid: false,
                     error: result.error,
                     requireUnsafe: result.requireUnsafe,
-                    disabledVM: result.requireUnsafe && !global.lx.config['system.allowUnsafeVM'],
+                    disabledVM,
+                    ...(disabledVM ? { message: '已禁用VM。该脚本需要原生 VM 模式运行，但服务器后台已禁用 VM 模式。' } : {}),
                     metadata // 即使验证失败也返回元数据，方便前端展示
                 }))
             }
@@ -899,6 +901,11 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
             if (!states[targetId]) states[targetId] = {}
             states[targetId].enabled = enabled !== undefined ? enabled : !(states[targetId].enabled ?? target.enabled)
             fs.writeFileSync(userStatesPath, JSON.stringify(states, null, 2))
+
+            // 若公开源全局默认禁用，用户启用或禁用时按需加载/卸载该公开源的沙箱实例
+            if (!target.enabled) {
+                await reloadSingleUserApi('open', targetId)
+            }
 
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true, enabled: states[targetId].enabled }))
