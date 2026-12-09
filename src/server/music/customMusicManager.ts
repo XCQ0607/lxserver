@@ -44,6 +44,7 @@ export interface CustomCacheItem {
 // 获取用户配置的自定义音乐目录
 export const getCustomMusicDir = (username: string): string | null => {
     if (!username || username === '_open' || username === 'default') return null
+    if (!Array.isArray(global.lx?.config?.users)) return null
     try {
         const userCfg = getUserConfig(username)
         if (userCfg?.enableCustomMusicDir && userCfg?.customMusicDir) {
@@ -835,33 +836,156 @@ export const batchEmbedLyric = async (filenames: string[], username: string) => 
     return { successCount, skippedCount, failCount, details }
 }
 
-// 为自定义目录保存歌词缓存 (.lrc 文件并同步索引)
+const CUSTOM_QUALITY_RANK = ['master', 'atmos_plus', 'atmos', 'hires', 'flac24bit', 'flac', '320k', '192k', '128k']
+
+const isSameCustomQualityTier = (a?: string, b?: string): boolean => {
+    if (!a || !b) return false
+    if (a === b) return true
+    return (a === 'hires' && b === 'flac24bit') || (a === 'flac24bit' && b === 'hires')
+}
+
+const stripSourcePrefix = (value: unknown, source?: string): string => {
+    const text = String(value ?? '').trim()
+    if (!text) return ''
+    if (source && text.startsWith(`${source}_`)) return text.slice(source.length + 1)
+    return text.replace(/^(tx|wy|kg|kw|mg|bd)_/, '')
+}
+
+export const matchesCustomSongIdentity = (item: CustomCacheItem, song: any): boolean => {
+    if (!item || !song) return false
+    const itemSource = String(item.source || '').trim()
+    if (!itemSource || itemSource === 'custom' || itemSource === 'local') return false
+    const songSource = String(song.source || '').trim()
+    if (songSource && itemSource !== songSource) return false
+
+    const normItemId = fileCache.normalizeSongId({ id: item.id, songmid: item.songmid, source: itemSource })
+    const normSongId = fileCache.normalizeSongId({
+        id: song.id,
+        songmid: song.songmid || song.songId,
+        source: songSource || itemSource,
+    })
+    if (normItemId && normSongId && normItemId === normSongId) return true
+
+    const itemMid = stripSourcePrefix(item.songmid || item.id, itemSource)
+    const songMid = stripSourcePrefix(song.songmid || song.songId || song.id, songSource || itemSource)
+    return Boolean(itemMid && songMid && itemMid === songMid)
+}
+
+export const checkCustomAudioCache = (songInfo: any, username?: string): {
+    exists: boolean
+    isCollision?: boolean
+    path?: string
+    filename?: string
+    foundIn?: string
+    quality?: string
+    folder?: 'custom'
+    url?: string
+} => {
+    try {
+        if (!username || username === '_open' || username === 'default') return { exists: false }
+        const root = getCustomMusicDir(username)
+        if (!root) return { exists: false }
+
+        const items = Array.from(customIndexManager.load(username).values())
+        const matched = items.filter(item => matchesCustomSongIdentity(item, songInfo))
+        if (!matched.length) return { exists: false }
+
+        const requestedQuality = songInfo.quality && songInfo.quality !== 'unknown' ? String(songInfo.quality) : ''
+        const useExact = Boolean(songInfo.exactQuality)
+        const expectedSec = fileCache.parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
+
+        const candidates = matched.filter(item => {
+            if (!item.filename) return false
+            if (useExact && requestedQuality && !isSameCustomQualityTier(item.quality, requestedQuality)) return false
+            if (expectedSec > 60) {
+                const cachedDurSec = fileCache.parseDurationSeconds(item.interval)
+                const isTeaser = (cachedDurSec > 0 && (cachedDurSec < 60 || cachedDurSec < expectedSec * 0.5)) ||
+                    (item.size > 0 && item.size < 750 * 1024 && expectedSec > 120 && item.quality === '128k')
+                if (isTeaser) return false
+            }
+            return true
+        })
+        if (!candidates.length) return { exists: false }
+
+        candidates.sort((a, b) => {
+            const aExact = requestedQuality && isSameCustomQualityTier(a.quality, requestedQuality) ? 0 : 1
+            const bExact = requestedQuality && isSameCustomQualityTier(b.quality, requestedQuality) ? 0 : 1
+            if (aExact !== bExact) return aExact - bExact
+            const aRank = CUSTOM_QUALITY_RANK.indexOf(a.quality)
+            const bRank = CUSTOM_QUALITY_RANK.indexOf(b.quality)
+            return (aRank < 0 ? 99 : aRank) - (bRank < 0 ? 99 : bRank)
+        })
+
+        const realBase = fs.realpathSync(root)
+        for (const item of candidates) {
+            const safePath = resolveSafePath(root, item.filename)
+            if (!safePath || !fs.existsSync(safePath)) continue
+            let realPath: string
+            try {
+                realPath = fs.realpathSync(safePath)
+            } catch {
+                continue
+            }
+            if (!realPath.startsWith(realBase + path.sep)) continue
+            const stat = fs.statSync(realPath)
+            if (!stat.isFile() || stat.size <= 0) continue
+            return {
+                exists: true,
+                path: realPath,
+                filename: item.filename,
+                foundIn: username,
+                quality: item.quality,
+                folder: 'custom',
+                url: `/api/music/custom/file/${encodeURIComponent(item.filename)}?user=${encodeURIComponent(username)}`
+            }
+        }
+    } catch (e) {
+        console.error('[自定义音乐] 检查自定义目录音频缓存异常:', e)
+    }
+    return { exists: false }
+}
+
+// 查找自定义目录歌词缓存（.lrc 文件，按需回退内嵌歌词）
 export const checkCustomLyricCache = (song: any, username: string): { exists: boolean; content?: any } => {
     try {
         const root = getCustomMusicDir(username)
         if (!root) return { exists: false }
         const items = Array.from(customIndexManager.load(username).values())
-        const item = items.find(item => (song.id && item.id === song.id && (!song.strictIdentity || item.source === song.source)) || (song.source && item.source === song.source && song.songmid && String(item.songmid) === String(song.songmid)))
-            || (!song.strictIdentity && items.find(item => song.name && song.singer && item.name === song.name && item.singer === song.singer && (!song.source || item.source === song.source)))
+        const targetName = String(song.name || '').toLowerCase()
+        const targetSinger = String(song.singer || '').toLowerCase()
+        const item = items.find(entry => matchesCustomSongIdentity(entry, song))
+            || (!song.strictIdentity && targetName && targetSinger
+                ? items.find(entry =>
+                    entry.name.toLowerCase() === targetName &&
+                    entry.singer.toLowerCase() === targetSinger &&
+                    (!song.source || entry.source === song.source)
+                )
+                : undefined)
         if (!item) return { exists: false }
+        const base = fs.realpathSync(root)
         const file = resolveSafePath(root, item.filename.replace(/\.[^.]+$/, '.lrc'))
-        if (!file || !fs.existsSync(file)) {
-            if (song.includeEmbedded) {
-                const audio = resolveSafePath(root, item.filename)
-                let tagger: any
-                try {
-                    if (!audio) return { exists: false }
-                    tagger = new MusicTagger()
-                    tagger.loadPath(audio)
-                    if (tagger.lyrics?.trim()) return { exists: true, content: parseLyrics(tagger.lyrics) }
-                } finally { try { tagger?.dispose() } catch {} }
+        if (file && fs.existsSync(file)) {
+            const real = fs.realpathSync(file)
+            if (real.startsWith(base + path.sep)) {
+                const content = parseLyrics(fs.readFileSync(real, 'utf8').replace(/^\uFEFF/, ''))
+                if (content.lyric?.trim()) return { exists: true, content }
             }
-            return { exists: false }
         }
-        const real = fs.realpathSync(file), base = fs.realpathSync(root)
-        if (!real.startsWith(base + path.sep)) return { exists: false }
-        const content = parseLyrics(fs.readFileSync(real, 'utf8').replace(/^\uFEFF/, ''))
-        return content.lyric?.trim() ? { exists: true, content } : { exists: false }
+        if (song.includeEmbedded) {
+            const audio = resolveSafePath(root, item.filename)
+            if (audio && fs.existsSync(audio)) {
+                const realAudio = fs.realpathSync(audio)
+                if (realAudio.startsWith(base + path.sep)) {
+                    let tagger: any
+                    try {
+                        tagger = new MusicTagger()
+                        tagger.loadPath(realAudio)
+                        if (tagger.lyrics?.trim()) return { exists: true, content: parseLyrics(tagger.lyrics) }
+                    } finally { try { tagger?.dispose() } catch {} }
+                }
+            }
+        }
+        return { exists: false }
     } catch { return { exists: false } }
 }
 
@@ -871,22 +995,11 @@ export const saveCustomLyricCache = (songInfo: any, lyricsObj: any, username: st
         if (!customDir) return false
 
         const index = customIndexManager.load(username)
-        // 查找匹配项：优先 filename，其次 songmid/id
-        let matchedItem: CustomCacheItem | undefined
-        for (const item of Array.from(index.values())) {
-            if (songInfo.filename && item.filename === songInfo.filename) {
-                matchedItem = item
-                break
-            }
-            if (songInfo.songmid && item.songmid === songInfo.songmid) {
-                matchedItem = item
-                break
-            }
-            if (songInfo.id && item.id === songInfo.id) {
-                matchedItem = item
-                break
-            }
-        }
+        const values = Array.from(index.values())
+        // 查找匹配项：优先 filename，其次归一化 source+id/songmid
+        const matchedItem: CustomCacheItem | undefined =
+            (songInfo.filename ? values.find(item => item.filename === songInfo.filename) : undefined)
+            || values.find(item => matchesCustomSongIdentity(item, songInfo))
 
         if (!matchedItem) return false
 

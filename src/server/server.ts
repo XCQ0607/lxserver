@@ -4556,7 +4556,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         if (result && result.exists && result.url && result.origin !== 'openlist' && username !== '_open' && username !== 'default') {
           const token = req.headers['x-user-token']
           if (token) {
-            result.url += `&token=${encodeURIComponent(token as string)}`
+            const sep = result.url.includes('?') ? '&' : '?'
+            result.url += `${sep}token=${encodeURIComponent(token as string)}`
           }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })

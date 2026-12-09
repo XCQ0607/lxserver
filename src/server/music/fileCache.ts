@@ -121,6 +121,13 @@ export const getUserCacheLocation = (username?: string): string => {
     return fallback
 }
 
+export const getCacheLocations = (username?: string): string[] => {
+    const primary = getUserCacheLocation(username)
+    if (isRemasterStage(username) || getCacheBrowseLocation()) return [primary]
+    const secondary = primary === CACHE_ROOTS.DATA ? CACHE_ROOTS.ROOT : CACHE_ROOTS.DATA
+    return [primary, secondary]
+}
+
 export const invalidateUserCacheLocations = (): void => {
     userCacheLocationMap.clear()
     userNamingPatternMap.clear()
@@ -407,9 +414,9 @@ class CacheIndexManager {
         }
     }
 
-    get(username: string, songId: string, folder: 'cache' | 'music', quality?: string, exact: boolean = false, location?: string) {
+    get(username: string, songId: string, folder: 'cache' | 'music', quality?: string, exact: boolean = false, location?: string, createDirectory = true) {
         const key = this.getKey(username, folder, location)
-        const index = this.indexes.get(key) || this.load(username, folder, location)
+        const index = this.indexes.get(key) || this.load(username, folder, location, createDirectory)
         if (quality) {
             const item = index.get(`${songId}_${quality}`)
             if (item) return item
@@ -520,14 +527,14 @@ class CacheIndexManager {
         return deleted
     }
 
-    getAll(username: string, folder: 'cache' | 'music', location?: string) {
-        return Array.from((this.indexes.get(this.getKey(username, folder, location)) || this.load(username, folder, location)).values())
+    getAll(username: string, folder: 'cache' | 'music', location?: string, createDirectory = true) {
+        return Array.from((this.indexes.get(this.getKey(username, folder, location)) || this.load(username, folder, location, createDirectory)).values())
     }
 
-    getPlaybackIndex(username: string, folder: CacheFolder) {
-        const location = getUserCacheLocation(username)
-        const index: ReadonlyMap<string, CacheItem> = this.load(username, folder, location, false)
-        return { index, revision: this.playbackRevisions.get(index) || 0, directory: getCacheDir(username, folder === 'music', location, false) }
+    getPlaybackIndex(username: string, folder: CacheFolder, location?: string) {
+        const loc = location || getUserCacheLocation(username)
+        const index: ReadonlyMap<string, CacheItem> = this.load(username, folder, loc, false)
+        return { index, revision: this.playbackRevisions.get(index) || 0, directory: getCacheDir(username, folder === 'music', loc, false) }
     }
 
     discard(username: string, folder: 'cache' | 'music', location?: string) {
@@ -1752,7 +1759,7 @@ export const getCacheCover = async (filename: string, username?: string) => {
 
     for (const loc of locations) {
         for (const folder of roots) {
-            const dir = getCacheDir(normalizedUsername, folder === 'music', loc)
+            const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
             const filePath = resolveCacheRelativePath(dir, filename) // [Fix] Allow subfolders safely
 
             if (filePath && fs.existsSync(filePath)) {
@@ -1787,7 +1794,7 @@ export const getCacheCover = async (filename: string, username?: string) => {
                     try { if (tagger) tagger.dispose() } catch (e) { }
                 }
 
-                const item = [...indexManager.getAll(normalizedUsername, 'cache', loc), ...indexManager.getAll(normalizedUsername, 'music', loc)]
+                const item = [...indexManager.getAll(normalizedUsername, 'cache', loc, false), ...indexManager.getAll(normalizedUsername, 'music', loc, false)]
                     .find(candidate => candidate.filename === filename)
                 if (item && hasUsableRemoteCover(item.img)) {
                     const remoteCover = await downloadCoverImage(item.img!)
@@ -1940,8 +1947,9 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
         const id = normalizeSongId(songInfo)
         const quality = songInfo.quality || 'unknown'
         const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+        const locations = getCacheLocations(normalizedUsername)
 
-        // 1. Search by exact ID and Quality (Primary Check)
+        // 1. Search by exact ID and Quality (Primary Check, across primary & secondary cache roots)
         // exactQuality=true 时：精确匹配，不允许 fallback 到不同音质
         const useExact = !!songInfo.exactQuality
         // 同一音质的下载文件优先于缓存副本；任意音质的兜底仍保持缓存目录优先，避免高音质被降级
@@ -1953,78 +1961,92 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
         ]
         for (const { folder, anyQuality } of lookupOrder) {
             const exact = !anyQuality || useExact
-            // 精确查找时，同一档音质的另一种叫法（hires / flac24bit）也算命中
-            const cached = indexManager.get(normalizedUsername, id, folder, quality, exact) ||
-                (exact ? sameTierQualities(quality).map(alias => indexManager.get(normalizedUsername, id, folder, alias, true)).find(Boolean) : undefined)
-            if (cached && (!cached.readThrough || cached.source === songInfo.source)) {
-                // 二次校验：exactQuality 模式下确保音质匹配
-                if (useExact && quality && !isSameQualityTier(cached.quality, quality)) continue
-                const dir = getCacheDir(normalizedUsername, folder === 'music')
-                const fileName = isLyricCheck ? cached.lyricFilename : cached.filename
-                if (!fileName) continue
-                const filePath = path.join(dir, fileName)
-                if (fs.existsSync(filePath)) {
-                    // [防投毒] 如果已知期望时长 > 60s，且缓存记录的时长/文件大小明显属于试听片段，忽略并清理脏缓存
-                    const expectedSec = parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
-                    if (expectedSec > 60 && !isLyricCheck) {
-                        const cachedDurSec = parseDurationSeconds(cached.interval)
-                        const isCachedTeaser = (cachedDurSec > 0 && (cachedDurSec < 60 || cachedDurSec < expectedSec * 0.5)) ||
-                            (cached.size && cached.size < 750 * 1024 && expectedSec > 120 && cached.quality === '128k')
-                        if (isCachedTeaser) {
-                            console.warn(`[文件缓存] 命中损坏的试听片段缓存 (${cached.filename})，予以忽略并剔除`)
-                            indexManager.remove(normalizedUsername, id, folder, cached.quality)
-                            try { fs.unlinkSync(filePath) } catch { }
-                            continue
+            for (const loc of locations) {
+                // 精确查找时，同一档音质的另一种叫法（hires / flac24bit）也算命中
+                const cached = indexManager.get(normalizedUsername, id, folder, quality, exact, loc, false) ||
+                    (exact ? sameTierQualities(quality).map(alias => indexManager.get(normalizedUsername, id, folder, alias, true, loc, false)).find(Boolean) : undefined)
+                if (cached && (!cached.readThrough || cached.source === songInfo.source)) {
+                    // 二次校验：exactQuality 模式下确保音质匹配
+                    if (useExact && quality && !isSameQualityTier(cached.quality, quality)) continue
+                    const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+                    const fileName = isLyricCheck ? cached.lyricFilename : cached.filename
+                    if (!fileName) continue
+                    const filePath = path.join(dir, fileName)
+                    if (fs.existsSync(filePath)) {
+                        // [防投毒] 如果已知期望时长 > 60s，且缓存记录的时长/文件大小明显属于试听片段，忽略并清理脏缓存
+                        const expectedSec = parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
+                        if (expectedSec > 60 && !isLyricCheck) {
+                            const cachedDurSec = parseDurationSeconds(cached.interval)
+                            const isCachedTeaser = (cachedDurSec > 0 && (cachedDurSec < 60 || cachedDurSec < expectedSec * 0.5)) ||
+                                (cached.size && cached.size < 750 * 1024 && expectedSec > 120 && cached.quality === '128k')
+                            if (isCachedTeaser) {
+                                console.warn(`[文件缓存] 命中损坏的试听片段缓存 (${cached.filename})，予以忽略并剔除`)
+                                indexManager.remove(normalizedUsername, id, folder, cached.quality, loc)
+                                try { fs.unlinkSync(filePath) } catch { }
+                                continue
+                            }
                         }
+                        return {
+                            exists: true,
+                            path: filePath,
+                            filename: fileName,
+                            foundIn: normalizedUsername,
+                            quality: cached.quality,
+                            folder: folder,
+                            url: `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(fileName)}?folder=${folder}`
+                        }
+                    } else {
+                        // Stale index entry, cleanup
+                        if (!isLyricCheck) indexManager.remove(normalizedUsername, id, folder, cached.quality, loc)
                     }
-                    return {
-                        exists: true,
-                        path: filePath,
-                        filename: fileName,
-                        foundIn: normalizedUsername,
-                        quality: cached.quality,
-                        folder: folder,
-                        url: `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(fileName)}?folder=${folder}`
-                    }
-                } else {
-                    // Stale index entry, cleanup
-                    if (!isLyricCheck) indexManager.remove(normalizedUsername, id, folder, cached.quality)
                 }
             }
+        }
+
+        // 1b. Search linked audio in Custom Music Directory (exact ID match beats cross-source naming collisions)
+        if (!isLyricCheck && normalizedUsername !== '_open') {
+            try {
+                const { checkCustomAudioCache } = require('./customMusicManager') as typeof import('./customMusicManager')
+                const customHit = checkCustomAudioCache(songInfo, normalizedUsername)
+                if (customHit.exists) return customHit
+            } catch { /* ignore when customMusicManager is unavailable in isolated tests */ }
         }
 
         // 2. Search for Naming Collisions (Same Name + Singer + Quality, but different ID)
         const targetName = String(songInfo.name || '').toLowerCase()
         const targetSinger = String(songInfo.singer || '').toLowerCase()
-        const collisions: CacheItem[] = []
-        for (const folder of ['cache', 'music'] as const) {
-            for (const item of indexManager.load(normalizedUsername, folder).values()) {
-                if (item.id !== id &&
-                    !item.readThrough &&
-                    item.name.toLowerCase() === targetName &&
-                    item.singer.toLowerCase() === targetSinger &&
-                    isSameQualityTier(item.quality, quality) &&
-                    (!isLyricCheck || item.hasLyric)) {
-                    collisions.push(item)
+        const collisions: Array<{ item: CacheItem; loc: string }> = []
+        for (const loc of locations) {
+            for (const folder of ['cache', 'music'] as const) {
+                for (const item of indexManager.load(normalizedUsername, folder, loc, false).values()) {
+                    if (item.id !== id &&
+                        !item.readThrough &&
+                        item.name.toLowerCase() === targetName &&
+                        item.singer.toLowerCase() === targetSinger &&
+                        isSameQualityTier(item.quality, quality) &&
+                        (!isLyricCheck || item.hasLyric)) {
+                        collisions.push({ item, loc })
+                    }
                 }
             }
         }
-        const collisionFileExists = (item: any) => !isLyricCheck && !!item.filename &&
-            fs.existsSync(path.join(getCacheDir(normalizedUsername, item.folder === 'music'), item.filename))
+        const collisionFileExists = ({ item, loc }: { item: CacheItem; loc: string }) => !isLyricCheck && !!item.filename &&
+            fs.existsSync(path.join(getCacheDir(normalizedUsername, item.folder === 'music', loc, false), item.filename))
         // 同名记录可能不止一条：优先选文件还在、且时长与请求一致的那条，其次是文件还在的
         const wantedSec = parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
-        const sameLength = (item: any) => {
+        const sameLength = ({ item }: { item: CacheItem }) => {
             const have = parseDurationSeconds(item.interval)
             return wantedSec > 0 && have > 0 && Math.abs(wantedSec - have) <= 3
         }
         const playable = collisions.filter(collisionFileExists)
-        const collision = playable.find(sameLength) || playable[0] || collisions[0]
+        const collisionEntry = playable.find(sameLength) || playable[0] || collisions[0]
 
-        if (collision) {
+        if (collisionEntry) {
+            const collision = collisionEntry.item
             // 同名同歌手但来自别的平台：附上文件地址和时长，由调用方判断是否就是同一首歌
             const collisionFolder: 'cache' | 'music' = collision.folder === 'music' ? 'music' : 'cache'
             const collisionFile = isLyricCheck ? '' : collision.filename
-            const collisionExists = collisionFileExists(collision)
+            const collisionExists = collisionFileExists(collisionEntry)
             return {
                 exists: true,
                 isCollision: true,
@@ -2042,33 +2064,35 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
         // 3. Fallback for non-exact (only if requested)
         if (!songInfo.exactQuality && !isLyricCheck) {
             const folderTypes: Array<'cache' | 'music'> = ['cache', 'music']
-            for (const folder of folderTypes) {
-                const cachedAny = indexManager.get(normalizedUsername, id, folder)
-                if (cachedAny && (!cachedAny.readThrough || cachedAny.source === songInfo.source)) {
-                    const dir = getCacheDir(normalizedUsername, folder === 'music')
-                    const fileName = cachedAny.filename
-                    const filePath = path.join(dir, fileName)
-                    if (fs.existsSync(filePath)) {
-                        const expectedSec = parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
-                        if (expectedSec > 60) {
-                            const cachedDurSec = parseDurationSeconds(cachedAny.interval)
-                            const isCachedTeaser = (cachedDurSec > 0 && (cachedDurSec < 60 || cachedDurSec < expectedSec * 0.5)) ||
-                                (cachedAny.size && cachedAny.size < 750 * 1024 && expectedSec > 120 && cachedAny.quality === '128k')
-                            if (isCachedTeaser) {
-                                console.warn(`[文件缓存] 命中损坏的试听片段缓存 (${cachedAny.filename})，予以忽略并剔除`)
-                                indexManager.remove(normalizedUsername, id, folder, cachedAny.quality)
-                                try { fs.unlinkSync(filePath) } catch { }
-                                continue
+            for (const loc of locations) {
+                for (const folder of folderTypes) {
+                    const cachedAny = indexManager.get(normalizedUsername, id, folder, undefined, false, loc, false)
+                    if (cachedAny && (!cachedAny.readThrough || cachedAny.source === songInfo.source)) {
+                        const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+                        const fileName = cachedAny.filename
+                        const filePath = path.join(dir, fileName)
+                        if (fs.existsSync(filePath)) {
+                            const expectedSec = parseDurationSeconds(songInfo.interval || songInfo.meta?.interval)
+                            if (expectedSec > 60) {
+                                const cachedDurSec = parseDurationSeconds(cachedAny.interval)
+                                const isCachedTeaser = (cachedDurSec > 0 && (cachedDurSec < 60 || cachedDurSec < expectedSec * 0.5)) ||
+                                    (cachedAny.size && cachedAny.size < 750 * 1024 && expectedSec > 120 && cachedAny.quality === '128k')
+                                if (isCachedTeaser) {
+                                    console.warn(`[文件缓存] 命中损坏的试听片段缓存 (${cachedAny.filename})，予以忽略并剔除`)
+                                    indexManager.remove(normalizedUsername, id, folder, cachedAny.quality, loc)
+                                    try { fs.unlinkSync(filePath) } catch { }
+                                    continue
+                                }
                             }
-                        }
-                        return {
-                            exists: true,
-                            path: filePath,
-                            filename: fileName,
-                            foundIn: normalizedUsername,
-                            quality: cachedAny.quality,
-                            folder: folder,
-                            url: `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(fileName)}?folder=${folder}`
+                            return {
+                                exists: true,
+                                path: filePath,
+                                filename: fileName,
+                                foundIn: normalizedUsername,
+                                quality: cachedAny.quality,
+                                folder: folder,
+                                url: `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(fileName)}?folder=${folder}`
+                            }
                         }
                     }
                 }
@@ -2085,18 +2109,21 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
 export const readCachedEmbeddedLyrics = (songInfo: any, username?: string) => {
     const owner = username && username !== 'default' ? username : '_open'
     const id = normalizeSongId(songInfo)
-    for (const folder of ['cache', 'music'] as const) {
-        const item = indexManager.get(owner, id, folder, songInfo.quality)
-        if (!item) continue
-        let tagger: any
-        try {
-            const file = resolveContainedPath(getCacheDir(owner, folder === 'music'), item.filename)
-            tagger = new MusicTagger()
-            tagger.loadPath(file)
-            const lyric = tagger.lyrics
-            if (lyric?.trim()) return { exists: true, content: parseLyrics(lyric) }
-        } catch { /* Try the next exact-ID file. */ }
-        finally { try { tagger?.dispose() } catch {} }
+    const locations = getCacheLocations(owner)
+    for (const loc of locations) {
+        for (const folder of ['cache', 'music'] as const) {
+            const item = indexManager.get(owner, id, folder, songInfo.quality, false, loc, false)
+            if (!item) continue
+            let tagger: any
+            try {
+                const file = resolveContainedPath(getCacheDir(owner, folder === 'music', loc, false), item.filename)
+                tagger = new MusicTagger()
+                tagger.loadPath(file)
+                const lyric = tagger.lyrics
+                if (lyric?.trim()) return { exists: true, content: parseLyrics(lyric) }
+            } catch { /* Try the next exact-ID file. */ }
+            finally { try { tagger?.dispose() } catch {} }
+        }
     }
     return { exists: false }
 }
@@ -2104,20 +2131,42 @@ export const readCachedEmbeddedLyrics = (songInfo: any, username?: string) => {
 export const checkLyricCache = (songInfo: any, username?: string) => {
     const id = normalizeSongId(songInfo)
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    const locations: Array<string | undefined> = typeof getCacheLocations === 'function' ? getCacheLocations(normalizedUsername) : [undefined]
 
-    // Check index first
+    // Check index first (across primary & secondary cache roots)
     const folderTypes: Array<'cache' | 'music'> = ['cache', 'music']
-    for (const folder of folderTypes) {
-        const cached = indexManager.get(normalizedUsername, id, folder, songInfo.quality)
-        if (cached && cached.hasLyric && cached.lyricFilename) {
-            const dir = getCacheDir(normalizedUsername, folder === 'music')
-            const lrcPath = path.join(dir, cached.lyricFilename)
-            if (fs.existsSync(lrcPath)) {
-                return {
-                    exists: true,
-                    path: lrcPath,
-                    content: parseLyrics(fs.readFileSync(lrcPath, 'utf-8')),
-                    filename: cached.lyricFilename
+    for (const loc of locations) {
+        for (const folder of folderTypes) {
+            const index = typeof indexManager.load === 'function'
+                ? indexManager.load(normalizedUsername, folder, loc, false)
+                : new Map<string, CacheItem>()
+            const candidates: CacheItem[] = []
+            if (songInfo.quality) {
+                const exact = index.get(`${id}_${songInfo.quality}`)
+                if (exact) candidates.push(exact)
+            }
+            const prefix = `${id}_`
+            for (const [k, item] of index.entries()) {
+                if ((k === id || k.startsWith(prefix)) && !candidates.includes(item)) {
+                    candidates.push(item)
+                }
+            }
+            if (!candidates.length && typeof indexManager.get === 'function') {
+                const fallbackItem = indexManager.get(normalizedUsername, id, folder, songInfo.quality, false, loc, false)
+                if (fallbackItem) candidates.push(fallbackItem)
+            }
+            for (const cached of candidates) {
+                if (cached && cached.hasLyric && cached.lyricFilename) {
+                    const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+                    const lrcPath = path.join(dir, cached.lyricFilename)
+                    if (fs.existsSync(lrcPath)) {
+                        return {
+                            exists: true,
+                            path: lrcPath,
+                            content: parseLyrics(fs.readFileSync(lrcPath, 'utf-8').replace(/^\uFEFF/, '')),
+                            filename: cached.lyricFilename
+                        }
+                    }
                 }
             }
         }
@@ -2128,23 +2177,25 @@ export const checkLyricCache = (songInfo: any, username?: string) => {
     if (!songInfo.strictIdentity && songInfo.name && songInfo.singer) {
         const targetName = String(songInfo.name).toLowerCase()
         const targetSinger = String(songInfo.singer).toLowerCase()
-        for (const folder of folderTypes) {
-            const allItems = indexManager.getAll(normalizedUsername, folder)
-            const matched = allItems.find(item =>
-                item.hasLyric &&
-                item.lyricFilename &&
-                item.name.toLowerCase() === targetName &&
-                item.singer.toLowerCase() === targetSinger
-            )
-            if (matched && matched.lyricFilename) {
-                const dir = getCacheDir(normalizedUsername, folder === 'music')
-                const lrcPath = path.join(dir, matched.lyricFilename)
-                if (fs.existsSync(lrcPath)) {
-                    return {
-                        exists: true,
-                        path: lrcPath,
-                        content: parseLyrics(fs.readFileSync(lrcPath, 'utf-8')),
-                        filename: matched.lyricFilename
+        for (const loc of locations) {
+            for (const folder of folderTypes) {
+                const allItems = indexManager.getAll(normalizedUsername, folder, loc, false)
+                const matched = allItems.find(item =>
+                    item.hasLyric &&
+                    item.lyricFilename &&
+                    item.name.toLowerCase() === targetName &&
+                    item.singer.toLowerCase() === targetSinger
+                )
+                if (matched && matched.lyricFilename) {
+                    const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+                    const lrcPath = path.join(dir, matched.lyricFilename)
+                    if (fs.existsSync(lrcPath)) {
+                        return {
+                            exists: true,
+                            path: lrcPath,
+                            content: parseLyrics(fs.readFileSync(lrcPath, 'utf-8').replace(/^\uFEFF/, '')),
+                            filename: matched.lyricFilename
+                        }
                     }
                 }
             }
@@ -2156,7 +2207,7 @@ export const checkLyricCache = (songInfo: any, username?: string) => {
     if (songInfo.source === 'local' || songInfo.source === 'custom') return { exists: false }
 
     const roots = ['cache', 'music']
-    const basePaths = roots.map(folder => getCacheDir(normalizedUsername, folder === 'music'))
+    const basePaths = locations.flatMap(loc => roots.map(folder => getCacheDir(normalizedUsername, folder === 'music', loc, false)))
     const cleanId = (sid: string) => String(sid || '').replace(/^(tx|mg|wy|kg|kw|bd)_/, '')
     const targetCleanId = cleanId(id)
 
@@ -2176,7 +2227,7 @@ export const checkLyricCache = (songInfo: any, username?: string) => {
                     return {
                         exists: true,
                         path: filePath,
-                        content: parseLyrics(fs.readFileSync(filePath, 'utf-8')),
+                        content: parseLyrics(fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '')),
                         filename: entry.name
                     }
                 }
@@ -3325,13 +3376,15 @@ export const stopUserTasks = (username: string, songKey?: string) => {
     }
 }
 
-// [新增] 根据文件名从索引中查找对应条目（跨 cache/music 两个目录）
+// [新增] 根据文件名从索引中查找对应条目（跨 cache/music 两个目录及双根目录）
 export const getIndexItemByFilename = (filename: string, username: string) => {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-    for (const folder of ['cache', 'music'] as const) {
-        const items = indexManager.getAll(normalizedUsername, folder)
-        const found = items.find((i: any) => i.filename === filename)
-        if (found) return { ...found, folder }
+    for (const loc of getCacheLocations(normalizedUsername)) {
+        for (const folder of ['cache', 'music'] as const) {
+            const items = indexManager.getAll(normalizedUsername, folder, loc, false)
+            const found = items.find((i: any) => i.filename === filename)
+            if (found) return { ...found, folder }
+        }
     }
     return null
 }
@@ -3340,7 +3393,7 @@ export const getIndexItemByFilename = (filename: string, username: string) => {
 export const getLyricFetcher = () => _lyricFetcher
 
 /**
- * 按歌曲 ID 查找该用户已落盘的缓存/下载文件（cache 与 music 两个目录）。
+ * 按歌曲 ID 查找该用户已落盘的缓存/下载文件（cache 与 music 两个目录，兼容双根目录）。
  * 用于「仅上传实际播放过的缓存」：播放上报到达后按 ID 反查本地文件再排队上传。
  * 命中多个音质版本时会全部返回，由调用方决定上传哪些。
  */
@@ -3349,15 +3402,22 @@ export const findCachedFilesBySongId = (username: string, songId: string): Array
     const target = String(songId || '').trim()
     if (!target || isRemasterStage(normalizedUsername)) return []
     const result: Array<{ folder: 'cache' | 'music', localPath: string }> = []
-    for (const folder of ['cache', 'music'] as const) {
-        const dir = getCacheDir(normalizedUsername, folder === 'music')
-        for (const item of indexManager.getAll(normalizedUsername, folder)) {
-            if (normalizeSongId(item) !== target && String(item.songmid || '') !== target) continue
-            const localPath = path.join(dir, item.filename)
-            try {
-                if (fs.statSync(localPath).isFile()) result.push({ folder, localPath })
-            } catch {
-                // 索引残留但文件已被清理，忽略
+    const seen = new Set<string>()
+    for (const loc of getCacheLocations(normalizedUsername)) {
+        for (const folder of ['cache', 'music'] as const) {
+            const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
+            for (const item of indexManager.getAll(normalizedUsername, folder, loc, false)) {
+                if (normalizeSongId(item) !== target && String(item.songmid || '') !== target) continue
+                const localPath = path.join(dir, item.filename)
+                if (seen.has(localPath)) continue
+                try {
+                    if (fs.statSync(localPath).isFile()) {
+                        seen.add(localPath)
+                        result.push({ folder, localPath })
+                    }
+                } catch {
+                    // 索引残留但文件已被清理，忽略
+                }
             }
         }
     }

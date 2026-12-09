@@ -27,10 +27,9 @@ import { subsonicLog } from '@/utils/log4js'
 import { fetchGenres, fetchRadios, fetchPlaylistsByGenre, fetchRadioSongs, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
-import { getCustomMusicDir } from '@/server/music/customMusicManager'
+import { getCustomMusicDir, serveCustomFile } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
 import { readSubsonicData, subsonicFilePath, updateSubsonicField } from '@/server/music/subsonicStore'
-import { checkLyricCache } from '@/server/music/fileCache'
 import { probeFfmpeg, getFfmpegPath } from '@/server/utils/ffmpeg'
 import { parseLyrics } from '@/utils/lrcTool'
 import type { LocalTrack } from '@/server/music/subsonicLocal'
@@ -6304,6 +6303,18 @@ class SubsonicHandler {
         const songmid = String(musicInfo.songmid || musicInfo.meta?.songmid || musicInfo.meta?.songId || '')
         if (!source || !songmid) return this.sendError(res, 0, 'Could not resolve media', format)
 
+        if (global.lx.config['subsonic.playCacheFirst'] !== false) {
+            const probe = this.getCacheProbeOrder('flac', 0, undefined, true)
+            for (const q of probe.qualities) {
+                const c = checkCache({ source, songmid, id: mediaId, quality: q, exactQuality: true }, username, false)
+                if (c.exists && c.path) {
+                    subsonicLog.debug(`[Subsonic] getTranscodeStream hit local cache for ${mediaId} (${c.quality || q}): ${c.filename} (${c.folder})`)
+                    await this.transcodeStream(req, res, c.path, bitrate, format, offset, targetFormat)
+                    return
+                }
+            }
+        }
+
         let result: { url: string, quality: string } | null = null
         try {
             result = await this.resolveStreamUrl(source, songmid, mediaId, musicInfo, 'flac', 0, username)
@@ -6496,16 +6507,27 @@ class SubsonicHandler {
             // 按确定性规则探测缓存(精确优先 + cap 内降序, 见 getCacheProbeOrder)，命中即直接回传本地文件；
             // 播放与下载共用此逻辑，仅在投递层做附件头区分，不针对 download 做特殊降级。
             if (global.lx.config['subsonic.playCacheFirst'] !== false) {
-                const probe = this.getCacheProbeOrder(quality, maxBitrate, this.getRequestedAudioFormat(params))
+                const probe = this.getCacheProbeOrder(
+                    quality,
+                    maxBitrate,
+                    this.getRequestedAudioFormat(params),
+                    Boolean(global.lx.config['subsonic.transcode.enabled']),
+                )
                 for (const q of probe.qualities) {
                     const c = checkCache({ source, songmid, id, quality: q, exactQuality: true }, username, false)
                     if (c.exists && c.filename) {
                         subsonicLog.debug(`[Subsonic] ${method} hit local cache for ${id} (${c.quality || q}): ${c.filename} (${c.folder})`)
-                        // 命中缓存但客户端音频格式与缓存容器不一致 → 走服务端转码（需 subsonic.transcode.enabled 开启，否则发原始缓存文件）
-                        if (this.shouldTranscodeFormat(params, c.filename) && global.lx.config['subsonic.transcode.enabled']) {
+                        // 命中缓存但客户端音频格式/码率上限/断点位置需要转码 → 走服务端转码（需 subsonic.transcode.enabled 开启）
+                        const needTranscode = this.shouldTranscodeFormat(params, c.filename) ||
+                            this.isQualityOverCap(c.quality || q, maxBitrate) ||
+                            timeOffsetSec > 0
+                        if (needTranscode && global.lx.config['subsonic.transcode.enabled']) {
                             const tcBitrate = maxBitrate === 0 ? 320 : maxBitrate
                             await this.transcodeStream(req, res, c.path || c.filename, tcBitrate, format, timeOffsetSec, this.getRequestedAudioFormat(params))
                             return
+                        }
+                        if (c.folder === 'custom') {
+                            return serveCustomFile(req, res, c.filename, username)
                         }
                         return serveCacheFile(req, res, c.filename, username, c.folder === 'music' ? 'music' : 'cache')
                     }
@@ -8073,7 +8095,7 @@ class SubsonicHandler {
                 singer: params.get('artist') || ''
             } as any
 
-            const localLyric = lookupLocalLyrics(musicMeta, username)
+            const localLyric = lookupLocalLyrics({ ...musicMeta, includeEmbedded: true }, username)
             let hash = (musicMeta as any).hash || (musicMeta as any).meta?.hash || ''
             if (!localLyric.exists && source === 'kg' && !hash) {
                 try {
