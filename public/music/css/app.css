@@ -1223,12 +1223,29 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
         overflow-y: auto;
         overscroll-behavior-y: contain;
         overflow-anchor: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    #sl-mini-bar {
+        padding: 8px 12px;
+    }
+    #sl-mini-bar #sl-detail-title {
+        max-width: 100%;
+    }
+    #sl-mini-bar button {
+        min-height: 32px;
     }
     #sl-mini-bar.sl-mini-scroll {
         background: var(--bg-panel);
         -webkit-backdrop-filter: none;
         backdrop-filter: none;
         transition: none;
+        box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.16);
+    }
+    #sl-batch-toolbar,
+    #sl-sort-toolbar {
+        position: sticky;
+        top: 0;
+        z-index: 15;
     }
     #sl-mini-bar.sl-mini-scroll ~ #sl-detail-scroll #sl-detail-header {
         display: none;
@@ -1252,7 +1269,7 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
     }
     #sl-detail-list {
         /* The detail view already reserves space for the player. */
-        padding-bottom: 1rem;
+        padding-bottom: 1.5rem;
         -webkit-mask-image: none;
         mask-image: none;
     }
@@ -1415,6 +1432,30 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
 
 @media (max-width: 767px) {
     .discover-song-card .discover-secondary-action { display: none; }
+    /* Compact mobile playlist hero so track list peeks into the first screen */
+    #sl-detail-header > div {
+        padding: 16px 14px 14px;
+    }
+    #sl-detail-header > div > .flex {
+        gap: 0.75rem;
+    }
+    #sl-detail-header .group\/cover {
+        width: 6rem;
+        height: 6rem;
+        border-radius: 14px;
+    }
+    #sl-detail-name {
+        font-size: 1.125rem;
+        line-height: 1.35;
+        margin-bottom: 0.375rem;
+    }
+    #sl-detail-desc {
+        padding: 0.5rem 0.625rem;
+    }
+    #sl-detail-header .pt-2 {
+        gap: 0.5rem;
+        padding-top: 0.25rem;
+    }
 }
 .discover-extra-badges:empty,
 .discover-extra-badges:not(:has(> :not(:empty))) { display: none; }

@@ -1760,7 +1760,13 @@ function handleSongListScrollEvent(event) {
         if (scroller !== getSongListDetailScroller()) return;
         const scrollTop = scroller.scrollTop;
         if (songListPageScroll.matches) {
-            if (document.getElementById('sl-mini-bar')?.classList.contains('sl-mini-scroll')) {
+            const miniBar = document.getElementById('sl-mini-bar');
+            const header = document.getElementById('sl-detail-header');
+            const isCompact = miniBar?.classList.contains('sl-mini-scroll');
+            if (isCompact || header?.classList.contains('sl-hero-collapsed')) {
+                updateSlMiniExpandButton(scrollTop);
+            }
+            if (isCompact) {
                 if (scrollTop <= 1) updateMobileSongListMiniBar();
             } else {
                 scheduleMobilePlaylistMinimize(scroller);
@@ -1822,6 +1828,7 @@ function updateMobileSongListMiniBar(scrollTop = 0) {
 }
 
 function collapseSongListDetailHeader() {
+    clearTimeout(slMobileMinimizeTimeout);
     if (slMiniBarHideTimeout) {
         clearTimeout(slMiniBarHideTimeout);
         slMiniBarHideTimeout = null;
@@ -1898,7 +1905,7 @@ function initSongListScrollListener() {
     scroller?.addEventListener('touchstart', handleSongListTouchStart, { passive: true });
     scroller?.addEventListener('touchend', handleSongListTouchEnd, { passive: true });
     scroller?.addEventListener('touchcancel', handleSongListTouchEnd, { passive: true });
-    songListPageScroll.addEventListener('change', resetMobileSongListMiniBar);
+    songListPageScroll?.addEventListener?.('change', resetMobileSongListMiniBar);
 }
 
 function resetMobileSongListMiniBar() {
@@ -1924,7 +1931,7 @@ function removeSongListScrollListener() {
     scroller?.removeEventListener('touchstart', handleSongListTouchStart);
     scroller?.removeEventListener('touchend', handleSongListTouchEnd);
     scroller?.removeEventListener('touchcancel', handleSongListTouchEnd);
-    songListPageScroll.removeEventListener('change', resetMobileSongListMiniBar);
+    songListPageScroll?.removeEventListener?.('change', resetMobileSongListMiniBar);
     const miniBar = document.getElementById('sl-mini-bar');
     if (miniBar) {
         miniBar.classList.remove('sl-mini-scroll');
