@@ -1436,7 +1436,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
     const urlObj = new URL(req.url ?? '', `http://${req.headers.host}`)
     accessLog.info(`${req.method} ${urlObj.pathname} from ${ip}`)
     const pathname = urlObj.pathname
-    if (global.lx.restoreMaintenance && !pathname.startsWith('/api/openlist/restore') && !pathname.startsWith('/api/webdav/restore') && !['/api/restart', '/api/admin/verify', '/api/config', '/api/status', '/api/backup/status'].includes(pathname) && (pathname.startsWith('/api/') || !['GET', 'HEAD'].includes(req.method || ''))) {
+    if (global.lx.restoreMaintenance && !pathname.startsWith('/api/openlist/restore') && !pathname.startsWith('/api/webdav/restore') && !['/api/health', '/api/restart', '/api/admin/verify', '/api/config', '/api/status', '/api/backup/status'].includes(pathname) && (pathname.startsWith('/api/') || !['GET', 'HEAD'].includes(req.method || ''))) {
       res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '5' })
       res.end(JSON.stringify({ error: '恢复已进入维护状态，请重启服务后继续操作' })); return
     }
@@ -1668,6 +1668,11 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
 
     if (pathname.startsWith('/api/')) {
+      if (pathname === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(req.method === 'HEAD' ? undefined : '{"status":"ok"}')
+        return
+      }
 
 
       if (pathname === '/api/login' && req.method === 'POST') {

@@ -57,4 +57,7 @@ ENV DATA_PATH='/server/data' \
 # ENV PLAYER_ENABLE_AUTH 'true'
 # ENV PLAYER_PASSWORD '123.456'
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD wget -qO- "http://127.0.0.1:${PORT:-9527}/api/health" >/dev/null 2>&1 || exit 1
+
 CMD [ "node", "index.js" ]
