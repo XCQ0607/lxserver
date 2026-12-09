@@ -82,20 +82,22 @@ function fixture() {
         closest(selector) { return selector === '.search-tip-item' && this.dataset.tip ? this : null; }
         contains(node) { return this === node || this.children.some(child => child.contains(node)); }
         scrollIntoView() {}
+        blur() { this.blurred = (this.blurred || 0) + 1; }
     }
     const nodes = Object.fromEntries(['search-input', 'search-source', 'search-type', 'search-suggestions', 'search-suggestions-list'].map(id => [id, new Node(id)]));
     nodes['search-source'].value = 'all'; nodes['search-type'].value = 'song'; nodes['search-suggestions'].classes.add('hidden');
-    const events = {}, timers = new Map(), requests = [];
+    const events = {}, windowEvents = {}, timers = new Map(), requests = [];
     let sequence = 0, searches = 0;
     const document = { readyState: 'loading', activeElement: nodes['search-input'], getElementById: id => nodes[id], createElement: () => new Node(), addEventListener: (name, fn) => { events[name] = fn; } };
-    const context = vm.createContext({ window: { currentSearchScope: 'network', doSearch: () => searches++ }, document, AbortController,
+    const context = vm.createContext({ window: { currentSearchScope: 'network', doSearch: () => searches++, addEventListener: (name, fn) => { windowEvents[name] = fn; } }, document, AbortController,
         setTimeout: (fn, ms) => { const id = ++sequence; timers.set(id, { fn, ms }); return id; }, clearTimeout: id => timers.delete(id),
         fetch: (url, options) => new Promise(resolve => requests.push({ url, signal: options.signal, resolve: tips => resolve({ ok: true, json: async () => tips }) })),
     });
     vm.runInContext(source, context); events.DOMContentLoaded();
     const runDebounce = () => { for (const [id, { fn, ms }] of [...timers]) if (ms === 300) { timers.delete(id); fn(); } };
     return { nodes, context, requests, runDebounce, searches: () => searches,
-        dispatch: (name, event) => events[name]?.(event) };
+        dispatch: (name, event) => events[name]?.(event),
+        dispatchWindow: (name, event) => windowEvents[name]?.(event) };
 }
 
 test('a pressed autocomplete suggestion survives blur and submits exactly once on release', async () => {
@@ -137,6 +139,100 @@ test('swiping cancels suggestion selection and allows deferred updates to render
     assert.equal(list.children.length, 2);
     assert.equal(field.attributes['aria-expanded'], 'true');
     f.context.window.SearchSuggestions.hide();
+});
+
+test('pointercancel and window blur release active press without submitting or locking future taps', async () => {
+    const f = fixture();
+    const field = f.nodes['search-input'];
+    const popup = f.nodes['search-suggestions'];
+    const list = f.nodes['search-suggestions-list'];
+    field.value = 'imag'; field.emit('input'); f.runDebounce(); await tick();
+    f.requests[0].resolve(['imagination']); await tick();
+    const item = list.children[0];
+    const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 20, clientY: 30 };
+    popup.emit('pointerdown', { ...pointer, target: item });
+    f.requests[1].resolve(['imagine dragons', 'imagination']); await tick();
+    f.dispatch('pointercancel', { ...pointer, type: 'pointercancel' });
+    assert.equal(f.searches(), 0);
+    assert.equal(list.children.length, 2);
+    assert.equal(field.attributes['aria-expanded'], 'true');
+
+    // Window blur while pressed must hide the popup and clear press state
+    popup.emit('pointerdown', { ...pointer, pointerId: 2, target: list.children[0] });
+    assert.equal(list.children[0].classList.contains('t-bg-muted'), true);
+    f.dispatchWindow('blur', {});
+    assert.equal(list.children[0].classList.contains('t-bg-muted'), false);
+    assert.equal(field.attributes['aria-expanded'], 'false');
+    assert.equal(popup.classList.contains('hidden'), true);
+    assert.equal(f.searches(), 0);
+});
+
+test('touch press highlights item and clears on swipe, choose/submit blur input, and click reopens after Escape', async () => {
+    const f = fixture();
+    const field = f.nodes['search-input'];
+    const popup = f.nodes['search-suggestions'];
+    const list = f.nodes['search-suggestions-list'];
+    field.value = 'imag'; field.emit('input'); f.runDebounce(); await tick();
+    f.requests[0].resolve(['imagination', 'imagine']); await tick();
+    const item = list.children[0];
+    const pointer = { pointerId: 3, isPrimary: true, button: 0, clientX: 20, clientY: 30 };
+    popup.emit('pointerdown', { ...pointer, target: item });
+    assert.equal(item.classList.contains('t-bg-muted'), true);
+    f.dispatch('pointermove', { ...pointer, clientY: 60 });
+    assert.equal(item.classList.contains('t-bg-muted'), false);
+    f.dispatch('pointerup', { ...pointer, type: 'pointerup' });
+
+    // Escape closes while input stays focused; clicking input reopens from cache without duplicate fetch
+    field.emit('keydown', { key: 'Escape' });
+    assert.equal(popup.classList.contains('hidden'), true);
+    const reqCountBeforeClick = f.requests.length;
+    field.emit('click'); await tick();
+    assert.equal(popup.classList.contains('hidden'), false);
+    assert.equal(list.children[0].dataset.tip, 'imagination');
+    // Subsequent click while already active does not re-request
+    field.emit('click'); await tick();
+    assert.equal(f.requests.length, reqCountBeforeClick + 4); // only the 4 uncached sources
+
+    // Choosing a suggestion blurs the input to dismiss mobile keyboard
+    const chosen = list.children[0];
+    popup.emit('pointerdown', { ...pointer, pointerId: 4, target: chosen });
+    f.context.document.elementFromPoint = () => chosen;
+    f.dispatch('pointerup', { ...pointer, pointerId: 4, type: 'pointerup' });
+    assert.equal(field.blurred, 1);
+    assert.equal(f.searches(), 1);
+
+    // Formal submit also blurs the input
+    f.context.window.SearchSuggestions.submit({ preventDefault() {} });
+    assert.equal(field.blurred, 2);
+    assert.equal(f.searches(), 2);
+});
+
+test('continuous typing keeps previous suggestions visible until new results arrive or settle empty', async () => {
+    const f = fixture();
+    const field = f.nodes['search-input'];
+    const popup = f.nodes['search-suggestions'];
+    const list = f.nodes['search-suggestions-list'];
+    field.value = '周'; field.emit('input'); f.runDebounce(); await tick();
+    f.requests[0].resolve(['周杰伦']); await tick();
+    assert.equal(popup.classList.contains('hidden'), false);
+    assert.equal(list.children[0].dataset.tip, '周杰伦');
+
+    // Typing next char aborts pending old requests but keeps old popup visible without flicker
+    field.value = '周杰'; field.emit('input');
+    assert.ok(f.requests.slice(1, 5).every(req => req.signal.aborted));
+    assert.equal(popup.classList.contains('hidden'), false);
+    f.runDebounce(); await tick();
+    // Still visible while waiting for first non-empty response
+    assert.equal(popup.classList.contains('hidden'), false);
+    f.requests[5].resolve(['周杰伦 - 晴天']); await tick();
+    assert.equal(list.children[0].dataset.tip, '周杰伦 - 晴天');
+
+    // If a subsequent query resolves empty across all sources, popup hides once settled
+    field.value = '周杰伦不存在的歌'; field.emit('input'); f.runDebounce(); await tick();
+    assert.equal(popup.classList.contains('hidden'), false);
+    f.requests.slice(10, 15).forEach(req => req.resolve([])); await tick();
+    assert.equal(popup.classList.contains('hidden'), true);
+    assert.equal(field.attributes['aria-expanded'], 'false');
 });
 
 test('IME sends no request until composition ends, and selecting a word searches once in aggregate mode', async () => {
