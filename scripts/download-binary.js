@@ -2,16 +2,29 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const https = require('https');
+const http = require('http');
+const zlib = require('zlib');
 const { execSync, spawnSync } = require('child_process');
 const unzipper = require('unzipper');
 
 /**
- * 自动下载 Chromaprint fpcalc 二进制文件
+ * 自动下载 Chromaprint fpcalc 二进制文件，并支持通过 --ffmpeg 按需下载静态 ffmpeg
  * 目标目录: /public/music/bin/
  */
 
 const TARGET_DIR = path.join(__dirname, '../public/music/bin');
 const GITHUB_RELEASES_URL = 'https://github.com/acoustid/chromaprint/releases/latest';
+const FFMPEG_RELEASE_BASE = 'https://github.com/eugeneware/ffmpeg-static/releases/latest/download';
+
+const FFMPEG_PLATFORMS = [
+    { id: 'win-x64', platform: 'win32', arch: 'x64', assetName: 'ffmpeg-win32-x64.gz', target: 'ffmpeg-win-x64.exe' },
+    { id: 'linux-x64', platform: 'linux', arch: 'x64', assetName: 'ffmpeg-linux-x64.gz', target: 'ffmpeg-linux-x64' },
+    { id: 'linux-arm64', platform: 'linux', arch: 'arm64', assetName: 'ffmpeg-linux-arm64.gz', target: 'ffmpeg-linux-arm64' },
+    { id: 'linux-arm', platform: 'linux', arch: 'arm', assetName: 'ffmpeg-linux-arm.gz', target: 'ffmpeg-linux-arm' },
+    { id: 'linux-ia32', platform: 'linux', arch: 'ia32', assetName: 'ffmpeg-linux-ia32.gz', target: 'ffmpeg-linux-ia32' },
+    { id: 'macos-arm64', platform: 'darwin', arch: 'arm64', assetName: 'ffmpeg-darwin-arm64.gz', target: 'ffmpeg-darwin-arm64' },
+    { id: 'macos-x64', platform: 'darwin', arch: 'x64', assetName: 'ffmpeg-darwin-x64.gz', target: 'ffmpeg-darwin-x64' },
+];
 
 const PLATFORMS = [
     { id: 'win-x64', platform: 'win32', arch: 'x64', fileNamePart: 'windows-x86_64.zip', target: 'fpcalc-win-x64.exe' },
@@ -129,10 +142,124 @@ async function downloadPlatform(platformInfo, version, customTargetName) {
     fs.rmSync(tempDir, { recursive: true, force: true });
 }
 
+function downloadGunzipFile(url, dest, redirectsLeft = 5) {
+    return new Promise((resolve, reject) => {
+        const client = url.startsWith('https:') ? https : http;
+        const req = client.get(url, {
+            headers: { 'User-Agent': 'lx-music-sync-server' },
+            timeout: 120000,
+        }, (res) => {
+            const status = res.statusCode || 0;
+            if ((status === 301 || status === 302 || status === 303 || status === 307 || status === 308) && res.headers.location) {
+                res.resume();
+                if (redirectsLeft <= 0) {
+                    reject(new Error('ffmpeg 下载重定向次数过多'));
+                    return;
+                }
+                const nextUrl = new URL(res.headers.location, url).toString();
+                downloadGunzipFile(nextUrl, dest, redirectsLeft - 1).then(resolve, reject);
+                return;
+            }
+            if (status !== 200) {
+                res.resume();
+                reject(new Error(`下载失败，状态码: ${status}`));
+                return;
+            }
+            const gunzip = zlib.createGunzip();
+            const file = fs.createWriteStream(dest);
+            let settled = false;
+            const fail = (err) => {
+                if (settled) return;
+                settled = true;
+                file.destroy();
+                gunzip.destroy();
+                res.destroy();
+                try { fs.unlinkSync(dest); } catch { /* ignore */ }
+                reject(err);
+            };
+            res.on('error', fail);
+            gunzip.on('error', fail);
+            file.on('error', fail);
+            file.on('finish', () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+            });
+            res.pipe(gunzip).pipe(file);
+        });
+        req.on('timeout', () => req.destroy(new Error('下载超时')));
+        req.on('error', (err) => {
+            try { fs.unlinkSync(dest); } catch { /* ignore */ }
+            reject(err);
+        });
+    });
+}
+
+async function downloadFfmpeg(options = {}) {
+    const isAll = Boolean(options.all);
+    const targetDir = options.targetDir || TARGET_DIR;
+    const platform = options.platform || os.platform();
+    const arch = options.arch || os.arch();
+    const genericName = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+
+    if (!isAll && !options.force) {
+        if (fs.existsSync(path.join(targetDir, genericName))) {
+            console.log(`检测到 ${genericName} 已存在，跳过自动下载。`);
+            return { ok: true, skipped: true, path: path.join(targetDir, genericName) };
+        }
+        const checkGlobal = spawnSync(platform === 'win32' ? 'where' : 'which', ['ffmpeg'], { encoding: 'utf8' });
+        if (checkGlobal.status === 0) {
+            console.log('检测到系统中已安装 ffmpeg，跳过自动下载。');
+            return { ok: true, skipped: true, path: 'ffmpeg' };
+        }
+    }
+
+    if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    const targets = isAll
+        ? FFMPEG_PLATFORMS
+        : FFMPEG_PLATFORMS.filter(item => item.platform === platform && item.arch === arch);
+
+    if (!targets.length) {
+        console.log(`未找到匹配当前平台 (${platform}-${arch}) 的预编译 ffmpeg 文件。`);
+        return { ok: false, skipped: false };
+    }
+
+    let lastPath = null;
+    for (const p of targets) {
+        const finalName = isAll ? p.target : genericName;
+        const finalPath = path.join(targetDir, finalName);
+        const tmpPath = `${finalPath}.tmp-${process.pid}-${Date.now()}`;
+        const url = `${FFMPEG_RELEASE_BASE}/${p.assetName}`;
+        console.log(`正在下载 ffmpeg [${p.id}]: ${p.assetName}...`);
+        await downloadGunzipFile(url, tmpPath);
+        if (p.platform !== 'win32') {
+            fs.chmodSync(tmpPath, 0o755);
+        }
+        fs.renameSync(tmpPath, finalPath);
+        console.log(`成功安装 ffmpeg: ${finalName}`);
+        lastPath = finalPath;
+    }
+
+    return { ok: true, skipped: false, path: lastPath };
+}
+
 async function main() {
     const isAll = process.argv.includes('--all');
+    const wantFfmpeg = process.argv.includes('--ffmpeg');
+    const wantFpcalc = !wantFfmpeg || process.argv.includes('--fpcalc');
 
     try {
+        if (wantFfmpeg) {
+            await downloadFfmpeg({ all: isAll });
+            if (!wantFpcalc) {
+                console.log('ffmpeg 任务完成！');
+                return;
+            }
+        }
+
         if (!isAll) {
             // 环境检查：如果不是下载所有，则检查当前平台
             const platform = os.platform();
@@ -186,4 +313,11 @@ async function main() {
     }
 }
 
-main();
+module.exports = {
+    downloadFfmpeg,
+    FFMPEG_PLATFORMS,
+};
+
+if (require.main === module) {
+    main();
+}
