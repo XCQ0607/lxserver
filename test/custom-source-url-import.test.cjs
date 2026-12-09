@@ -9,57 +9,82 @@ const start = source.indexOf('async function handleUrlImport()');
 const end = source.indexOf('// 自动更新自定义源脚本并校验替换', start);
 assert.ok(start > 0 && end > start);
 
-function run(replies, retryOk = true) {
+function run(replies, options = {}) {
+    const {
+        inputUrl = 'https://example.com/path/src.js?token=1',
+        retryStatus = 200,
+        retryOk = retryStatus >= 200 && retryStatus < 300,
+    } = options;
     const bodies = [], errors = [], successes = [];
+    let loadCount = 0;
     const context = vm.createContext({
         console,
         currentListData: { username: 'alice' },
         localStorage: { getItem: () => null },
         getUserAuthHeaders: () => ({}),
-        showInput: async () => 'https://example.com/path/src.js?token=1',
+        showInput: async () => inputUrl,
         showSelect: async () => true,
-        showInfo() {}, loadCustomSources() {},
+        showInfo() {},
+        loadCustomSources() { loadCount += 1; },
         showSuccess: message => successes.push(message),
         showError: message => errors.push(message),
         fetch: async (_url, init) => {
             bodies.push(JSON.parse(init.body));
-            return { status: bodies.length > 1 && !retryOk ? 500 : 200, ok: bodies.length === 1 || retryOk, json: async () => replies.shift() };
+            const isRetry = bodies.length > 1;
+            const reply = replies.shift();
+            return {
+                status: isRetry ? retryStatus : 200,
+                ok: isRetry ? retryOk : true,
+                json: async () => {
+                    if (reply instanceof Error) throw reply;
+                    return reply;
+                },
+            };
         },
     });
     vm.runInContext(source.slice(start, end) + '\nglobalThis.handleUrlImport = handleUrlImport;', context);
-    return { bodies, errors, successes, call: () => context.handleUrlImport() };
+    return {
+        bodies,
+        errors,
+        successes,
+        get loadCount() { return loadCount; },
+        call: () => context.handleUrlImport(),
+    };
 }
 
 test('url import retry after the unsafe-VM confirmation still sends the filename', async () => {
-    const bodies = [];
-    const errors = [];
-    const replies = [{ requireUnsafe: true, message: 'unsafe' }, { success: true, filename: 'src.js' }];
-    const context = vm.createContext({
-        console,
-        currentListData: { username: 'alice' },
-        localStorage: { getItem: () => null },
-        getUserAuthHeaders: () => ({}),
-        showInput: async () => 'https://example.com/path/src.js?token=1',
-        showSelect: async () => true,
-        showInfo() {}, showSuccess() {}, loadCustomSources() {},
-        showError: message => errors.push(message),
-        fetch: async (_url, init) => {
-            bodies.push(JSON.parse(init.body));
-            return { status: 200, ok: true, json: async () => replies.shift() };
-        },
-    });
-    vm.runInContext(source.slice(start, end) + '\nglobalThis.handleUrlImport = handleUrlImport;', context);
-    await context.handleUrlImport();
-    assert.deepEqual(errors, []);
-    assert.equal(bodies.length, 2);
-    assert.equal(bodies[0].filename, 'src.js');
-    assert.equal(bodies[1].filename, 'src.js');
-    assert.equal(bodies[1].allowUnsafeVM, true);
+    const t = run(
+        [{ requireUnsafe: true, message: 'unsafe' }, { success: true, filename: 'src.js' }],
+        { inputUrl: 'https://example.com/path/src.js?redirect=https://cdn.test/other#v2' }
+    );
+    await t.call();
+    assert.deepEqual(t.errors, []);
+    assert.deepEqual(t.successes, ['已导入: src.js']);
+    assert.equal(t.loadCount, 1);
+    assert.equal(t.bodies.length, 2);
+    assert.equal(t.bodies[0].filename, 'src.js');
+    assert.equal(t.bodies[1].filename, 'src.js');
+    assert.equal(t.bodies[1].allowUnsafeVM, true);
 });
 
 test('url import reports a failed retry instead of a success toast', async () => {
-    const t = run([{ requireUnsafe: true }, { success: false, error: 'dup' }], false);
+    const t = run(
+        [{ requireUnsafe: true }, { success: false, error: 'dup' }],
+        { retryStatus: 500, retryOk: false }
+    );
     await t.call();
     assert.deepEqual(t.errors, ['导入失败: dup']);
     assert.deepEqual(t.successes, []);
+    assert.equal(t.loadCount, 0);
+});
+
+test('url import reports HTTP status when retry returns non-JSON error body', async () => {
+    const t = run(
+        [{ requireUnsafe: true }, new SyntaxError('Unexpected token <')],
+        { retryStatus: 502, retryOk: false }
+    );
+    await t.call();
+    assert.deepEqual(t.errors, ['导入失败: HTTP 502']);
+    assert.deepEqual(t.successes, []);
+    assert.equal(t.loadCount, 0);
 });
