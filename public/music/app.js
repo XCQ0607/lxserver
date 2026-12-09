@@ -21848,7 +21848,9 @@ window.GlobalScrollTop = {
         if (isShown(document.getElementById('view-songlist'))) {
             const detail = document.getElementById('songlist-detail-view');
             if (detail && !detail.classList.contains('hidden') && !detail.classList.contains('translate-x-full')) {
-                return document.getElementById('sl-detail-list');
+                const isMobilePlaylistScroll = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+                    && window.matchMedia('(max-width: 1024px)').matches;
+                return document.getElementById(isMobilePlaylistScroll ? 'sl-detail-scroll' : 'sl-detail-list');
             }
             return document.getElementById('songlist-grid');
         }
@@ -21901,6 +21903,7 @@ window.GlobalScrollTop = {
         const scrollerIds = [
             'discover-scroll-container',
             'songlist-grid',
+            'sl-detail-scroll',
             'sl-detail-list',
             'search-results',
             'lb-songs-list',
