@@ -356,6 +356,11 @@ declare namespace LX {
      * - both: 共享 + 自建都返回
      */
     'subsonic.radioSource'?: 'shared' | 'user' | 'both'
+     * 对外访问基地址 (如 https://music.example.com，默认空)
+     * 用于电台等必须返回绝对地址的场景；留空则按请求头 X-Forwarded-Host / X-Real-Host / Host 推断。
+     * 反向代理把 Host 改写成 localhost 时，配置该项可确保客户端拿到可连的地址。
+     */
+    'subsonic.publicBaseUrl'?: string
 
     /**
      * 是否启用 Subsonic 独立监听端口 (默认 false)
