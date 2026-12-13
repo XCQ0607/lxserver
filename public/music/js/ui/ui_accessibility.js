@@ -7,7 +7,7 @@
     let scheduled = false;
     let desktopMenu = null;
     let dialogSequence = 0;
-    const surfaceSelector = '[data-player-dialog],[id$="-modal"],[id^="modal-"],[id$="-drawer"],#main-sidebar';
+    const surfaceSelector = '[data-player-dialog],[id$="-modal"],[id^="modal-"],[id$="-drawer"],#main-sidebar,#ph-notification-overlay';
     const focusable = 'button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
     const visible = element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden' && !element.closest('.hidden,[hidden]');
     const isOpen = element => visible(element) && !element.classList.contains('translate-x-full') && !element.classList.contains('-translate-x-full');
@@ -150,7 +150,7 @@
         const candidates = [...root.querySelectorAll(surfaceSelector)];
         if (root.matches?.(surfaceSelector)) candidates.push(root);
         for (const element of candidates) {
-            if (!element.classList.contains('fixed') || surfaces.has(element)) continue;
+            if ((!element.classList.contains('fixed') && element.style.position !== 'fixed') || surfaces.has(element)) continue;
             surfaces.add(element);
             element.querySelectorAll('button[id$="close-x"]').forEach(button => button.setAttribute('aria-label', '关闭'));
             observer.observe(element, { attributes: true, attributeFilter: ['class', 'style'] });
