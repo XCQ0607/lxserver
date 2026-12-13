@@ -2583,22 +2583,23 @@
                             <h3>官方网络广播电台</h3>
                             <p class="text-secondary">
                                 来自央广、国际在线等 broadcaster 官方 HLS 直播源。
-                                格式：JSON，根节点含 version / source / stations[]。
-                                每个 station 必须有 id / name / streamUrl；
-                                可选 group（省市分组）、homepageUrl、coverArt。
-                                修改保存后，Subsonic 客户端（音流等）的「网络电台」列表会立即看到最新内容。
+                                修改后点「保存」立即生效，Subsonic 客户端（音流等）的网络电台列表会看到最新内容。
                             </p>
                         </div>
                         <div class="header-right">
-                            <button id="official-radios-load" class="btn-secondary" type="button">重新加载</button>
-                            <button id="official-radios-save" class="btn-primary" type="button">保存</button>
-                            <button id="official-radios-format" class="btn-secondary" type="button">格式化</button>
-                            <span id="official-radios-status" class="status-indicator hidden"></span>
+                            <span id="or-count" class="chip">0 路</span>
+                            <input type="text" id="or-search" class="input-sm" placeholder="搜索名称/分组..." style="width:180px;padding:6px 10px;border-radius:6px;border:1px solid var(--border, #3a3a4a);background:var(--bg-input, rgba(255,255,255,.04));color:var(--text, #ddd);">
+                            <button id="or-btn-add" class="btn-primary" type="button">＋ 添加</button>
+                            <button id="or-btn-import" class="btn-secondary" type="button">批量导入</button>
+                            <button id="or-btn-export" class="btn-secondary" type="button">导出 JSON</button>
+                            <button id="or-btn-save" class="btn-primary" type="button">保存</button>
+                            <button id="or-btn-reload" class="btn-secondary" type="button">重置</button>
+                            <input type="file" id="or-file-input" accept=".json" style="display:none">
+                            <span id="or-status" class="status-indicator hidden"></span>
                         </div>
                     </div>
-                    <div id="official-radios-meta" class="official-radios-meta"></div>
-                    <textarea id="official-radios-editor" class="code-editor"
-                        placeholder='{"version":1,"stations":[]}'></textarea>
+                    <div id="or-meta" class="official-radios-meta"></div>
+                    <div id="or-list" class="or-list"></div>
                 </div>
 
                 <!-- 备份管理视图 (快照管理 & 系统配置备份) -->
