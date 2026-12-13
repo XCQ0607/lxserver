@@ -574,6 +574,23 @@ declare namespace LX {
      */
     'cache.namingPattern'?: string
     /**
+     * 自定义文件命名模板（当 cache.namingPattern === 'custom' 时生效）
+     */
+    'cache.customNamingTemplate'?: string
+    /**
+     * 下载目录自定义子目录模板（如 {singer}/{albumName}，仅作用于下载目录 music/，留空不分子目录）
+     */
+    'cache.downloadDirTemplate'?: string
+    /**
+     * 系统默认按音乐平台独立覆盖的命名与目录模板
+     */
+    'cache.platformTemplates'?: Record<string, {
+      enabled?: boolean
+      namingPattern?: string
+      customNamingTemplate?: string
+      downloadDirTemplate?: string
+    }>
+    /**
      * 缓存存储位置
      */
     serverCacheLocation?: string

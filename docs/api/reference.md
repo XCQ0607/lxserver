@@ -282,13 +282,16 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 
 | 接口 | 用途 / 主要参数 |
 | --- | --- |
-| `POST /api/music/cache/config` | 设置 `location`（root/data）和 `namingPattern`；具名用户需要身份验证，公共用户及全局命名配置受管理员权限约束 |
+| `POST /api/music/cache/config` | 设置 `location`（root/data）、`namingPattern`、`customNamingTemplate` 与 `downloadDirTemplate`；具名用户需要身份验证，公共用户及全局命名配置受管理员权限约束 |
 | `GET /api/music/cache/directories` | 获取当前目录信息 |
 | `POST /api/music/cache/sync` | 重新扫描缓存索引 |
 | `GET /api/music/cache/subdirs` | 列出缓存子目录 |
 | `POST /api/music/cache/mkdir`、`POST /api/music/cache/categorize` | 创建子目录、分类移动 |
 | `POST /api/music/cache/subdirs/rename`、`POST /api/music/cache/subdirs/delete` | 子目录重命名、删除 |
-| `POST /api/music/cache/rename`、`POST /api/music/cache/move`、`POST /api/music/cache/switch-base` | 文件重命名、移动与存储位置切换 |
+| `POST /api/music/cache/rename`、`POST /api/music/cache/move`、`POST /api/music/cache/switch-base` | 批量重命名与按子目录模板整理（支持 `dryRun`、`renameFiles`、`applyDirTemplate`、`preserveManualSubPath`、`conflictStrategy: 'suffix' \| 'skip'`）、`cache`/`music` 互转（移入 `music` 自动套用目录与命名模板）及存储位置切换 |
+| `GET / POST / DELETE /api/music/naming-presets` | 读取、新增或删除用户自定义文件命名/子目录预设（持久化至各用户 `data.json`） |
+| `GET / PUT /api/music/naming-platform-templates` | 读取或保存按音乐平台（`tx`/`wy`/`kg`/`kw`/`mg`/`local`）独立覆盖的命名与子目录模板 |
+| `GET /api/music/naming-preview-samples` | 获取当前用户真实曲库抽样元数据，供可视化命名模板工作室实时预览对比 |
 | `POST /api/music/cache/select` | 在当前认证用户范围内查找完整的本地音频，不访问音源或 OpenList。请求体最多 24 KiB，包含 1–8 个歌曲标识（`id`、`source`、`name`、`singer`、`interval`）。命中返回文件地址、实际音质、目录及从零开始的 `memberIndex`。 |
 | `GET /api/music/cache/check`、`GET /api/music/cache/cover` | 检查缓存、读取封面 |
 | `GET /api/music/cache/queue` | 获取服务端持久下载队列 |
@@ -313,6 +316,7 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 - `POST /api/user/sync-download/cancel`、`POST /api/user/sync-download/pause`：取消或暂停。
 - `GET /api/user/sync-download/progress`：查询同步进度。
 - `POST /api/user/sync-download/migrate-storage`：迁移同步下载存储。
+- `POST /api/user/sync-download/reorganize`：按 `applyDirTemplate` 布尔值实时重组已同步歌单目录（开启则移动至 `<歌单名>/<模板子目录>/歌曲`，关闭则恢复平铺至 `<歌单名>/歌曲`，支持 `root`/`data`/`custom`）。
 
 ### 定时任务
 

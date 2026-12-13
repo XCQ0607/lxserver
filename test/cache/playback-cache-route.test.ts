@@ -109,7 +109,7 @@ test('batch cache selects the active authenticated owner regardless of a claimed
   })
   assert.equal(result.status, 200)
   assert.deepEqual(result.verifiedLookups, ['alice'])
-  assert.match(result.body.url, /\/cache\/file\/alice\/alice\.mp3\?folder=cache$/)
+  assert.match(result.body.url, /\/cache\/file\?user=alice&filename=alice\.mp3&folder=cache$/)
   assert.equal(result.headers['Cache-Control'], 'private, no-store')
   assert.ok(!result.body.url.includes('alice-token'))
 })

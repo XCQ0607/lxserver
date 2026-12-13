@@ -57,11 +57,23 @@ export default (songmid) => {
       albumName = item.album.name
       albumId = item.album.mid
     }
+    const detailInfo = body.req.data?.info || {}
+    const pubRaw = item.time_public || item.album?.time_public || detailInfo.pub_time?.content?.[0]?.value || ''
+    const yearMatch = String(pubRaw).match(/\b((?:19|20)\d{2})\b/)
+    const genreVal = detailInfo.genre?.content?.[0]?.value || undefined
+    const langVal = detailInfo.lan?.content?.[0]?.value || undefined
+    const companyVal = detailInfo.company?.content?.[0]?.value || undefined
     return {
       singer: getSinger(item.singer),
       name: item.title,
       albumName,
       albumId,
+      year: yearMatch ? yearMatch[1] : undefined,
+      track: Number(item.index_album) > 0 ? Number(item.index_album) : undefined,
+      disc: typeof item.index_cd === 'number' && item.index_cd >= 0 ? item.index_cd + 1 : undefined,
+      genre: genreVal,
+      language: langVal,
+      company: companyVal,
       source: 'tx',
       interval: formatPlayTime(item.interval),
       songId: item.id,

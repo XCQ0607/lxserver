@@ -46,11 +46,16 @@ export default {
       item = item.baseInfo.simpleSongData
       const { types, _types } = buildQualitys(item, item.privilege)
 
+      const pubTs = Number(item.publishTime || item.al?.publishTime || 0)
+      const pubYear = pubTs > 0 ? String(new Date(pubTs).getUTCFullYear()) : undefined
       return {
         singer: this.getSinger(item.ar),
         name: item.name,
         albumName: item.al.name,
         albumId: item.al.id,
+        year: pubYear,
+        track: Number(item.no) > 0 ? Number(item.no) : undefined,
+        disc: item.cd ? String(item.cd).trim() : undefined,
         source: 'wy',
         interval: formatPlayTime(item.dt / 1000),
         songmid: item.id,

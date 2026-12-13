@@ -62,6 +62,15 @@ WebDAV is not a live audio/lyrics fallback. Restore files manually or through ex
 
 Writing LRC and uploading LRC are separate. Disabling Web standalone-lyric saving stops implicit LRC creation during audio caching without deleting existing files. Ordinary music backups include existing audio, LRC, covers and indexes under data/music. openlist.includeNonAudio only controls the separate user-cache attachment pipeline. Ordinary backups exclude cache, cwd/music and external custom libraries.
 
+### Custom download subdirectories and naming templates
+
+Both the Web player (**Settings → Cache & Download**) and the Admin console provide a visual **Naming & Subdirectory Template Studio** supporting custom **filename templates**, **multi-level download subdirectory templates**, and **per-platform overrides** (`tx`/`wy`/`kg`/`kw`/`mg`/`local`):
+
+- **Scope & synced playlists**: Subdirectory templates (such as `{platform}/{singer}/{albumName|Single}`) apply only to `music/`, keeping temporary playback `cache/` flat. Moving tracks from `cache/` to `music/` automatically applies the active templates. Both the Sync-Download panel and the Template Studio include a synchronized toggle to overlay subdirectory templates inside synced playlist folders (`<playlist>/<templateSubDir>/` vs. flat `<playlist>/`), with real-time one-click reorganization across `root`, `data`, and `custom` storage locations; synced playlist folders are protected during regular library reorganization.
+- **Template syntax & studio workflow**: Supports 22 variables and aliases (`name`, `singer`, `albumName`, `albumArtist`, `albumId`, `platform`, `source`, `sourceName`, `quality`, `songmid`, `id`, `interval`, `track`, `disc`, `year`, `genre`, `language`, `company`, `bitrate`, `sampleRate`, `bitDepth`, `ext`), fallbacks (`{albumName|Single}`), case modifiers (`{$upper:singer}`, `{$lower:name}`), and conditional blocks (`[{track} - ]{name}`), with strict syntax validation, drag-and-drop tag editing, per-user saved presets (`data.json`), live expandable folder-tree previews, cross-platform sanitization, and a 5-level depth cap.
+- **Existing files & cloud sync**: Changing templates affects new downloads by default. The **Organize existing songs** modal previews conflict groups first, lets you choose between automatic `(ID)` suffixing or skipping conflicts, preserves manual/synced folders, and synchronizes changes with **OpenList**, **WebDAV**, and **Subsonic** local identities.
+- **Local library multi-level directory tree**: The local music table displays tail-preserving clickable subdirectory chips and a collapsible, searchable multi-select directory tree modal (with `Ctrl` multi-select, inline rename/delete, and nested folder creation).
+
 
 ## Playback, lyrics and appearance
 

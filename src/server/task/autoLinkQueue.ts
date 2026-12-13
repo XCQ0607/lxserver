@@ -178,11 +178,12 @@ export class AutoLinkQueue {
       try { identified = (await this.bounded(this.deps.identify(user, item)))[0] } catch { /* Keyword fallback */ }
       if (task.status !== 'running') return
       const unknown = (s?: string) => !s || ['未知歌曲', '未知歌手', 'unknown'].includes(s.toLowerCase())
-      const keyword = unknown(item.name) ? item.filename.replace(/\.[^/.]+$/, '').replace(/^[0-9\-_\s]+/, '')
+      const fallbackName = path.basename(item.filename.replace(/\\/g, '/')).replace(/\.[^/.]+$/, '').replace(/^[0-9\-_\s]+/, '')
+      const keyword = unknown(item.name) ? fallbackName
         : `${item.name} ${unknown(item.singer) ? '' : item.singer}`.trim()
       const queries = [
         ...(identified ? [{ text: `${identified.singer} ${identified.name}`, tolerance: 3, targetName: identified.name, targetSinger: identified.singer }] : []),
-        { text: keyword, tolerance: 2, targetName: unknown(item.name) ? item.filename.replace(/\.[^/.]+$/, '').replace(/^[0-9\-_\s]+/, '') : item.name, targetSinger: unknown(item.singer) ? '' : item.singer }
+        { text: keyword, tolerance: 2, targetName: unknown(item.name) ? fallbackName : item.name, targetSinger: unknown(item.singer) ? '' : item.singer }
       ]
       const errors: string[] = []
       const names: Record<string, string> = { tx: 'QQ 音乐', wy: '网易云音乐', kg: '酷狗音乐', kw: '酷我音乐', mg: '咪咕音乐' }

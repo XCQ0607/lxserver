@@ -22,12 +22,20 @@ export default {
 
       const { types, _types } = buildQualitys(item, privilege)
 
+      const pubTs = Number(item.publishTime || item.al?.publishTime || 0)
+      const pubYear = pubTs > 0 ? String(new Date(pubTs).getUTCFullYear()) : undefined
+      const trackNo = Number(item.no) > 0 ? Number(item.no) : undefined
+      const discNo = item.cd ? String(item.cd).trim() : undefined
+
       if (item.pc) {
         list.push({
           singer: item.pc.ar ?? '',
           name: item.pc.sn ?? '',
           albumName: item.pc.alb ?? '',
           albumId: item.al?.id,
+          year: pubYear,
+          track: trackNo,
+          disc: discNo,
           source: 'wy',
           interval: formatPlayTime(item.dt / 1000),
           songmid: item.id,
@@ -44,6 +52,9 @@ export default {
           name: item.name ?? '',
           albumName: item.al?.name,
           albumId: item.al?.id,
+          year: pubYear,
+          track: trackNo,
+          disc: discNo,
           source: 'wy',
           interval: formatPlayTime(item.dt / 1000),
           songmid: item.id,

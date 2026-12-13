@@ -237,14 +237,24 @@ const scanAllFilesRecursively = async (baseDir: string) => {
     return { files: results, indexFiles }
 }
 
-// 安全解析并检验文件路径，防止路径遍历攻击
+// 安全解析并检验文件路径，防止路径遍历及符号链接逃逸攻击
 const resolveSafePath = (baseDir: string, relativePath: string): string | null => {
-    const resolved = path.resolve(baseDir, relativePath)
-    const normalizedBase = path.resolve(baseDir)
-    if (resolved === normalizedBase || !resolved.startsWith(normalizedBase + path.sep)) {
+    if (!relativePath || typeof relativePath !== 'string') return null
+    try {
+        if (typeof resolveContainedPath === 'function') {
+            const resolved = resolveContainedPath(baseDir, relativePath)
+            const normalizedBase = path.resolve(baseDir)
+            if (resolved === normalizedBase) return null
+            return resolved
+        }
+        const normalizedBase = path.resolve(baseDir)
+        const resolved = path.resolve(normalizedBase, relativePath)
+        const rel = path.relative(normalizedBase, resolved)
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
+        return resolved
+    } catch {
         return null
     }
-    return resolved
 }
 
 // 递归扫描 rootDir 及所有子目录中的索引文件（music_index.json / cache_index.json / custom_index.json）
@@ -308,6 +318,11 @@ const scanCustomIndex = async (username: string) => {
     const originalEntries = Array.from(index.entries())
 
     const foundRelPaths = new Set<string>()
+    const basenameCount = new Map<string, number>()
+    for (const fileObj of scannedFiles) {
+        const base = path.basename(fileObj.relativePath)
+        basenameCount.set(base, (basenameCount.get(base) || 0) + 1)
+    }
     let updated = false
     let scannedCount = 0
 
@@ -335,8 +350,9 @@ const scanCustomIndex = async (username: string) => {
 
         const lrcFilePath = filePath.substring(0, filePath.length - ext.length) + '.lrc'
         const hasLyricOnDisk = fs.existsSync(lrcFilePath)
+        const expectedLyricFilename = hasLyricOnDisk ? path.relative(customDir, lrcFilePath).replace(/\\/g, '/') : undefined
 
-        if (existing && existing.size === stats.size && existing.mtime === stats.mtimeMs && existing.hasLyric === hasLyricOnDisk) {
+        if (existing && existing.size === stats.size && existing.mtime === stats.mtimeMs && existing.hasLyric === hasLyricOnDisk && existing.lyricFilename === expectedLyricFilename) {
             continue
         }
 
@@ -404,7 +420,10 @@ const scanCustomIndex = async (username: string) => {
         // 若当前条目尚未关联（source 为 custom 或缺少 songmid），尝试从目录内的索引文件中借用关联信息
         // relPath 形如 "歌手 - 歌名.mp3" 或 "subdir/歌手 - 歌名.mp3"，与 cache/music 索引中 filename 字段匹配
         const needLink = !existing || existing.source === 'custom' || !existing.songmid || existing.songmid === existing.id
-        const borrowed = needLink ? linkedInfoMap.get(relPath) : undefined
+        const baseName = path.basename(relPath)
+        const borrowed = needLink
+            ? (linkedInfoMap.get(relPath) || (basenameCount.get(baseName) === 1 ? linkedInfoMap.get(baseName) : undefined))
+            : undefined
 
         const newItem: CustomCacheItem = {
             id: borrowed?.id || id,
@@ -427,7 +446,7 @@ const scanCustomIndex = async (username: string) => {
             coverType: hasEmbedCover ? 'embedded' : (borrowed?.coverType || existing?.coverType || 'none'),
             hasLyric: hasLyricOnDisk,
             hasEmbedLyric,
-            lyricFilename: hasLyricOnDisk ? path.relative(customDir, lrcFilePath).replace(/\\/g, '/') : undefined,
+            lyricFilename: expectedLyricFilename,
             bitrate,
             sampleRate,
             bitDepth
@@ -961,7 +980,7 @@ export const checkCustomAudioCache = (songInfo: any, username?: string): {
                 foundIn: username,
                 quality: item.quality,
                 folder: 'custom',
-                url: `/api/music/custom/file/${encodeURIComponent(item.filename)}?user=${encodeURIComponent(username)}`
+                url: `/api/music/custom/file?filename=${encodeURIComponent(item.filename)}&user=${encodeURIComponent(username)}`
             }
         }
     } catch (e) {
@@ -1092,7 +1111,12 @@ export const replaceCustomMusicItem = async (
     }
     const oldAudioSize = fs.statSync(oldAudioPath).size
 
-    const stageUsername = remasterStaging.create(username, fileCache.getUserNamingPattern(username))
+    const stageUsername = remasterStaging.create(
+        username,
+        fileCache.getUserNamingPattern(username),
+        fileCache.getUserCustomNamingTemplate(username),
+        fileCache.getUserDownloadDirTemplate(username),
+    )
     const backupSuffix = `.remaster-${crypto.randomBytes(6).toString('hex')}.bak`
     const oldAudioBackup = oldAudioPath + backupSuffix
 

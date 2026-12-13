@@ -52,7 +52,7 @@ test('one local decision prefers exact profiles, then the best eligible ready co
   put('music', 'flac24bit', 'hires.flac')
   assert.equal((await select({ exactQuality: true })).exists, false)
   assert.deepEqual(await select(), {
-    exists: true, folder: 'cache', filename: 'fallback.mp3', url: `/api/music/cache/file/${owner}/fallback.mp3?folder=cache`,
+    exists: true, folder: 'cache', filename: 'fallback.mp3', url: `/api/music/cache/file?user=${encodeURIComponent(owner)}&filename=fallback.mp3&folder=cache`,
     quality: '320k', memberIndex: 0,
   })
   assert.equal((await select({ quality: 'hires', exactQuality: true })).exists, true)
@@ -284,7 +284,7 @@ test('checkCache, selectPlaybackCache and custom lyric helpers support linked so
   assert.equal(hit.exists, true)
   assert.equal(hit.folder, 'custom')
   assert.equal(hit.filename, audioRel)
-  assert.equal(hit.url, `/api/music/custom/file/${encodeURIComponent(audioRel)}?user=${encodeURIComponent(owner)}`)
+  assert.equal(hit.url, `/api/music/custom/file?filename=${encodeURIComponent(audioRel)}&user=${encodeURIComponent(owner)}`)
 
   // Exact quality mismatch should not hit
   const miss = checkCache({ source: 'tx', songmid: '001abc', id: 'tx_001abc', quality: 'flac', exactQuality: true }, owner, false)
@@ -300,7 +300,7 @@ test('checkCache, selectPlaybackCache and custom lyric helpers support linked so
   if (webHit.exists) {
     assert.equal(webHit.folder, 'custom')
     assert.equal(webHit.filename, audioRel)
-    assert.equal(webHit.url, `/api/music/custom/file/${encodeURIComponent(audioRel)}?user=${encodeURIComponent(owner)}`)
+    assert.equal(webHit.url, `/api/music/custom/file?filename=${encodeURIComponent(audioRel)}&user=${encodeURIComponent(owner)}`)
   }
 
   // Exclusion of custom file must be honored

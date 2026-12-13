@@ -90,11 +90,108 @@ const FALLBACK_ORDER = [
     CACHE_NAMING_PATTERNS.SINGER_NAME,
 ]
 
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const CUSTOM_FIELD_MAP: Record<string, keyof Pick<ParsedCloudFilename, 'name' | 'singer' | 'album' | 'quality' | 'source' | 'songId'>> = {
+    name: 'name',
+    title: 'name',
+    singer: 'singer',
+    artist: 'singer',
+    album: 'album',
+    albumname: 'album',
+    quality: 'quality',
+    source: 'source',
+    id: 'songId',
+    songid: 'songId',
+    songmid: 'songId',
+}
+
+/**
+ * 尝试基于用户自定义命名模板反向提取基础字段（仅用于无元数据/无 ID3 时的保守 fallback）。
+ * 仅对不含条件省略块 `[...]` 且相邻占位符间存在显式分隔符的简单模板生效，避免歧义误解析。
+ */
+function parseByCustomTemplate(base: string, customTemplate?: string): Partial<ParsedCloudFilename> | null {
+    const tpl = String(customTemplate || '').trim()
+    if (!tpl || tpl.includes('[') || tpl.includes(']')) return null
+
+    const tokenRe = /\{([^}]+)\}/g
+    const parts: Array<{ type: 'lit'; text: string } | { type: 'var'; key: string | null }> = []
+    let lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = tokenRe.exec(tpl)) !== null) {
+        if (match.index > lastIndex) {
+            parts.push({ type: 'lit', text: tpl.slice(lastIndex, match.index) })
+        }
+        const rawExpr = match[1].trim()
+        // Strip modifier prefix ($upper: / $lower:) and fallback suffix (|default)
+        const withoutFallback = rawExpr.split('|')[0].trim()
+        const withoutMod = withoutFallback.replace(/^\$(?:upper|lower):/i, '').trim().toLowerCase()
+        parts.push({ type: 'var', key: CUSTOM_FIELD_MAP[withoutMod] || null })
+        lastIndex = tokenRe.lastIndex
+    }
+    if (lastIndex < tpl.length) {
+        parts.push({ type: 'lit', text: tpl.slice(lastIndex) })
+    }
+
+    const varCount = parts.filter(p => p.type === 'var').length
+    if (varCount === 0 || varCount > 8) return null
+    // 相邻占位符之间必须有非空字面量分隔符，否则无法无歧义切分
+    for (let i = 1; i < parts.length; i++) {
+        if (parts[i].type === 'var' && parts[i - 1].type === 'var') return null
+    }
+
+    const groupKeys: Array<string | null> = []
+    let pattern = '^'
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i]
+        if (part.type === 'lit') {
+            pattern += escapeRegex(part.text)
+        } else {
+            groupKeys.push(part.key)
+            // 最后一个变量贪婪匹配，其余变量非贪婪匹配
+            const isLast = i === parts.length - 1
+            pattern += isLast ? '(.+)' : '(.+?)'
+        }
+    }
+    pattern += '$'
+
+    let re: RegExp
+    try {
+        re = new RegExp(pattern)
+    } catch {
+        return null
+    }
+    const m = re.exec(base)
+    if (!m) return null
+
+    const extracted: Partial<ParsedCloudFilename> = {}
+    for (let i = 0; i < groupKeys.length; i++) {
+        const key = groupKeys[i]
+        const val = (m[i + 1] || '').trim()
+        if (!key || !val) continue
+        if (key === 'source') {
+            if (/^[a-z0-9_-]{1,16}$/i.test(val)) extracted.source = val.toLowerCase()
+        } else if (key === 'quality') {
+            extracted.quality = val
+        } else if (key === 'songId') {
+            extracted.songId = val
+        } else if (key === 'name') {
+            extracted.name = val
+        } else if (key === 'singer') {
+            extracted.singer = val
+        } else if (key === 'album') {
+            extracted.album = val
+        }
+    }
+    return Object.keys(extracted).length > 0 ? extracted : null
+}
+
 /**
  * @param filename 云端文件的 basename（可带扩展名，可带子目录前缀，取 basename 即可）
  * @param configuredPattern 该用户当前的命名模式；不传则用全局配置，再没有则只做多模式兜底
+ * @param customTemplate 可选：用户自定义命名模板（当 pattern 为 custom 时用于保守 fallback 解析）
  */
-export function parseCloudFilename(filename: string, configuredPattern?: string): ParsedCloudFilename {
+export function parseCloudFilename(filename: string, configuredPattern?: string, customTemplate?: string): ParsedCloudFilename {
     const empty: ParsedCloudFilename = {
         pattern: null, matchesConfiguredPattern: false, idResolvable: false, confidence: 'none',
     }
@@ -105,6 +202,47 @@ export function parseCloudFilename(filename: string, configuredPattern?: string)
     if (!base) return empty
 
     const declared = normalizeNamingPattern(configuredPattern ?? global.lx?.config?.['cache.namingPattern'])
+
+    // 自定义模板模式下文件名结构任意（如 `{album} - {name}`），绝不可误当成 SIMPLE/NAME_SINGER 返回 exact。
+    // 优先识别明确含 `_- _` 5 段的 STANDARD；其次尝试按传入的 customTemplate 保守反解析（confidence 保持 fallback）；
+    // 最后若带 ` (id)` 冲突后缀则至少还原 songId，其余交由下游内嵌标签与 cache_metadata 还原。
+    if (declared === CACHE_NAMING_PATTERNS.CUSTOM) {
+        const standardFields = parseStandard(base.split('_-_').map(s => s.trim()))
+        if (standardFields) {
+            const songId = standardFields.songId || suffixId
+            return {
+                pattern: CACHE_NAMING_PATTERNS.STANDARD,
+                matchesConfiguredPattern: false,
+                ...standardFields,
+                ...(songId ? { songId } : {}),
+                idResolvable: Boolean(standardFields.source && songId) || Boolean(suffixId),
+                confidence: 'fallback',
+            }
+        }
+        const customFields = parseByCustomTemplate(base, customTemplate ?? (global.lx?.config?.['cache.customNamingTemplate'] as string | undefined))
+        if (customFields) {
+            const songId = customFields.songId || suffixId
+            return {
+                pattern: CACHE_NAMING_PATTERNS.CUSTOM,
+                matchesConfiguredPattern: false,
+                ...customFields,
+                ...(songId ? { songId } : {}),
+                idResolvable: Boolean(customFields.source && songId) || Boolean(suffixId),
+                confidence: 'fallback',
+            }
+        }
+        if (suffixId) {
+            return {
+                pattern: null,
+                matchesConfiguredPattern: false,
+                songId: suffixId,
+                idResolvable: true,
+                confidence: 'fallback',
+            }
+        }
+        return empty
+    }
+
     const candidates = [declared, ...FALLBACK_ORDER.filter(p => p !== declared)]
     let firstMatch: { pattern: string, fields: NonNullable<ReturnType<typeof parseByPattern>> } | null = null
 

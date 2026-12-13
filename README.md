@@ -523,7 +523,7 @@ docker compose logs --tail=100
 | `SUBSONIC_SOURCE_CROSS_PLATFORM`           | `subsonic.source.crossPlatform`            | 跨平台查找候选                                                                                     | `true`             |
 | `SUBSONIC_SOURCE_AUTOSWITCH_CUSTOM`        | `subsonic.source.autoSwitchCustom`         | 同平台解析失败时是否尝试其他自定义源脚本                                                           | `true`             |
 | `ARTIST_MAX_FETCH_PAGES`                   | `artist.maxFetchPages`                     | 歌手歌曲最大抓取页数                                                                               | `20`               |
-| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer` | `simple` |
+| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer`、`custom` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM`                   | `system.allowUnsafeVM`                     | 是否允许运行 VM 模式自定义源脚本 (需注意安全风险)                                                  | `false`            |
 | `LX_READ_THROUGH_CACHE`                    | -                                          | 服务端流式读穿缓存开关，设为 `0` 关闭                                                              | `1` (开启)         |
 | `STATIC_PATH`                              | -                                          | 自定义静态前端资源目录路径                                                                         | `./public`         |
@@ -548,6 +548,9 @@ docker compose logs --tail=100
 | `subsonic.openlistDelivery` | OpenList 命中后的交付方式（`direct` / `proxy` / `sign`），默认 `direct` |
 | `openlist.onlyPlayed`、`openlist.onlyPlayedCompleted` | 仅上传收到 Subsonic 播放上报（或完整播完）的缓存，默认 `false` |
 | `openlist.signExpireHours` | OpenList `/d/` 签名直链有效期（小时），默认 `6` |
+| `cache.customNamingTemplate` | 系统默认自定义文件命名模板（`cache.namingPattern` 为 `custom` 时生效），默认 `{name} - {singer}` |
+| `cache.downloadDirTemplate` | 系统默认下载保存子目录模板（如 `{singer}/{albumName}`），仅作用于下载目录 `music/`，留空不分子目录 |
+| `cache.platformTemplates` | 系统默认按音乐平台独立覆盖的命名与目录模板（如 `tx`/`wy`/`kg`/`kw`/`mg`/`local`），未单独设置的用户自动继承 |
 | `cache.unplayedMaxAgeDays` | 未播放缓存优先滚动清理天数，默认 `7` |
 
 分类代理的 `enabled` 未设置时沿用统一代理开关，显式设为 false 时该类请求直连，设为 true 时启用代理；独立地址留空时沿用统一地址。完整配置项还可参考 [配置说明](docs/guide/configuration.md) 和 [默认配置](src/defaultConfig.ts)。

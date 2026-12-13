@@ -187,7 +187,10 @@ Success is an **object**, not an array. Read `data.list`:
 ## 5. Server File Cache & Download Queue API
 
 ### 5.1 Cache Configuration & Info
-- **`POST /api/music/cache/config`**: Set storage mode (`root` / `data`) and naming pattern template (`namingPattern`).
+- **`POST /api/music/cache/config`**: Set storage mode (`root` / `data`), `namingPattern`, `customNamingTemplate`, and `downloadDirTemplate`.
+- **`GET / POST / DELETE /api/music/naming-presets`**: List, save, or delete user-defined naming/subdirectory presets (stored in per-user `data.json`).
+- **`GET / PUT /api/music/naming-platform-templates`**: Get or update per-platform (`tx`/`wy`/`kg`/`kw`/`mg`/`local`) naming and subdirectory template overrides.
+- **`GET /api/music/naming-preview-samples`**: Fetch real tracks from the user's library for live folder-tree preview in the Naming Template Studio.
 - **`GET /api/music/cache/directories`**: Get real physical absolute paths for cache and download directories.
 - **`POST /api/music/cache/sync`**: Rebuild and synchronize local cache index.
 - **`GET /api/music/cache/stats`**: Get user's cache statistics (total count, disk bytes).
@@ -203,8 +206,8 @@ Success is an **object**, not an array. Read `data.list`:
 - **`POST /api/music/cache/categorize`**: Move files into a subcategory folder.
 - **`POST /api/music/cache/subdirs/rename`**: Rename a subfolder.
 - **`POST /api/music/cache/subdirs/delete`**: Delete a subfolder (with option to delete files within).
-- **`POST /api/music/cache/rename`**: Batch rename existing cached files according to current naming pattern.
-- **`POST /api/music/cache/move`**: Move file path.
+- **`POST /api/music/cache/rename`**: Batch rename and organize existing cached/downloaded files according to current naming and subdirectory templates (supports `dryRun`, `renameFiles`, `applyDirTemplate`, `preserveManualSubPath`, and `conflictStrategy: 'suffix' | 'skip'`).
+- **`POST /api/music/cache/move`**: Move files between `cache/` and `music/` (moving into `music/` automatically applies current naming and subdirectory templates with collision protection).
 - **`POST /api/music/cache/switch-base`**: Switch cache base directory.
 
 ### 5.3 Offline Download Queue & Task Control
@@ -257,6 +260,7 @@ Success is an **object**, not an array. Read `data.list`:
 - **`POST /api/user/sync-download/cancel`**: Pause or cancel active sync task.
 - **`GET /api/user/sync-download/progress`**: Poll real-time sync progress.
 - **`POST /api/user/sync-download/migrate-storage`**: Migrate downloaded music across storage locations (`root` ↔ `data` ↔ `custom`).
+- **`POST /api/user/sync-download/reorganize`**: Reorganize existing synced playlist folders in real time (`applyDirTemplate: true` moves tracks into `<playlist>/<templateSubDir>/`, `false` restores them flat under `<playlist>/`; works across `root`, `data`, and `custom`).
 
 ### 7.2 Background Task Scheduler
 - **`GET /api/tasks/status`** (alias `/api/music/tasks/status`): Get scheduler status for all background tasks.

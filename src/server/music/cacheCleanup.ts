@@ -3,6 +3,37 @@ import path from 'path'
 
 export const CACHE_MEDIA_EXTENSIONS = new Set(['.mp3', '.flac', '.m4a', '.ogg', '.wav', '.ape', '.aac', '.opus', '.wma', '.alac', '.aiff', '.aif', '.lrc'])
 
+const READ_THROUGH_STAGING_DIR_NAME = '.lx-read-through'
+
+/**
+ * 递归安全清理空父目录（绝不删除 rootDir 与 .lx-read-through 暂存目录）。
+ */
+export const cleanEmptyParentDirs = (filePath: string, rootDir: string) => {
+  try {
+    const resolvedRoot = path.resolve(rootDir)
+    const stagingDir = path.resolve(resolvedRoot, READ_THROUGH_STAGING_DIR_NAME)
+    let currentDir = path.resolve(path.dirname(filePath))
+
+    while (currentDir !== resolvedRoot && currentDir.startsWith(resolvedRoot + path.sep)) {
+      if (currentDir === stagingDir || path.basename(currentDir) === READ_THROUGH_STAGING_DIR_NAME) break
+      if (!fs.existsSync(currentDir)) break
+      const entries = fs.readdirSync(currentDir)
+      if (entries.length === 0) {
+        try {
+          fs.rmdirSync(currentDir)
+        } catch {
+          break
+        }
+      } else {
+        break
+      }
+      currentDir = path.dirname(currentDir)
+    }
+  } catch {
+    // 忽略目录清理过程中的非致命错误
+  }
+}
+
 // Async filesystem traversal keeps large cache trees off the server's synchronous hot path.
 export const collectCacheMediaAsync = async (directory: string) => {
   const files: Array<{ path: string, size: number, used: number, mtime: number, ino: number }> = []
@@ -111,6 +142,7 @@ export const cleanupCacheDirectory = async (directory: string, options: {
     })) continue
     for (const file of group.sort((a, b) => Number(path.extname(a.path).toLowerCase() === '.lrc') - Number(path.extname(b.path).toLowerCase() === '.lrc'))) {
       try { fs.unlinkSync(file.path) } catch { break }
+      cleanEmptyParentDirs(file.path, directory)
       totalSize -= file.size
       deletedCount++
       options.onDeleted(file.path)

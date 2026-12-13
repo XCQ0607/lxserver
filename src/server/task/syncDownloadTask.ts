@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import * as fileCache from '../music/fileCache'
+import { customIndexManager, getCustomMusicDir } from '../music/customMusicManager'
 import { syncLog } from '@/utils/log4js'
 import { getUserSpace } from '@/user'
 import { File } from '@/constants'
@@ -35,6 +36,7 @@ export interface SyncDownloadData {
   lastCustomMusicDir?: string // 上次记录/生效的自定义音乐目录物理路径
   downloadLyric?: boolean // 同步下载时是否下载 .lrc 歌词文件，默认 true
   embedLyric?: boolean   // 同步下载时是否将歌词写入音频文件的 USLT 标签，默认 true
+  applyDirTemplate?: boolean // 同步下载歌单时是否在歌单目录下再叠加目录模板子目录，默认 false
   playlists: Record<string, SyncDownloadPlaylistConfig>
   lastSyncTime: number | null
   lastSyncResult: string | null
@@ -90,6 +92,25 @@ export interface UserData {
     }>
   }
   soundEffects?: Record<string, any>
+  namingPresets?: NamingTemplatePreset[]
+  platformTemplates?: Record<string, PlatformTemplateConfig>
+}
+
+export interface PlatformTemplateConfig {
+  enabled: boolean
+  namingPattern?: string
+  customNamingTemplate?: string
+  downloadDirTemplate?: string
+  updatedAt?: number
+}
+
+export interface NamingTemplatePreset {
+  id: string
+  name: string
+  type: 'dir' | 'filename'
+  template: string
+  createdAt: number
+  updatedAt?: number
 }
 
 export interface SyncProgressLog {
@@ -245,6 +266,7 @@ export const getSyncDownloadData = (username: string): SyncDownloadData => {
   const data = loadUserData(username)
   return data.syncDownload ?? {
     enabled: false,
+    applyDirTemplate: false,
     playlists: {},
     lastSyncTime: null,
     lastSyncResult: null,
@@ -266,6 +288,41 @@ export const savePinnedLeaderboards = (username: string, items: PinnedLeaderboar
   const data = loadUserData(username)
   data.pinnedLeaderboards = items
   saveUserData(username, data)
+}
+
+export const getNamingPresets = (username: string): NamingTemplatePreset[] => {
+  const data = loadUserData(username)
+  if (!Array.isArray(data.namingPresets)) return []
+  return data.namingPresets
+    .filter((item): item is NamingTemplatePreset =>
+      Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string' && (item.type === 'dir' || item.type === 'filename') && typeof item.template === 'string')
+    )
+    .slice(0, 60)
+}
+
+export const saveNamingPresets = (username: string, items: NamingTemplatePreset[]): NamingTemplatePreset[] => {
+  const data = loadUserData(username)
+  const sanitized = items
+    .filter((item): item is NamingTemplatePreset =>
+      Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.name === 'string' && (item.type === 'dir' || item.type === 'filename') && typeof item.template === 'string')
+    )
+    .slice(0, 60)
+  data.namingPresets = sanitized
+  saveUserData(username, data)
+  return sanitized
+}
+
+export const getPlatformTemplates = (username: string): Record<string, PlatformTemplateConfig> => {
+  const data = loadUserData(username)
+  if (!data.platformTemplates || typeof data.platformTemplates !== 'object') return {}
+  return data.platformTemplates
+}
+
+export const savePlatformTemplates = (username: string, templates: Record<string, PlatformTemplateConfig>): Record<string, PlatformTemplateConfig> => {
+  const data = loadUserData(username)
+  data.platformTemplates = templates && typeof templates === 'object' ? templates : {}
+  saveUserData(username, data)
+  return data.platformTemplates
 }
 
 export const getQishuiProfile = (username: string): QishuiUserProfile => {
@@ -409,7 +466,20 @@ const getCustomSyncDir = (username: string): string | null => {
 /** custom 模式的 custom_index.json 存在 customDir 根下 */
 const CUSTOM_SYNC_INDEX_FILE = 'custom_index.json'
 
-const loadCustomSyncIndex = (customDir: string): Map<string, fileCache.CacheItem> => {
+const isActiveUserCustomDir = (customDir: string, username?: string): boolean => {
+  if (!username) return false
+  const activeDir = getCustomMusicDir(username)
+  if (!activeDir) return false
+  return path.resolve(activeDir) === path.resolve(customDir)
+}
+
+const loadCustomSyncIndex = (customDir: string, username?: string): Map<string, fileCache.CacheItem> => {
+  if (username && isActiveUserCustomDir(customDir, username)) {
+    try {
+      const liveMap = customIndexManager.load(username)
+      return new Map(liveMap.entries()) as unknown as Map<string, fileCache.CacheItem>
+    } catch { /* fallback to direct disk read */ }
+  }
   const indexPath = path.join(customDir, CUSTOM_SYNC_INDEX_FILE)
   if (!fs.existsSync(indexPath)) return new Map()
   try {
@@ -418,7 +488,20 @@ const loadCustomSyncIndex = (customDir: string): Map<string, fileCache.CacheItem
   } catch { return new Map() }
 }
 
-const saveCustomSyncIndex = (customDir: string, index: Map<string, fileCache.CacheItem>): void => {
+const saveCustomSyncIndex = (customDir: string, index: Map<string, fileCache.CacheItem>, username?: string): void => {
+  if (username && isActiveUserCustomDir(customDir, username)) {
+    try {
+      const liveMap = customIndexManager.load(username)
+      liveMap.clear()
+      for (const [key, item] of index.entries()) {
+        liveMap.set(key, item as any)
+      }
+      customIndexManager.save(username)
+      return
+    } catch (e) {
+      syncLog.error('[同步下载] 通过 customIndexManager 保存自定义目录索引失败，回退直接写入:', e)
+    }
+  }
   const indexPath = path.join(customDir, CUSTOM_SYNC_INDEX_FILE)
   try {
     fs.writeFileSync(indexPath, JSON.stringify(Object.fromEntries(index), null, 2))
@@ -583,7 +666,7 @@ export const migrateSyncStorage = async (
 
     const srcDir = fileCache.getCacheDir(username, true, currentLoc)
     const srcItems = fileCache.indexManager.getAll(username, 'music', currentLoc)
-    const customIndex = loadCustomSyncIndex(customDir)
+    const customIndex = loadCustomSyncIndex(customDir, username)
 
     for (const item of srcItems) {
       if (!shouldMigrate(item.filename)) { skipped++; continue }
@@ -618,7 +701,7 @@ export const migrateSyncStorage = async (
     }
 
     if (moved > 0) {
-      saveCustomSyncIndex(customDir, customIndex)
+      saveCustomSyncIndex(customDir, customIndex, username)
       for (const item of fileCache.indexManager.getAll(username, 'music', currentLoc)) {
         const dstFile = path.join(customDir, item.filename)
         if (fs.existsSync(dstFile)) {
@@ -639,7 +722,7 @@ export const migrateSyncStorage = async (
     if (!customDir) throw new Error('custom 目录不可用，请确认已启用自定义音乐目录并配置了路径')
 
     const dstDir = fileCache.getCacheDir(username, true, targetLocStr)
-    const customIndex = loadCustomSyncIndex(customDir)
+    const customIndex = loadCustomSyncIndex(customDir, username)
     const customItems = Array.from(customIndex.values())
 
     for (const item of customItems) {
@@ -679,7 +762,7 @@ export const migrateSyncStorage = async (
           customIndex.delete(key)
         }
       }
-      saveCustomSyncIndex(customDir, customIndex)
+      saveCustomSyncIndex(customDir, customIndex, username)
       fileCache.indexManager.discard(username, 'music', targetLocStr)
       fileCache.indexManager.load(username, 'music', targetLocStr)
     }
@@ -694,8 +777,8 @@ export const migrateSyncStorage = async (
   if (isCustomPathChange) {
     const srcCustomDir = oldCustomDir!
     const dstCustomDir = newCustomDir!
-    const srcIndex = loadCustomSyncIndex(srcCustomDir)
-    const dstIndex = loadCustomSyncIndex(dstCustomDir)
+    const srcIndex = loadCustomSyncIndex(srcCustomDir, username)
+    const dstIndex = loadCustomSyncIndex(dstCustomDir, username)
     const customItems = Array.from(srcIndex.values())
 
     for (const item of customItems) {
@@ -737,8 +820,8 @@ export const migrateSyncStorage = async (
           srcIndex.delete(key)
         }
       }
-      saveCustomSyncIndex(srcCustomDir, srcIndex)
-      saveCustomSyncIndex(dstCustomDir, dstIndex)
+      saveCustomSyncIndex(srcCustomDir, srcIndex, username)
+      saveCustomSyncIndex(dstCustomDir, dstIndex, username)
     }
 
     syncData.lastCustomMusicDir = dstCustomDir
@@ -774,8 +857,15 @@ export const downloadSongToSubPath = async (
     const effectiveLoc = getEffectiveCacheLocation(username)
     const songId = fileCache.normalizeSongId(finalSongInfo)
     const finalQuality = resolved.quality || quality || '320k'
+    const syncData = getSyncDownloadData(username)
+    const shouldCacheLyric = syncData.downloadLyric !== false // 默认 true
+    const shouldEmbedLyric = syncData.embedLyric !== false    // 默认 true
+    const innerSub = syncData.applyDirTemplate === true
+      ? fileCache.getSubPath(finalSongInfo, finalQuality, true, username)
+      : ''
+    const effectiveSubPath = innerSub ? `${subPath}/${innerSub}` : subPath
 
-    // ── 场景 1：custom 模式 ── 直接下载至 customDir/{subPath}/，不走任何 staging 中转
+    // ── 场景 1：custom 模式 ── 直接下载至 customDir/{subPath}/{innerSub}，不走任何 staging 中转
     if (effectiveLoc === CACHE_LOCATION_CUSTOM) {
       const customDir = getCustomSyncDir(username)
       if (!customDir) throw new Error('custom 目录不可用，无法写入歌曲')
@@ -785,22 +875,26 @@ export const downloadSongToSubPath = async (
 
       touchGlobalLock()
 
-      const songInfoWithSubPath = { ...finalSongInfo, __syncSubPath__: subPath }
+      const completedHolder: { info: { filename: string; subPath: string; lyricFilename?: string; fullPath: string } | null } = { info: null }
       await withTimeout(
         fileCache.downloadAndCache(
-          songInfoWithSubPath,
+          finalSongInfo,
           resolved.url,
           finalQuality,
           username,
           signal,
           true,
-          true,
-          true,
+          shouldCacheLyric,
+          shouldEmbedLyric,
           {
             requestedSource: finalSongInfo.requestedSource || finalSongInfo.source,
             downloadSource: finalSongInfo.downloadSource,
             sourceName: finalSongInfo.sourceName,
             customTargetDir: targetDir,
+            subPathOverride: innerSub,
+            onComplete: (info) => {
+              completedHolder.info = info
+            },
           }
         ),
         DOWNLOAD_TIMEOUT_MS,
@@ -810,22 +904,31 @@ export const downloadSongToSubPath = async (
       touchGlobalLock()
       if (signal?.aborted) return new Error('Aborted')
 
-      // 直接从目标目录检测生成的文件并登记 custom_index.json
-      const generatedBaseName = fileCache.getFileName(finalSongInfo, finalQuality, true, username)
-      const targetFiles = fs.existsSync(targetDir) ? fs.readdirSync(targetDir) : []
-      const matchedAudio = targetFiles.find(f => f.startsWith(generatedBaseName) && !f.endsWith('.tmp') && !f.endsWith('.lrc'))
-      const matchedLrc = targetFiles.find(f => f.startsWith(generatedBaseName) && f.endsWith('.lrc'))
+      const completedInfo = completedHolder.info
+      if (completedInfo && completedInfo.fullPath && fs.existsSync(completedInfo.fullPath)) {
+        const audioFullPath = completedInfo.fullPath
+        const relPath = path.relative(customDir, audioFullPath).replace(/\\/g, '/')
+        const relDir = path.posix.dirname(relPath)
+        const indexSubPath = relDir === '.' ? '' : relDir
 
-      if (matchedAudio) {
-        const targetFilename = path.join(subPath, matchedAudio).replace(/\\/g, '/')
-        const lyricFilename = matchedLrc ? path.join(subPath, matchedLrc).replace(/\\/g, '/') : undefined
-        const audioFullPath = path.join(targetDir, matchedAudio)
+        let lyricFilename: string | undefined
+        if (completedInfo.lyricFilename) {
+          const lrcFullPath = path.resolve(targetDir, completedInfo.lyricFilename)
+          if (fs.existsSync(lrcFullPath)) {
+            lyricFilename = path.relative(customDir, lrcFullPath).replace(/\\/g, '/')
+          }
+        } else {
+          const candidateLrc = audioFullPath.replace(/\.[^.]+$/, '.lrc')
+          if (fs.existsSync(candidateLrc)) {
+            lyricFilename = path.relative(customDir, candidateLrc).replace(/\\/g, '/')
+          }
+        }
+
         const stat = fs.statSync(audioFullPath)
-
-        const customIndex = loadCustomSyncIndex(customDir)
+        const customIndex = loadCustomSyncIndex(customDir, username)
         const metadata = fileCache.extractSongMetadata(finalSongInfo)
 
-        customIndex.set(targetFilename, {
+        customIndex.set(relPath, {
           id: songId,
           songmid: songId,
           name: metadata.name,
@@ -839,17 +942,17 @@ export const downloadSongToSubPath = async (
           downloadSource: finalSongInfo.downloadSource,
           sourceName: finalSongInfo.sourceName,
           quality: finalQuality,
-          filename: targetFilename,
+          filename: relPath,
           folder: 'custom' as any,
-          subPath,
+          subPath: indexSubPath,
           mtime: stat.mtimeMs,
           size: stat.size,
           lyricFilename,
-          ext: path.extname(matchedAudio).replace('.', ''),
+          ext: path.extname(audioFullPath).replace('.', ''),
           hasCover: true,
           hasLyric: !!lyricFilename,
         })
-        saveCustomSyncIndex(customDir, customIndex)
+        saveCustomSyncIndex(customDir, customIndex, username)
       }
 
       const songKey = songId + '_' + finalQuality
@@ -857,20 +960,16 @@ export const downloadSongToSubPath = async (
       return prog?.status === 'exists' ? 'exists' : 'ok'
     }
 
-    // ── 场景 2：root / data 模式 ── 直接下载至对应存储位置的目标 subPath
+    // ── 场景 2：root / data 模式 ── 直接传 subPathOverride 一步落盘到目标目录
     const targetBaseDir = fileCache.getCacheDir(username, true, effectiveLoc)
-    const targetSubDir = path.join(targetBaseDir, subPath)
+    const targetSubDir = path.join(targetBaseDir, effectiveSubPath)
     if (!fs.existsSync(targetSubDir)) fs.mkdirSync(targetSubDir, { recursive: true })
 
     touchGlobalLock()
 
-    const songInfoWithSubPath = { ...finalSongInfo, __syncSubPath__: subPath }
-    const syncData = getSyncDownloadData(username)
-    const shouldCacheLyric = syncData.downloadLyric !== false // 默认 true
-    const shouldEmbedLyric = syncData.embedLyric !== false    // 默认 true
     await withTimeout(
       fileCache.downloadAndCache(
-        songInfoWithSubPath,
+        finalSongInfo,
         resolved.url,
         finalQuality,
         username,
@@ -882,6 +981,7 @@ export const downloadSongToSubPath = async (
           requestedSource: finalSongInfo.requestedSource || finalSongInfo.source,
           downloadSource: finalSongInfo.downloadSource,
           sourceName: finalSongInfo.sourceName,
+          subPathOverride: effectiveSubPath,
         }
       ),
       DOWNLOAD_TIMEOUT_MS,
@@ -890,35 +990,6 @@ export const downloadSongToSubPath = async (
 
     touchGlobalLock()
     if (signal?.aborted) return new Error('Aborted')
-
-    const item = fileCache.indexManager.get(username, songId, 'music', finalQuality, false, effectiveLoc)
-    if (item && (!item.subPath || item.subPath !== subPath)) {
-      const musicRoot = fileCache.getCacheDir(username, true, effectiveLoc)
-      const currentFilename = item.filename
-      if (!currentFilename.includes('/')) {
-        const destFilename = path.join(subPath, path.basename(currentFilename)).replace(/\\/g, '/')
-        const srcPath = path.join(musicRoot, currentFilename)
-        const destPath = path.join(musicRoot, destFilename)
-        if (fs.existsSync(srcPath) && !fs.existsSync(destPath)) {
-          fs.renameSync(srcPath, destPath)
-          let newLyricFilename = item.lyricFilename
-          if (item.lyricFilename) {
-            const srcLrc = path.join(musicRoot, item.lyricFilename)
-            const destLrcName = path.join(subPath, path.basename(item.lyricFilename)).replace(/\\/g, '/')
-            const destLrc = path.join(musicRoot, destLrcName)
-            if (fs.existsSync(srcLrc)) {
-              try { fs.renameSync(srcLrc, destLrc); newLyricFilename = destLrcName } catch { }
-            }
-          }
-          fileCache.indexManager.update(username, {
-            ...item,
-            filename: destFilename,
-            subPath,
-            lyricFilename: newLyricFilename,
-          }, 'music', effectiveLoc)
-        }
-      }
-    }
 
     const songKey = songId + '_' + finalQuality
     const prog = fileCache.cacheProgress.get(fileCache.getProgressKey(songKey, username))
@@ -957,13 +1028,17 @@ const downloadWithRetry = async (
 // ─────────────────────────────────────────────
 // 获取本地已有歌曲（按 subPath 分组）
 // ─────────────────────────────────────────────
+const matchesPlaylistSubPath = (itemSubPath: string | undefined, playlistSubPath: string): boolean => {
+  return itemSubPath === playlistSubPath || Boolean(itemSubPath && itemSubPath.startsWith(playlistSubPath + '/'))
+}
+
 const getLocalSongsMap = (username: string, subPath: string, cacheLocation: string): Map<string, fileCache.CacheItem> => {
   if (cacheLocation === CACHE_LOCATION_CUSTOM) {
     const customDir = getCustomSyncDir(username)
     if (!customDir) return new Map()
     const map = new Map<string, fileCache.CacheItem>()
-    for (const item of Array.from(loadCustomSyncIndex(customDir).values())) {
-      if (item.subPath === subPath) {
+    for (const item of Array.from(loadCustomSyncIndex(customDir, username).values())) {
+      if (matchesPlaylistSubPath(item.subPath, subPath)) {
         const normId = fileCache.normalizeSongId(item) || item.id
         map.set(normId, item)
       }
@@ -973,7 +1048,7 @@ const getLocalSongsMap = (username: string, subPath: string, cacheLocation: stri
   const items = fileCache.indexManager.getAll(username, 'music', cacheLocation)
   const map = new Map<string, fileCache.CacheItem>()
   for (const item of items) {
-    if (item.subPath === subPath) {
+    if (matchesPlaylistSubPath(item.subPath, subPath)) {
       map.set(item.id, item)
     }
   }
@@ -984,7 +1059,7 @@ const getLocalSongIds = (username: string, subPath: string, cacheLocation: strin
   const items = fileCache.indexManager.getAll(username, 'music', cacheLocation)
   const ids = new Set<string>()
   for (const item of items) {
-    if (item.subPath === subPath) {
+    if (matchesPlaylistSubPath(item.subPath, subPath)) {
       ids.add(item.id)
     }
   }
@@ -998,11 +1073,11 @@ const deleteLocalSong = (username: string, songId: string, subPath: string, cach
   if (cacheLocation === CACHE_LOCATION_CUSTOM) {
     const customDir = getCustomSyncDir(username)
     if (!customDir) return false
-    const index = loadCustomSyncIndex(customDir)
+    const index = loadCustomSyncIndex(customDir, username)
     let deleted = false
     for (const [key, item] of Array.from(index.entries())) {
       const normId = fileCache.normalizeSongId(item) || item.id
-      if ((normId === songId || item.id === songId) && item.subPath === subPath) {
+      if ((normId === songId || item.id === songId) && matchesPlaylistSubPath(item.subPath, subPath)) {
         const filePath = path.join(customDir, item.filename)
         try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath) } catch { }
         if (item.lyricFilename) {
@@ -1013,11 +1088,11 @@ const deleteLocalSong = (username: string, songId: string, subPath: string, cach
         deleted = true
       }
     }
-    if (deleted) saveCustomSyncIndex(customDir, index)
+    if (deleted) saveCustomSyncIndex(customDir, index, username)
     return deleted
   }
   const items = fileCache.indexManager.getAll(username, 'music', cacheLocation)
-  const toDelete = items.filter(i => i.id === songId && i.subPath === subPath)
+  const toDelete = items.filter(i => i.id === songId && matchesPlaylistSubPath(i.subPath, subPath))
   let deleted = false
   for (const item of toDelete) {
     try {
@@ -1239,8 +1314,10 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
             const customDirForUpgrade = isCustomLoc ? getCustomSyncDir(username) : null
             const newItem = isCustomLoc
               ? (customDirForUpgrade
-                  ? Array.from(loadCustomSyncIndex(customDirForUpgrade).values()).find(it =>
-                      (fileCache.normalizeSongId(it) || it.id) === songId && it.filename !== oldExisting.filename
+                  ? Array.from(loadCustomSyncIndex(customDirForUpgrade, username).values()).find(it =>
+                      (fileCache.normalizeSongId(it) || it.id) === songId &&
+                      matchesPlaylistSubPath(it.subPath, subPath) &&
+                      it.filename !== oldExisting.filename
                     )
                   : undefined)
               : fileCache.indexManager.get(username, songId, 'music', quality, false, effectiveLoc)
@@ -1253,11 +1330,15 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
               try {
                 if (newItem?.filename) {
                   if (isCustomLoc && customDirForUpgrade) {
-                    const idx = loadCustomSyncIndex(customDirForUpgrade)
+                    const idx = loadCustomSyncIndex(customDirForUpgrade, username)
                     const fp = path.join(customDirForUpgrade, newItem.filename)
                     if (fs.existsSync(fp)) fs.unlinkSync(fp)
+                    if (newItem.lyricFilename) {
+                      const lrcFp = path.join(customDirForUpgrade, newItem.lyricFilename)
+                      if (fs.existsSync(lrcFp)) fs.unlinkSync(lrcFp)
+                    }
                     idx.delete(newItem.filename)
-                    saveCustomSyncIndex(customDirForUpgrade, idx)
+                    saveCustomSyncIndex(customDirForUpgrade, idx, username)
                   } else {
                     fileCache.removeCacheFile(newItem.filename, username, 'music', effectiveLoc)
                   }
@@ -1282,13 +1363,17 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
             }
             try {
               if (isCustomLoc && customDirForUpgrade) {
-                const idx = loadCustomSyncIndex(customDirForUpgrade)
+                const idx = loadCustomSyncIndex(customDirForUpgrade, username)
                 const fp = path.join(customDirForUpgrade, oldExisting.filename)
                 if (fs.existsSync(fp)) fs.unlinkSync(fp)
+                if (oldExisting.lyricFilename) {
+                  const lrcFp = path.join(customDirForUpgrade, oldExisting.lyricFilename)
+                  if (fs.existsSync(lrcFp)) fs.unlinkSync(lrcFp)
+                }
                 for (const [k, v] of Array.from(idx.entries())) {
                   if (v.filename === oldExisting.filename) idx.delete(k)
                 }
-                saveCustomSyncIndex(customDirForUpgrade, idx)
+                saveCustomSyncIndex(customDirForUpgrade, idx, username)
               } else {
                 fileCache.removeCacheFile(oldExisting.filename, username, 'music', effectiveLoc)
               }
@@ -1434,6 +1519,245 @@ export const syncDownloadForAllUsers = async (signal?: AbortSignal): Promise<{
   }
 
   return { processedUsers, totalSuccess, totalAdded, totalDeleted, totalFail }
+}
+
+/**
+ * 实时按当前「歌单目录下应用自定义子目录模板」开关重组已同步歌单中的现有歌曲：
+ * - applyDirTemplate = true：自动移动至 `<歌单名>/<模板子目录>/歌曲`
+ * - applyDirTemplate = false：自动恢复平铺至 `<歌单名>/歌曲`
+ * 同时支持 root、data 与 custom 三种存储位置。
+ */
+export const reorganizeSyncDownloadFiles = async (
+  username: string,
+  applyDirTemplate: boolean,
+  options?: { renameFiles?: boolean },
+): Promise<{ moved: number; skipped: number; failed: number; storageLocation: string; message: string }> => {
+  const renameFiles = options?.renameFiles === true
+  const progress = getProgress(username)
+  if (progress.isRunning) {
+    throw new Error('同步下载任务正在运行中，请等待任务完成后再重组目录')
+  }
+
+  const syncData = getSyncDownloadData(username)
+  const effectiveLoc = getEffectiveCacheLocation(username)
+  const folderSet = new Set<string>()
+  const playlistsMap = syncData.playlists || {}
+  for (const pl of Object.values(playlistsMap) as any[]) {
+    const raw = String(pl?.subPath || pl?.folderName || pl?.name || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (raw) folderSet.add(raw)
+  }
+  const configuredIds = new Set<string>(Object.keys(playlistsMap))
+  if (configuredIds.size > 0) {
+    try {
+      const userSpace = getUserSpace(username)
+      const listData = await userSpace.listManage.getListData()
+      for (const l of (listData?.userList ?? [])) {
+        if (configuredIds.has(l.id)) {
+          const dirName = sanitizeDirName(l.name || l.id).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+          if (dirName) folderSet.add(dirName)
+        }
+      }
+    } catch (e) {
+      syncLog.warn('[同步下载] 重组目录时获取歌单列表失败:', e)
+    }
+  }
+  const playlistFolders = Array.from(folderSet).sort((a, b) => b.length - a.length)
+
+  if (!playlistFolders.length) {
+    return { moved: 0, skipped: 0, failed: 0, storageLocation: effectiveLoc, message: '暂无已配置的同步歌单目录' }
+  }
+
+  // 场景 1：自定义目录 (custom)
+  if (effectiveLoc === CACHE_LOCATION_CUSTOM) {
+    const customDir = getCustomSyncDir(username)
+    if (!customDir || !fs.existsSync(customDir)) {
+      return { moved: 0, skipped: 0, failed: 0, storageLocation: effectiveLoc, message: '自定义目录不存在或未配置' }
+    }
+    const customIndex = loadCustomSyncIndex(customDir, username)
+    let moved = 0
+    let skipped = 0
+    let failed = 0
+    let indexDirty = false
+
+    const cleanEmptyInnerDirs = (filePath: string, stopDir: string) => {
+      try {
+        const resolvedStop = path.resolve(stopDir)
+        let cur = path.dirname(path.resolve(filePath))
+        while (cur !== resolvedStop && cur.startsWith(resolvedStop + path.sep)) {
+          if (fs.existsSync(cur) && fs.readdirSync(cur).length === 0) {
+            fs.rmdirSync(cur)
+            cur = path.dirname(cur)
+          } else {
+            break
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
+    const moveCrossDeviceSafe = (src: string, dst: string) => {
+      fs.mkdirSync(path.dirname(dst), { recursive: true })
+      try {
+        fs.renameSync(src, dst)
+      } catch (e: any) {
+        if (e?.code === 'EXDEV') {
+          fs.copyFileSync(src, dst)
+          fs.unlinkSync(src)
+        } else {
+          throw e
+        }
+      }
+    }
+
+    for (const [oldRelKey, item] of Array.from(customIndex.entries())) {
+      const oldRel = String(item.filename || oldRelKey || '').replace(/\\/g, '/')
+      if (!oldRel) continue
+      const oldSubPath = (
+        item.subPath ||
+        (oldRel.includes('/') ? oldRel.slice(0, oldRel.lastIndexOf('/')) : '')
+      ).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+      if (!oldSubPath) continue
+
+      const matchedPlaylist = playlistFolders.find(pf => oldSubPath === pf || oldSubPath.startsWith(pf + '/'))
+      if (!matchedPlaylist) continue
+
+      const oldFullPath = path.resolve(customDir, oldRel)
+      if (!fs.existsSync(oldFullPath)) continue
+
+      const songInfo = {
+        id: item.id,
+        songmid: item.songmid || item.id,
+        name: item.name,
+        singer: item.singer,
+        source: item.source,
+        sourceName: item.sourceName,
+        quality: item.quality,
+        albumName: item.album,
+        albumId: item.albumId,
+        albumArtist: (item as any).albumArtist,
+        year: (item as any).year,
+        genre: (item as any).genre,
+        language: (item as any).language,
+        company: (item as any).company,
+        track: (item as any).track,
+        disc: (item as any).disc,
+        img: item.img,
+        interval: item.interval,
+        bitrate: item.bitrate,
+        sampleRate: item.sampleRate,
+        bitDepth: item.bitDepth,
+        ext: item.ext,
+      }
+      const itemInspection = {
+        bitrate: item.bitrate,
+        sampleRate: item.sampleRate,
+        bitDepth: item.bitDepth,
+        extension: item.ext,
+        audioContainer: item.audioContainer,
+      }
+
+      let targetSubPath = matchedPlaylist
+      if (applyDirTemplate) {
+        const innerSub = fileCache.getSubPath(songInfo, item.quality, true, username, undefined, itemInspection)
+        targetSubPath = innerSub ? `${matchedPlaylist}/${innerSub}` : matchedPlaylist
+      }
+
+      const origBase = path.posix.basename(oldRel)
+      const audioExt = path.posix.extname(origBase)
+      const origStem = audioExt ? origBase.slice(0, -audioExt.length) : origBase
+      let targetStem = origStem
+      if (renameFiles) {
+        const rendered = fileCache.getFileName(songInfo, item.quality, true, username, undefined, {
+          subPath: targetSubPath,
+          inspection: itemInspection,
+        })
+        if (rendered) targetStem = rendered
+      }
+      let newRel = `${targetSubPath}/${targetStem}${audioExt}`
+      let newFullPath = path.resolve(customDir, newRel)
+
+      if (newRel === oldRel) {
+        skipped++
+        continue
+      }
+
+      if (fs.existsSync(newFullPath)) {
+        const safeId = fileCache.sanitizePathSegment(item.id || item.songmid || 'copy', 48) || 'copy'
+        let candStem = `${targetStem} (${safeId})`
+        newRel = `${targetSubPath}/${candStem}${audioExt}`
+        newFullPath = path.resolve(customDir, newRel)
+        let counter = 2
+        while (fs.existsSync(newFullPath) && counter <= 99) {
+          candStem = `${origStem} (${safeId}_${counter})`
+          newRel = `${targetSubPath}/${candStem}${audioExt}`
+          newFullPath = path.resolve(customDir, newRel)
+          counter++
+        }
+        if (fs.existsSync(newFullPath)) {
+          failed++
+          continue
+        }
+      }
+
+      try {
+        const playlistStopDir = path.resolve(customDir, matchedPlaylist)
+        moveCrossDeviceSafe(oldFullPath, newFullPath)
+
+        // 同步移动关联或同名 .lrc
+        const targetLrcRel = `${newRel.slice(0, newRel.length - audioExt.length)}.lrc`
+        const targetLrcPath = path.resolve(customDir, targetLrcRel)
+        let srcLrcPath: string | null = null
+        if (item.lyricFilename) {
+          const cand = path.resolve(customDir, item.lyricFilename)
+          if (fs.existsSync(cand)) srcLrcPath = cand
+        }
+        if (!srcLrcPath) {
+          const sib = oldFullPath.slice(0, oldFullPath.length - audioExt.length) + '.lrc'
+          if (fs.existsSync(sib)) srcLrcPath = sib
+        }
+        if (srcLrcPath && srcLrcPath !== targetLrcPath) {
+          if (fs.existsSync(targetLrcPath)) {
+            try { fs.unlinkSync(targetLrcPath) } catch { }
+          }
+          moveCrossDeviceSafe(srcLrcPath, targetLrcPath)
+          item.lyricFilename = targetLrcRel
+          item.hasLyric = true
+          cleanEmptyInnerDirs(srcLrcPath, playlistStopDir)
+        }
+
+        cleanEmptyInnerDirs(oldFullPath, playlistStopDir)
+        customIndex.delete(oldRelKey)
+        item.filename = newRel
+        item.subPath = targetSubPath
+        customIndex.set(newRel, item)
+        indexDirty = true
+        moved++
+      } catch (e) {
+        console.error(`[SyncDownload] 自定义目录歌单重组失败 (${oldRel}):`, e)
+        failed++
+      }
+    }
+
+    if (indexDirty) {
+      saveCustomSyncIndex(customDir, customIndex, username)
+    }
+    const actionLabel = applyDirTemplate ? '已按子目录模板整理' : '已恢复平铺至歌单根目录'
+    return {
+      moved,
+      skipped,
+      failed,
+      storageLocation: effectiveLoc,
+      message: `${actionLabel}：移动 ${moved} 首，无需变更 ${skipped} 首${failed ? `，失败 ${failed} 首` : ''}`,
+    }
+  }
+
+  // 场景 2：root / data 内置 music/ 目录
+  const res = await fileCache.reorganizeSyncPlaylistFiles(username, effectiveLoc, playlistFolders, applyDirTemplate, { renameFiles })
+  const actionLabel = applyDirTemplate ? '已按子目录模板整理' : '已恢复平铺至歌单根目录'
+  return {
+    ...res,
+    storageLocation: effectiveLoc,
+    message: `${actionLabel}：移动 ${res.moved} 首，无需变更 ${res.skipped} 首${res.failed ? `，失败 ${res.failed} 首` : ''}`,
+  }
 }
 
 /**

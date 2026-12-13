@@ -42,7 +42,7 @@ export const normalizeCastTarget = async (input: string): Promise<string> => {
     return '/api/music/download?' + new URLSearchParams({ url: url.href, inline: '1' })
   }
   const url = new URL(input, 'https://local.invalid')
-  const allowed = url.pathname.startsWith('/api/music/cache/file/') ||
+  const allowed = url.pathname === '/api/music/cache/file' || url.pathname.startsWith('/api/music/cache/file/') ||
     url.pathname === '/api/music/custom/file' || url.pathname.startsWith('/api/music/custom/file/') ||
     url.pathname === '/api/music/cache/cover' || url.pathname === '/api/music/custom/cover'
   if (url.pathname === '/api/music/download') {

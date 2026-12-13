@@ -154,6 +154,7 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/user/sync-download/pause` | — |
 | GET | `/api/user/sync-download/progress` | — |
 | POST | `/api/user/sync-download/migrate-storage` | — |
+| POST | `/api/user/sync-download/reorganize` | `applyDirTemplate` |
 
 ## user/settings
 
@@ -218,7 +219,13 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/music/cache/categorize` | — |
 | POST | `/api/music/cache/subdirs/rename` | — |
 | POST | `/api/music/cache/subdirs/delete` | — |
-| POST | `/api/music/cache/rename` | — |
+| POST | `/api/music/cache/rename` | `dryRun`, `renameFiles`, `applyDirTemplate`, `preserveManualSubPath`, `conflictStrategy` |
+| GET | `/api/music/naming-presets` | — |
+| POST | `/api/music/naming-presets` | `name`, `type`, `template` |
+| DELETE | `/api/music/naming-presets` | `id` |
+| GET | `/api/music/naming-platform-templates` | — |
+| PUT | `/api/music/naming-platform-templates` | `platformTemplates` |
+| GET | `/api/music/naming-preview-samples` | — |
 | GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality`, `includeOpenlist`, `openlistOnly` |
 | POST | `/api/music/cache/select` | `songs` (1–8 playback identities), `quality`, `exactQuality`, `allowCrossSource`, `excludeFiles` (up to 8); completed local files only |
 | GET | `/api/music/cache/queue` | — |

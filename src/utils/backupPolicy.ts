@@ -46,12 +46,16 @@ export function getBackupTypes(destination: BackupDestination, config: Record<st
   return BACKUP_TYPES.filter(type => !(destination === 'webdav' && type === 'music' && config['webdav.excludeMusic']))
 }
 
+const RESERVED_DIR_SEGMENT = /^(runtime|cache|logs|tmp|backups|test-evidence)$/i
+
 export function backupType(relative: string): BackupType | null {
   const rel = relative.replace(/\\/g, '/')
   const segments = rel.split('/')
   if (!rel || path.posix.isAbsolute(rel) || segments.some(s => !s || s === '.' || s === '..' || s.includes(':') || s.includes('\0'))) return null
   const lower = rel.toLowerCase()
-  if (segments.some(s => s.startsWith('.') || /^(runtime|cache|logs|tmp|backups)$/i.test(s))) return null
+  const isMusicUserSubpath = segments.length >= 3 && segments[0].toLowerCase() === 'music'
+  const checkedSegments = isMusicUserSubpath ? segments.slice(0, 2) : segments
+  if (checkedSegments.some(s => s.startsWith('.') || RESERVED_DIR_SEGMENT.test(s))) return null
   if (/^users\/[^/]+\/music\//i.test(rel)) return null
   if (/\.(tmp|oltmp|part|log|lock|db|sqlite)(-(wal|shm))?$/i.test(rel) || /(^|\/)temp-|(^|\/)lx-sync-backup-/.test(lower)) return null
   if (lower.startsWith('music/')) return 'music'
@@ -97,7 +101,8 @@ export function scanBackupFiles(context: BackupContext, types: readonly BackupTy
       const rel = prefix + entry.name
       const local = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        if (!entry.name.startsWith('.') && !/^(runtime|cache|logs|tmp|backups|test-evidence)$/i.test(entry.name)) walk(local, rel + '/')
+        const insideUserMusic = /^music\/[^/]+\//i.test(prefix)
+        if (insideUserMusic || (!entry.name.startsWith('.') && !RESERVED_DIR_SEGMENT.test(entry.name))) walk(local, rel + '/')
       } else if (entry.isFile()) {
         const type = backupType(rel)
         if (type && types.includes(type)) files.set(rel, local)

@@ -37,6 +37,8 @@ interface SyncLog {
     message?: string
 }
 
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+
 const normalizeRemotePath = (p?: string, defaultPath: string = ''): string => {
     let str = (p || '').trim()
     if (!str) str = defaultPath
@@ -71,6 +73,10 @@ class WebDAVSync extends EventEmitter {
     private client: any = null
     private initPromise: Promise<boolean> | null = null
     private ensuredDirs: Set<string> = new Set()
+    private inFlightDirs: Map<string, Promise<void>> = new Map()
+    private taskQueue: Promise<void> = Promise.resolve()
+    private pendingTasks = 0
+    private pendingChangedSyncPromise: Promise<void> | null = null
 
     constructor(config: WebDAVConfig, dataPath: string) {
         super()
@@ -105,7 +111,17 @@ class WebDAVSync extends EventEmitter {
             lastError: this.syncLogs.find(log => log.status === 'error') || null }
     }
 
-    get isBusy() { return this.syncing || this.restoring }
+    get isBusy() { return this.syncing || this.restoring || this.pendingTasks > 0 }
+
+    private enqueueTask<T>(_name: string, fn: () => Promise<T>): Promise<T> {
+        this.pendingTasks++
+        const run = this.taskQueue.then(async () => await fn())
+        this.taskQueue = run.then(
+            () => { this.pendingTasks = Math.max(0, this.pendingTasks - 1) },
+            () => { this.pendingTasks = Math.max(0, this.pendingTasks - 1) },
+        )
+        return run
+    }
 
     async initClient(force = false): Promise<boolean> {
         if (!this.isConfigured()) return false
@@ -209,7 +225,7 @@ class WebDAVSync extends EventEmitter {
     }
     private recoveryContext(): RecoveryContext { return { ...this.context(), client: this.client, types: this.selectedTypes(), syncPath: this.syncPath, backupPath: this.backupPath, identity: this.identity(true) } }
     async previewRestore(options: WebdavRestoreOptions = {}) {
-        if (this.syncing || this.restoring) throw new Error('WebDAV 正在备份或恢复')
+        if (this.isBusy) throw new Error('WebDAV 正在备份或恢复')
         this.restoring = true
         try {
             if (!this.client) await this.initClient()
@@ -220,7 +236,7 @@ class WebDAVSync extends EventEmitter {
     discardRestorePreview(token: string) { this.recovery.discard(token) }
     async restorePlanned(token: string, startup = false): Promise<boolean> { return this.performRestore({}, undefined, token, startup) }
     private async performRestore(options: WebdavRestoreOptions = {}, localZip?: string, token?: string, startup = false): Promise<boolean> {
-        if (this.restoring || this.syncing) throw new Error('WebDAV 正在备份或恢复，请稍后重试')
+        if (this.isBusy) throw new Error('WebDAV 正在备份或恢复，请稍后重试')
         this.restoring = true
         this.lastRestoreResult = undefined
         let release: (() => void) | undefined
@@ -238,7 +254,7 @@ class WebDAVSync extends EventEmitter {
             const result = await this.recovery.execute(context, token)
             this.lastRestoreResult = result
             if (result.errors.length) throw new Error(result.errors.join('；'))
-            this.filesHash.clear(); this.backupHash.clear(); this.publishedManifest = ''; this.saveState()
+            this.filesHash.clear(); this.backupHash.clear(); this.remoteVersions = {}; this.publishedManifest = ''; this.saveState()
             this.emit('progress', { type: 'restore', status: 'finish', message: '恢复完成，已保留恢复前副本；请重启服务完整加载数据' })
             this.addLog({ timestamp: Date.now(), type: 'restore', file: options.targetFilename || 'selected data', status: 'success' })
             succeeded = true
@@ -278,26 +294,111 @@ class WebDAVSync extends EventEmitter {
         return files
     }
 
-    private async getChangedFiles(): Promise<{ changed: string[], deleted: string[] }> {
-        const currentFiles = await this.scanFiles()
-        const changed: string[] = []
-        const deleted: string[] = []
+    private getMoveNamespace(relativePath: string): string | null {
+        const rel = relativePath.replace(/\\/g, '/')
+        const type = backupType(rel)
+        if (!type) return null
+        const musicMatch = rel.match(/^music\/([^/]+)\//i)
+        if (musicMatch) return `${type}:music/${musicMatch[1]}`
+        const usersMatch = rel.match(/^users\/([^/]+)\//i)
+        if (usersMatch) return `${type}:users/${usersMatch[1]}`
+        const snapMatch = rel.match(/^_snapshots\/([^/]+)\//i)
+        if (snapMatch) return `${type}:_snapshots/${snapMatch[1]}`
+        return `${type}:global`
+    }
 
-        // 检查新增和修改的文件
-        for (const [file, hash] of currentFiles) {
-            if (!this.filesHash.has(file) || this.filesHash.get(file) !== hash) {
-                changed.push(file)
+    private detectMoves(
+        addedFiles: Map<string, { hash: string; size: number }>,
+        deletedFiles: Map<string, string>,
+    ): {
+        moved: Array<{ from: string; to: string; hash: string }>
+        remainingAdded: string[]
+        remainingDeleted: string[]
+    } {
+        const addedByKey = new Map<string, string[]>()
+        const deletedByKey = new Map<string, string[]>()
+
+        for (const [file, info] of addedFiles) {
+            if (info.size <= 0 || !info.hash || info.hash === EMPTY_SHA256) continue
+            const ns = this.getMoveNamespace(file)
+            if (!ns) continue
+            const key = `${ns}\0${info.hash}`
+            const list = addedByKey.get(key)
+            if (list) list.push(file)
+            else addedByKey.set(key, [file])
+        }
+
+        for (const [file, hash] of deletedFiles) {
+            if (!hash || hash === EMPTY_SHA256) continue
+            const ns = this.getMoveNamespace(file)
+            if (!ns) continue
+            const key = `${ns}\0${hash}`
+            const list = deletedByKey.get(key)
+            if (list) list.push(file)
+            else deletedByKey.set(key, [file])
+        }
+
+        const moved: Array<{ from: string; to: string; hash: string }> = []
+        const matchedAdded = new Set<string>()
+        const matchedDeleted = new Set<string>()
+
+        for (const [key, addedList] of addedByKey) {
+            if (addedList.length !== 1) continue
+            const deletedList = deletedByKey.get(key)
+            if (!deletedList || deletedList.length !== 1) continue
+            const from = deletedList[0]
+            const to = addedList[0]
+            if (from === to) continue
+            const hash = addedFiles.get(to)!.hash
+            moved.push({ from, to, hash })
+            matchedAdded.add(to)
+            matchedDeleted.add(from)
+        }
+
+        const remainingAdded = [...addedFiles.keys()].filter(f => !matchedAdded.has(f))
+        const remainingDeleted = [...deletedFiles.keys()].filter(f => !matchedDeleted.has(f))
+        return { moved, remainingAdded, remainingDeleted }
+    }
+
+    private async getChangedFiles(currentFiles?: Map<string, string>, baseline?: Map<string, string>): Promise<{
+        added: string[]
+        modified: string[]
+        changed: string[]
+        deleted: string[]
+        moved: Array<{ from: string; to: string; hash: string }>
+    }> {
+        const files = currentFiles ?? await this.scanFiles()
+        const prevMap = baseline ?? this.filesHash
+        const addedMap = new Map<string, { hash: string; size: number }>()
+        const modified: string[] = []
+        const deletedMap = new Map<string, string>()
+
+        // 分离新增与修改的文件
+        for (const [file, hash] of files) {
+            if (!prevMap.has(file)) {
+                let size = 0
+                try { size = fs.statSync(this.localPath(file)).size } catch { size = 0 }
+                addedMap.set(file, { hash, size })
+            } else if (prevMap.get(file) !== hash) {
+                modified.push(file)
             }
         }
 
         // 检查已删除的文件
-        for (const [file] of this.filesHash) {
-            if (!currentFiles.has(file)) {
-                deleted.push(file)
+        for (const [file, oldHash] of prevMap) {
+            if (!files.has(file)) {
+                deletedMap.set(file, oldHash)
             }
         }
 
-        return { changed, deleted }
+        const { moved, remainingAdded, remainingDeleted } = this.detectMoves(addedMap, deletedMap)
+        return {
+            added: remainingAdded,
+            modified,
+            changed: [...remainingAdded, ...modified],
+            deleted: remainingDeleted,
+            moved,
+        }
     }
 
     private getRelativeRemotePath(remoteFilename: string): string {
@@ -334,9 +435,21 @@ class WebDAVSync extends EventEmitter {
         return results
     }
 
+    private invalidateRemoteDirCache(remoteDirPath: string) {
+        const normalizedDir = remoteDirPath.replace(/\\/g, '/').replace(/\/+$/, '')
+        if (!normalizedDir || normalizedDir === '/') return
+        const segments = normalizedDir.split('/').filter(Boolean)
+        let cur = ''
+        for (const seg of segments) {
+            cur += '/' + seg
+            this.ensuredDirs.delete(cur)
+        }
+    }
+
     /**
      * 逐级安全确保远程目录存在（严格遵循 POSIX 路径与 WebDAV 规约）
-     * 自动捕获 405 (MKCOL Method Not Allowed, 目录已存在)、409 (Conflict)、301 等并容错处理
+     * 自动捕获 405 (MKCOL Method Not Allowed, 目录已存在)、409 (Conflict) 并容错处理；
+     * 其他错误绝不污染 ensuredDirs，同时对并发 MKCOL 同目录做去重。
      */
     async ensureRemoteDir(remoteDirPath: string): Promise<boolean> {
         if (!this.client) await this.initClient()
@@ -354,21 +467,38 @@ class WebDAVSync extends EventEmitter {
             cur += '/' + seg
             if (this.ensuredDirs.has(cur)) continue
 
-            try {
-                // 部分 WebDAV 服务器调用 createDirectory 时若目录已存在会报 405
-                await this.client.createDirectory(cur, { recursive: false })
-            } catch (err: any) {
-                const msg = String(err?.message || '')
-                const status = err?.status || err?.response?.status
-                // 405 (Method Not Allowed), 301, 409 (Conflict) 均表示目录已存在或无需再建
-                if (status === 405 || status === 409 || msg.includes('405') || msg.includes('exists')) {
-                    // benign - directory already exists
-                } else {
-                    // 其他错误打印提示但继续允许尝试后续操作
-                    // console.warn(`[WebDAV] ensureRemoteDir warning for ${cur}:`, msg)
-                }
+            let pending = this.inFlightDirs.get(cur)
+            if (!pending) {
+                const dirToCreate = cur
+                pending = (async () => {
+                    try {
+                        // 部分 WebDAV 服务器调用 createDirectory 时若目录已存在会报 405/409
+                        await this.client.createDirectory(dirToCreate, { recursive: false })
+                        this.ensuredDirs.add(dirToCreate)
+                    } catch (err: any) {
+                        const msg = String(err?.message || '')
+                        const status = Number(err?.status || err?.response?.status)
+                        // 405 (Method Not Allowed), 409 (Conflict) 表示目录已存在
+                        if (status === 405 || status === 409 || msg.includes('405') || msg.includes('exists')) {
+                            this.ensuredDirs.add(dirToCreate)
+                        } else {
+                            throw err
+                        }
+                    }
+                })().finally(() => {
+                    if (this.inFlightDirs.get(dirToCreate) === pending) {
+                        this.inFlightDirs.delete(dirToCreate)
+                    }
+                })
+                this.inFlightDirs.set(dirToCreate, pending)
             }
-            this.ensuredDirs.add(cur)
+
+            try {
+                await pending
+            } catch (err: any) {
+                console.warn(`[WebDAV] ensureRemoteDir failed for ${cur}:`, err?.message || err)
+                return false
+            }
         }
 
         return true
@@ -397,7 +527,7 @@ class WebDAVSync extends EventEmitter {
         }
     }
 
-    async uploadFile(relativePath: string): Promise<boolean> {
+    private async uploadFileInternal(relativePath: string): Promise<boolean> {
         if (isCloudRestoreRunning() || this.shouldIgnore(relativePath)) return false
         if (!this.client) await this.initClient()
         if (!this.client) return false
@@ -412,14 +542,23 @@ class WebDAVSync extends EventEmitter {
                 this.addLog({ timestamp: Date.now(), type: 'upload', file: relativePath, status: 'success' })
                 return true
             } catch (error: any) {
-                if (attempt < 3) { this.ensuredDirs.delete(path.posix.dirname(remote)); await new Promise(resolve => setTimeout(resolve, attempt * 600)); continue }
+                this.invalidateRemoteDirCache(path.posix.dirname(remote))
+                if (attempt < 3) { await new Promise(resolve => setTimeout(resolve, attempt * 600)); continue }
                 this.addLog({ timestamp: Date.now(), type: 'upload', file: relativePath, status: 'error', message: error.message })
             }
         }
         return false
     }
 
-    async downloadFile(relativePath: string, rawRemotePath?: string): Promise<boolean> {
+    async uploadFile(relativePath: string): Promise<boolean> {
+        if (this.restoring || isCloudRestoreRunning() || this.shouldIgnore(relativePath)) return false
+        return this.enqueueTask('uploadFile', async () => {
+            if (this.restoring || isCloudRestoreRunning()) return false
+            return this.uploadFileInternal(relativePath)
+        })
+    }
+
+    private async downloadFileInternal(relativePath: string, rawRemotePath?: string): Promise<boolean> {
         if (this.shouldIgnore(relativePath)) return false
         try {
             if (!this.client) await this.initClient()
@@ -437,7 +576,12 @@ class WebDAVSync extends EventEmitter {
         } catch (error: any) { this.addLog({ timestamp: Date.now(), type: 'download', file: relativePath, status: 'error', message: error.message }); return false }
     }
 
-    async createBackup(): Promise<string | null> {
+    async downloadFile(relativePath: string, rawRemotePath?: string): Promise<boolean> {
+        if (this.shouldIgnore(relativePath)) return false
+        return this.enqueueTask('downloadFile', () => this.downloadFileInternal(relativePath, rawRemotePath))
+    }
+
+    private async createBackupWithSnapshot(): Promise<{ zipName: string; snapshot: Map<string, string> } | null> {
         if (isCloudRestoreRunning()) return null
         const releaseBackup = beginCloudBackup()
         const id = crypto.randomUUID(), zipName = 'lx-sync-backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + id.slice(0, 8) + '.zip'
@@ -461,164 +605,218 @@ class WebDAVSync extends EventEmitter {
             archive.append(JSON.stringify({ schema: 1, files: manifest }), { name: webdavManifestName })
             await Promise.all([archive.finalize(), output])
             this.lastArchiveSnapshot = files
-            return zipName
+            return { zipName, snapshot: files }
         } catch (error: any) {
             fs.rmSync(zipPath, { force: true }); this.emit('progress', { type: 'backup', status: 'error', message: error.message }); return null
         } finally { fs.rmSync(stage, { recursive: true, force: true }); releaseBackup() }
     }
 
+    async createBackup(): Promise<string | null> {
+        const created = await this.createBackupWithSnapshot()
+        return created ? created.zipName : null
+    }
+
     async uploadBackup(force = false): Promise<boolean> {
-        if (this.syncing || this.restoring || isCloudRestoreRunning()) return false
-        const releaseBackup = beginCloudBackup()
-        this.syncing = true
-        if (!this.client) await this.initClient()
-        if (!this.client) { this.syncing = false; releaseBackup(); return false }
-
-        let zipPath: string | null = null
-        try {
-            // 检查是否有文件变化
-            if (!force) {
-                const current = await this.scanFiles()
-                const unchanged = current.size === this.backupHash.size && [...current].every(([file, hash]) => this.backupHash.get(file) === hash)
-                if (unchanged && (await this.getBackupList()).length > 0) {
-                    console.log('No changes detected, skipping backup')
-                    return true
-                }
-            }
-
-            this.emit('progress', { type: 'backup', status: 'preparing', message: '正在创建备份...' })
-
-            const zipName = await this.createBackup()
-            if (!zipName) return false
-
-            zipPath = path.join(this.dataPath, zipName)
-            const stat = fs.statSync(zipPath)
-            const remotePath = `${this.backupPath}/${zipName}`
-
-            // 高性能流式上传：增大缓冲区至 1MB (1024 * 1024)，减少操作系统 I/O 切换与背压调度
-            await this.ensureRemoteDir(path.posix.dirname(remotePath))
-            await uploadWebdavFile(this.client, zipPath, remotePath, stat.size, current => this.emit('progress', { type: 'backup', status: 'uploading', file: zipName, current, total: stat.size }))
-
-            this.emit('progress', {
-                type: 'backup',
-                status: 'success',
-                file: zipName,
-                total: stat.size,
-                current: stat.size
-            })
-
-            this.addLog({
-                timestamp: Date.now(),
-                type: 'backup',
-                file: zipName,
-                status: 'success',
-            })
-
-            this.backupHash = new Map(this.lastArchiveSnapshot)
-            this.saveState()
-
-            // 成功上传后按配置清理历史 ZIP，始终保留最新一份
+        if (this.restoring || isCloudRestoreRunning()) return false
+        return this.enqueueTask('uploadBackup', async () => {
+            if (this.restoring || isCloudRestoreRunning()) return false
+            const releaseBackup = beginCloudBackup()
+            this.syncing = true
+            let zipPath: string | null = null
             try {
-                await this.cleanOldBackups()
-            } catch (e) {
-                console.error('Failed to clean old remote backups:', e)
-            }
+                if (!this.client) await this.initClient()
+                if (!this.client) return false
 
-            return true
-        } catch (err: any) {
-            this.emit('progress', { type: 'backup', status: 'error', error: err.message })
-            this.addLog({
-                timestamp: Date.now(),
-                type: 'backup',
-                file: 'backup',
-                status: 'error',
-                message: err.message,
-            })
-            return false
-        } finally {
-            this.syncing = false
-            releaseBackup()
-            // 确保无论上传成功还是失败，总是及时清理本地临时 zip 文件
-            if (zipPath && fs.existsSync(zipPath)) {
+                // 检查是否有文件变化
+                if (!force) {
+                    const current = await this.scanFiles()
+                    const unchanged = current.size === this.backupHash.size && [...current].every(([file, hash]) => this.backupHash.get(file) === hash)
+                    if (unchanged && (await this.getBackupList()).length > 0) {
+                        console.log('No changes detected, skipping backup')
+                        return true
+                    }
+                }
+
+                this.emit('progress', { type: 'backup', status: 'preparing', message: '正在创建备份...' })
+
+                const created = await this.createBackupWithSnapshot()
+                if (!created) return false
+
+                const { zipName, snapshot } = created
+                zipPath = path.join(this.dataPath, zipName)
+                const stat = fs.statSync(zipPath)
+                const remotePath = `${this.backupPath}/${zipName}`
+
+                // 高性能流式上传：增大缓冲区至 1MB (1024 * 1024)，减少操作系统 I/O 切换与背压调度
+                await this.ensureRemoteDir(path.posix.dirname(remotePath))
+                await uploadWebdavFile(this.client, zipPath, remotePath, stat.size, current => this.emit('progress', { type: 'backup', status: 'uploading', file: zipName, current, total: stat.size }))
+
+                this.emit('progress', {
+                    type: 'backup',
+                    status: 'success',
+                    file: zipName,
+                    total: stat.size,
+                    current: stat.size
+                })
+
+                this.addLog({
+                    timestamp: Date.now(),
+                    type: 'backup',
+                    file: zipName,
+                    status: 'success',
+                })
+
+                this.backupHash = new Map(snapshot)
+                this.saveState()
+
+                // 成功上传后按配置清理历史 ZIP，始终保留最新一份
                 try {
-                    fs.unlinkSync(zipPath)
+                    await this.cleanOldBackups()
                 } catch (e) {
-                    console.error('Failed to cleanup local backup zip:', e)
+                    console.error('Failed to clean old remote backups:', e)
+                }
+
+                return true
+            } catch (err: any) {
+                this.emit('progress', { type: 'backup', status: 'error', error: err.message })
+                this.addLog({
+                    timestamp: Date.now(),
+                    type: 'backup',
+                    file: 'backup',
+                    status: 'error',
+                    message: err.message,
+                })
+                return false
+            } finally {
+                this.syncing = false
+                releaseBackup()
+                // 确保无论上传成功还是失败，总是及时清理本地临时 zip 文件
+                if (zipPath && fs.existsSync(zipPath)) {
+                    try {
+                        fs.unlinkSync(zipPath)
+                    } catch (e) {
+                        console.error('Failed to cleanup local backup zip:', e)
+                    }
                 }
             }
-        }
+        })
     }
 
     async syncAllFiles(): Promise<boolean> {
-        if (this.syncing || this.restoring || isCloudRestoreRunning()) return false
-        const releaseBackup = beginCloudBackup()
-        this.syncing = true
-        if (!this.client) await this.initClient()
-        if (!this.client) {
-            this.syncing = false
-            releaseBackup()
-            this.emit('progress', { type: 'sync', status: 'error', message: 'WebDAV 客户端未初始化' })
-            return false
-        }
+        if (this.restoring || isCloudRestoreRunning()) return false
+        return this.enqueueTask('syncAllFiles', async () => {
+            if (this.restoring || isCloudRestoreRunning()) return false
+            const releaseBackup = beginCloudBackup()
+            this.syncing = true
+            let total = 0
+            let successCount = 0
+            let failCount = 0
+            let clientReady = false
 
-        let total = 0
-        let successCount = 0
-        let failCount = 0
+            try {
+                if (!this.client) await this.initClient()
+                if (!this.client) {
+                    this.emit('progress', { type: 'sync', status: 'error', message: 'WebDAV 客户端未初始化' })
+                    return false
+                }
+                clientReady = true
 
-        try {
-            await this.loadRemoteManifest()
-            const files = await this.scanFiles()
-            const fileList = Array.from(files.keys())
-            let count = 0
-            total = fileList.length
+                await this.loadRemoteManifest()
+                const files = await this.scanFiles()
+                const fileList = Array.from(files.keys())
+                let count = 0
+                total = fileList.length
 
-            if (total === 0) {
-                this.emit('progress', { type: 'sync', status: 'finish', total: 0, message: '没有检测到需要同步的数据文件' })
-                return true
-            }
+                if (total === 0) {
+                    return true
+                }
 
-            this.emit('progress', { type: 'sync', status: 'start', total })
+                this.emit('progress', { type: 'sync', status: 'start', total })
 
-            // 适度并发（4 连接），兼顾吞吐量同时防止 WebDAV 服务端 423 Locked 冲突
-            await this.runConcurrent(fileList, 4, async (file) => {
-                const ok = await this.uploadFile(file)
-                count++
-                if (ok) successCount++
-                else failCount++
+                // 构建基线用于自动识别移动（优先使用 filesHash，补充 remoteVersions 中已选类型条目）
+                const moveBaseline = new Map<string, string>(this.filesHash)
+                for (const [rel, ver] of Object.entries(this.remoteVersions)) {
+                    if (!moveBaseline.has(rel) && ver?.hash && !this.shouldIgnore(rel)) {
+                        moveBaseline.set(rel, ver.hash)
+                    }
+                }
+                const { moved } = await this.getChangedFiles(files, moveBaseline)
+                const handledTargets = new Set<string>()
 
-                this.emit('progress', {
-                    type: 'sync',
-                    status: 'processing',
-                    current: count,
-                    total,
-                    file
+                if (moved.length > 0) {
+                    await this.runConcurrent(moved, 4, async (move) => {
+                        const outcome = await this.moveRemoteFileInternal(move.from, move.to)
+                        handledTargets.add(move.to)
+                        count++
+                        if (outcome === 'moved' || outcome === 'fallbackUploaded') successCount++
+                        else failCount++
+
+                        this.emit('progress', {
+                            type: 'sync',
+                            status: 'processing',
+                            current: count,
+                            total,
+                            file: move.to
+                        })
+                    })
+                }
+
+                const remainingFiles = fileList.filter(file => !handledTargets.has(file))
+                // 适度并发（4 连接），兼顾吞吐量同时防止 WebDAV 服务端 423 Locked 冲突
+                await this.runConcurrent(remainingFiles, 4, async (file) => {
+                    const currentHash = files.get(file)
+                    let ok: boolean
+                    if (currentHash && this.remoteVersions[file]?.hash === currentHash) {
+                        this.filesHash.set(file, currentHash)
+                        ok = true
+                    } else {
+                        ok = await this.uploadFileInternal(file)
+                    }
+                    count++
+                    if (ok) successCount++
+                    else failCount++
+
+                    this.emit('progress', {
+                        type: 'sync',
+                        status: 'processing',
+                        current: count,
+                        total,
+                        file
+                    })
                 })
-            })
 
-            await this.publishManifest()
-            if (failCount > 0) {
-                console.warn(`[WebDAV] Sync all files finished: ${successCount} succeeded, ${failCount} skipped/failed.`)
-            } else {
-                console.log(`[WebDAV] Sync all files finished successfully (${successCount} files).`)
+                this.saveState()
+                await this.publishManifest()
+                if (failCount > 0) {
+                    console.warn(`[WebDAV] Sync all files finished: ${successCount} succeeded, ${failCount} skipped/failed.`)
+                } else {
+                    console.log(`[WebDAV] Sync all files finished successfully (${successCount} files).`)
+                }
+                return failCount === 0
+            } catch (err: any) {
+                console.error('Sync all files failed:', err)
+                this.emit('progress', { type: 'sync', status: 'error', message: err.message || '同步失败' })
+                return false
+            } finally {
+                this.syncing = false
+                releaseBackup()
+                if (clientReady) {
+                    // 无论如何，在最后必须发射 finish，保证前端进度条绝对不悬挂！
+                    this.emit('progress', {
+                        type: 'sync',
+                        status: 'finish',
+                        total,
+                        successCount,
+                        failCount,
+                        message: total === 0
+                            ? '没有检测到需要同步的数据文件'
+                            : failCount > 0
+                                ? `同步完成: ${successCount} 个成功，${failCount} 个失败/跳过`
+                                : `全部 ${total} 个文件同步成功`
+                    })
+                }
             }
-            return failCount === 0
-        } catch (err: any) {
-            console.error('Sync all files failed:', err)
-            this.emit('progress', { type: 'sync', status: 'error', message: err.message || '同步失败' })
-            return false
-        } finally {
-            this.syncing = false
-            releaseBackup()
-            // 无论如何，在最后必须发射 finish 或 error，保证前端进度条绝对不悬挂！
-            this.emit('progress', {
-                type: 'sync',
-                status: 'finish',
-                total,
-                successCount,
-                failCount,
-                message: failCount > 0 ? `同步完成: ${successCount} 个成功，${failCount} 个失败/跳过` : `全部 ${total} 个文件同步成功`
-            })
-        }
+        })
     }
 
     private parseBackupTime(item: any): number {
@@ -696,7 +894,7 @@ class WebDAVSync extends EventEmitter {
         if (!this.client) return false
 
         try {
-            if (this.syncing || this.restoring || isCloudRestoreRunning()) throw new Error('正在备份或恢复，请稍后删除')
+            if (this.isBusy || isCloudRestoreRunning()) throw new Error('正在备份或恢复，请稍后删除')
             const remotePath = checkedBackupPath(this.backupPath, targetFilename)
             await this.client.deleteFile(remotePath)
             const basename = path.basename(remotePath)
@@ -730,24 +928,160 @@ class WebDAVSync extends EventEmitter {
         return this.lastRestoreResult.restored
     }
 
-    async syncChangedFiles(): Promise<void> {
-        if (this.syncing || this.restoring || isCloudRestoreRunning()) return
-        const releaseBackup = beginCloudBackup()
-        this.syncing = true
-        try {
-            if (!this.client) await this.initClient()
-            if (!this.client) throw new Error('WebDAV 客户端未初始化')
-            await this.loadRemoteManifest()
-            const { changed, deleted } = await this.getChangedFiles()
-            await this.runConcurrent(changed, 5, async file => {
-                await this.uploadFile(file)
-            })
-            for (const file of deleted) {
-                if (this.shouldIgnore(file)) { this.filesHash.delete(file); continue }
-                if (!this.config.mirrorDeletes || await this.deleteRemoteFile(file)) { this.filesHash.delete(file); if (this.config.mirrorDeletes) delete this.remoteVersions[file] }
+    private async moveRemoteFileInternal(oldRel: string, newRel: string): Promise<'moved' | 'fallbackUploaded' | 'failed'> {
+        const prevVersion = this.remoteVersions[oldRel]
+        const prevHash = this.filesHash.get(oldRel)
+        const oldRemotePath = `${this.syncPath}/${oldRel}`
+        const newRemotePath = `${this.syncPath}/${newRel}`
+        const targetParent = path.posix.dirname(newRemotePath)
+
+        if (!await this.ensureRemoteDir(targetParent)) {
+            this.invalidateRemoteDirCache(targetParent)
+            return 'failed'
+        }
+
+        const localNew = this.localPath(newRel)
+        const localExists = fs.existsSync(localNew)
+
+        let movedOk = false
+        if (typeof this.client.moveFile === 'function') {
+            try {
+                await this.client.moveFile(oldRemotePath, newRemotePath, { overwrite: true, signal: AbortSignal.timeout(60_000) })
+                movedOk = true
+            } catch {
+                movedOk = false
             }
-            this.saveState(); await this.publishManifest()
-        } finally { this.syncing = false; releaseBackup() }
+        }
+
+        if (movedOk) {
+            const newHash = localExists ? this.getFileHash(localNew) : (prevHash || prevVersion?.hash)
+            const newSize = localExists ? fs.statSync(localNew).size : prevVersion?.size
+            this.filesHash.delete(oldRel)
+            if (newHash) this.filesHash.set(newRel, newHash)
+            delete this.remoteVersions[oldRel]
+            if (newHash && Number.isSafeInteger(newSize)) {
+                this.remoteVersions[newRel] = { size: newSize as number, hash: newHash }
+            } else if (prevVersion) {
+                this.remoteVersions[newRel] = prevVersion
+            }
+            return 'moved'
+        }
+
+        if (!localExists) {
+            return 'failed'
+        }
+
+        let uploadedOk = await this.uploadFileInternal(newRel)
+        if (!uploadedOk) {
+            const input = fs.createReadStream(localNew)
+            try {
+                const version = backupFileVersion(localNew)
+                const hash = this.getFileHash(localNew)
+                const size = fs.statSync(localNew).size
+                const putRes = await this.client.putFileContents(newRemotePath, input, { overwrite: true, signal: AbortSignal.timeout(300_000) })
+                if (putRes === false) throw new Error('WebDAV 上传被拒绝')
+                if (backupFileVersion(localNew) !== version) throw new Error('上传期间本地文件发生变化')
+                this.filesHash.set(newRel, hash)
+                this.remoteVersions[newRel] = { size, hash }
+                uploadedOk = true
+            } catch {
+                uploadedOk = false
+            } finally {
+                input.destroy()
+            }
+        }
+
+        if (uploadedOk) {
+            await this.deleteRemoteFile(oldRel).catch(() => false)
+            this.filesHash.delete(oldRel)
+            delete this.remoteVersions[oldRel]
+            return 'fallbackUploaded'
+        }
+
+        return 'failed'
+    }
+
+    async syncChangedFiles(): Promise<void> {
+        if (this.restoring || isCloudRestoreRunning()) return
+        if (this.pendingChangedSyncPromise) return this.pendingChangedSyncPromise
+        const task = this.enqueueTask('syncChangedFiles', async () => {
+            if (this.restoring || isCloudRestoreRunning()) return
+            const releaseBackup = beginCloudBackup()
+            this.syncing = true
+            try {
+                if (!this.client) await this.initClient()
+                if (!this.client) throw new Error('WebDAV 客户端未初始化')
+                await this.loadRemoteManifest()
+                const { changed, deleted, moved } = await this.getChangedFiles()
+                if (moved.length > 0) {
+                    await this.runConcurrent(moved, 4, async move => {
+                        await this.moveRemoteFileInternal(move.from, move.to)
+                    })
+                }
+                await this.runConcurrent(changed, 5, async file => {
+                    await this.uploadFileInternal(file)
+                })
+                for (const file of deleted) {
+                    if (this.shouldIgnore(file)) { this.filesHash.delete(file); continue }
+                    if (!this.config.mirrorDeletes || await this.deleteRemoteFile(file)) { this.filesHash.delete(file); if (this.config.mirrorDeletes) delete this.remoteVersions[file] }
+                }
+                this.saveState(); await this.publishManifest()
+            } finally { this.syncing = false; releaseBackup() }
+        }).finally(() => {
+            if (this.pendingChangedSyncPromise === task) {
+                this.pendingChangedSyncPromise = null
+            }
+        })
+        this.pendingChangedSyncPromise = task
+        return task
+    }
+
+    /**
+     * 显式同步本地批量重命名/目录整理产生的文件移动，优先使用 WebDAV MOVE，
+     * 并在移动后强制清理旧路径的 remoteVersions / filesHash（即使 mirrorDeletes === false）。
+     */
+    async syncMovedFiles(moves: Array<{ oldRelative: string; newRelative: string }>): Promise<{ moved: number; fallbackUploaded: number; failed: number }> {
+        const empty = { moved: 0, fallbackUploaded: 0, failed: 0 }
+        if (!Array.isArray(moves) || moves.length === 0) return empty
+        if (!this.isConfigured() || this.restoring || isCloudRestoreRunning()) return empty
+
+        return this.enqueueTask('syncMovedFiles', async () => {
+            const result = { moved: 0, fallbackUploaded: 0, failed: 0 }
+            if (!this.isConfigured() || this.restoring || isCloudRestoreRunning()) return result
+
+            const releaseBackup = beginCloudBackup()
+            this.syncing = true
+            try {
+                if (!this.client) await this.initClient()
+                if (!this.client) return result
+
+                await this.loadRemoteManifest().catch(() => {})
+                for (const move of moves) {
+                    const oldRel = String(move?.oldRelative || '').replace(/\\/g, '/')
+                    const newRel = String(move?.newRelative || '').replace(/\\/g, '/')
+                    if (!oldRel || !newRel || oldRel === newRel) continue
+                    if (this.shouldIgnore(newRel)) continue
+
+                    const prevVersion = this.remoteVersions[oldRel]
+                    const prevHash = this.filesHash.get(oldRel)
+                    if (!prevVersion && !prevHash) continue
+
+                    const outcome = await this.moveRemoteFileInternal(oldRel, newRel)
+                    if (outcome === 'moved') result.moved++
+                    else if (outcome === 'fallbackUploaded') result.fallbackUploaded++
+                    else result.failed++
+                }
+
+                if (result.moved > 0 || result.fallbackUploaded > 0) {
+                    this.saveState()
+                    await this.publishManifest()
+                }
+                return result
+            } finally {
+                this.syncing = false
+                releaseBackup()
+            }
+        })
     }
 
     async restoreFromRemote(options: WebdavRestoreOptions & { startup?: boolean } = {}): Promise<boolean> { return this.performRestore(options, undefined, undefined, options.startup === true) }
@@ -867,7 +1201,7 @@ class WebDAVSync extends EventEmitter {
     }
 
     updateConfig(config: Partial<WebDAVConfig>) {
-        if (this.syncing || this.restoring) throw new Error('WebDAV 正在备份或恢复，不能切换配置')
+        if (this.isBusy) throw new Error('WebDAV 正在备份或恢复，不能切换配置')
         let changed = false
         if (config.retentionCount !== undefined) this.config.retentionCount = Math.max(1, Math.min(1000, Math.floor(config.retentionCount || 5)))
         if (config.retentionDays !== undefined) this.config.retentionDays = Math.max(0, Math.min(3650, Math.floor(config.retentionDays || 0)))
@@ -929,6 +1263,7 @@ class WebDAVSync extends EventEmitter {
             this.loadState()
             this.client = null
             this.ensuredDirs.clear()
+            this.inFlightDirs.clear()
             this.stopAutoSync()
             if (this.isConfigured()) {
                 void this.initClient(true).then(ok => {

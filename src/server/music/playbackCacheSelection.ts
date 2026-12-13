@@ -196,8 +196,8 @@ export async function selectPlaybackCache(input: unknown, username: string): Pro
       const stat = await fs.promises.stat(await resolveContainedPathAsync(directory, item.filename))
       if (!stat.isFile() || stat.size <= 0 || (item.size > 0 && stat.size < item.size)) return
       const url = folder === 'custom'
-        ? `/api/music/custom/file/${encodeURIComponent(item.filename)}?user=${encodeURIComponent(scope)}`
-        : `/api/music/cache/file/${encodeURIComponent(scope)}/${encodeURIComponent(item.filename)}?folder=${folder}`
+        ? `/api/music/custom/file?filename=${encodeURIComponent(item.filename)}&user=${encodeURIComponent(scope)}`
+        : `/api/music/cache/file?user=${encodeURIComponent(scope)}&filename=${encodeURIComponent(item.filename)}&folder=${folder}`
       return { exists: true, url, filename: item.filename, quality: item.quality, folder, memberIndex,
         ...(crossId ? { isCollision: true, interval: item.interval, collisionSource: item.source, collisionSongmid: item.songmid } : {}) }
     } catch { /* Missing/stale files are simply ineligible. */ }

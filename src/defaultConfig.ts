@@ -138,6 +138,9 @@ const config: LX.Config = {
   'singer.sourcePriority': ['tx', 'wy'], // 歌手信息源优先级
   'artist.maxFetchPages': 20, // 歌手歌曲最大抓取页数
   'cache.namingPattern': 'simple', // 缓存命名规则
+  'cache.customNamingTemplate': '{name} - {singer}', // 自定义文件命名模板（当 cache.namingPattern === 'custom' 时生效）
+  'cache.downloadDirTemplate': '', // 下载目录自定义子目录模板（如 {singer}/{albumName}，仅作用于下载目录 music/，留空不分子目录）
+  'cache.platformTemplates': {}, // 系统默认按音乐平台独立覆盖的命名与目录模板（如 { tx: { enabled: true, ... } }）
   'system.allowUnsafeVM': false, // 是否允许运行 VM 模式自定义源脚本
 
   // ===== OpenList 备份/同步 =====

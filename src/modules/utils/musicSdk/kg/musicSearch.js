@@ -57,11 +57,13 @@ export default {
         hash: rawData.ResFileHash,
       }
     }
+    const kgYearMatch = String(rawData.PublishDate || '').match(/\b((?:19|20)\d{2})\b/)
     return {
       singer: decodeName(formatSingerName(rawData.Singers, 'name')),
       name: decodeName(rawData.OriSongName ? `${rawData.OriSongName}${rawData.Suffix ? ` ${rawData.Suffix}` : ''}` : rawData.SongName),
       albumName: decodeName(rawData.AlbumName),
       albumId: rawData.AlbumID,
+      year: kgYearMatch ? kgYearMatch[1] : undefined,
       songmid: rawData.Audioid,
       albumAudioId: rawData.MixSongID,
       mvId: rawData.MvHash ? String(rawData.MvHash) : undefined,

@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { collectCacheMediaAsync, cleanupCacheDirectory, CacheUsageGuard } from './cacheCleanup'
+import { collectCacheMediaAsync, cleanupCacheDirectory, CacheUsageGuard, cleanEmptyParentDirs } from './cacheCleanup'
+export { cleanEmptyParentDirs } from './cacheCleanup'
 import { withRatingIdentityLock } from '../rating/ratingIdentityLock'
 import { beginCloudBackup, isCloudRestoreRunning } from '@/utils/backupPolicy'
 import { resolveContainedPath } from '../auth/security'
 import { serveFile } from '../http/serveFile'
 import { getCacheBrowseLocation } from './cacheBrowseLocation'
 import { isRemasterStage, remasterStaging } from '../task/remasterStaging'
+import { emitFileMutation, type FileMutationItem } from './fileMutationBus'
 
 
 
@@ -37,16 +39,58 @@ import { getUserDirname, getUserSpace } from '../../user'
 // --- Cache Naming Patterns ---
 // 常量与归一化函数抽出到无副作用模块，便于灾备解析等只读工具按配置复用；
 // 这里原样重新导出，既有 import 路径与行为保持不变。
-import { CACHE_NAMING_PATTERNS, normalizeNamingPattern } from './cacheNamingPattern'
-export { CACHE_NAMING_PATTERNS, normalizeNamingPattern } from './cacheNamingPattern'
+import {
+    CACHE_NAMING_PATTERNS,
+    DEFAULT_CUSTOM_NAMING_TEMPLATE,
+    MAX_SUBDIR_DEPTH,
+    MAX_SEGMENT_BYTES,
+    MAX_RELATIVE_PATH_BYTES,
+    SOURCE_PLATFORM_NAMES,
+    getPlatformDisplayName,
+    normalizeNamingPattern,
+    normalizeCustomNamingTemplate,
+    normalizeDownloadDirTemplate,
+    truncateUtf8Bytes,
+    sanitizePathSegment,
+    extractTemplateContext,
+    renderFileNameTemplate,
+    renderSubDirTemplate,
+    validateNamingTemplate,
+    validateDirTemplate,
+} from './cacheNamingPattern'
+export {
+    CACHE_NAMING_PATTERNS,
+    DEFAULT_CUSTOM_NAMING_TEMPLATE,
+    MAX_SUBDIR_DEPTH,
+    MAX_SEGMENT_BYTES,
+    MAX_RELATIVE_PATH_BYTES,
+    SOURCE_PLATFORM_NAMES,
+    getPlatformDisplayName,
+    normalizeNamingPattern,
+    normalizeCustomNamingTemplate,
+    normalizeDownloadDirTemplate,
+    truncateUtf8Bytes,
+    sanitizePathSegment,
+    extractTemplateContext,
+    renderFileNameTemplate,
+    renderSubDirTemplate,
+    validateNamingTemplate,
+    validateDirTemplate,
+} from './cacheNamingPattern'
+export type { CacheNamingPattern, TemplateSongContext, TemplateAudioInspection, TemplateValidationResult } from './cacheNamingPattern'
+import type { TemplateAudioInspection } from './cacheNamingPattern'
 
-let currentNamingPattern = CACHE_NAMING_PATTERNS.SIMPLE
+let currentNamingPattern: string = CACHE_NAMING_PATTERNS.SIMPLE
 const userNamingPatternMap = new Map<string, string>()
+const userCustomNamingTemplateMap = new Map<string, string>()
+const userDownloadDirTemplateMap = new Map<string, string>()
 
 export const setNamingPattern = (pattern: unknown) => {
     currentNamingPattern = normalizeNamingPattern(pattern)
     // 仅更新全局回退值，清空缓存映射以使未自定义用户继承新全局值，绝不覆盖用户已保存的个性化设置
     userNamingPatternMap.clear()
+    userCustomNamingTemplateMap.clear()
+    userDownloadDirTemplateMap.clear()
     return currentNamingPattern
 }
 
@@ -84,6 +128,173 @@ export const setUserNamingPattern = (username: string | undefined, pattern: unkn
         currentNamingPattern = normalizedPattern
     }
     return normalizedPattern
+}
+
+export const getUserCustomNamingTemplate = (username?: string): string => {
+    if (isRemasterStage(username)) {
+        const stage = remasterStaging.get(username!)
+        if (stage.customNamingTemplate !== undefined) {
+            return normalizeCustomNamingTemplate(stage.customNamingTemplate) || DEFAULT_CUSTOM_NAMING_TEMPLATE
+        }
+        return stage.owner ? getUserCustomNamingTemplate(stage.owner) : DEFAULT_CUSTOM_NAMING_TEMPLATE
+    }
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    if (userCustomNamingTemplateMap.has(normalizedUsername)) {
+        return userCustomNamingTemplateMap.get(normalizedUsername)!
+    }
+    try {
+        const userSpace = getUserSpace(normalizedUsername)
+        const settingsPath = path.join(userSpace.dataManage.userDir, 'settings.json')
+        if (fs.existsSync(settingsPath)) {
+            const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
+            if (settings && typeof settings.serverCacheCustomNamingTemplate === 'string') {
+                const tpl = normalizeCustomNamingTemplate(settings.serverCacheCustomNamingTemplate)
+                if (tpl) {
+                    userCustomNamingTemplateMap.set(normalizedUsername, tpl)
+                    return tpl
+                }
+            }
+        }
+    } catch (e) { }
+
+    const fallback = normalizeCustomNamingTemplate(global.lx?.config?.['cache.customNamingTemplate']) || DEFAULT_CUSTOM_NAMING_TEMPLATE
+    userCustomNamingTemplateMap.set(normalizedUsername, fallback)
+    return fallback
+}
+
+export const setUserCustomNamingTemplate = (username: string | undefined, template: unknown): string => {
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    const normalized = normalizeCustomNamingTemplate(template) || DEFAULT_CUSTOM_NAMING_TEMPLATE
+    userCustomNamingTemplateMap.set(normalizedUsername, normalized)
+    return normalized
+}
+
+export const getUserDownloadDirTemplate = (username?: string): string => {
+    if (isRemasterStage(username)) {
+        const stage = remasterStaging.get(username!)
+        if (stage.downloadDirTemplate !== undefined) {
+            return normalizeDownloadDirTemplate(stage.downloadDirTemplate)
+        }
+        return stage.owner ? getUserDownloadDirTemplate(stage.owner) : ''
+    }
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    if (userDownloadDirTemplateMap.has(normalizedUsername)) {
+        return userDownloadDirTemplateMap.get(normalizedUsername)!
+    }
+    try {
+        const userSpace = getUserSpace(normalizedUsername)
+        const settingsPath = path.join(userSpace.dataManage.userDir, 'settings.json')
+        if (fs.existsSync(settingsPath)) {
+            const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
+            // 注意：若用户显式保存为 '' 应视为平铺而非回退全局；仅 undefined 时回退全局配置
+            if (settings && settings.serverDownloadDirTemplate !== undefined) {
+                const tpl = normalizeDownloadDirTemplate(settings.serverDownloadDirTemplate)
+                userDownloadDirTemplateMap.set(normalizedUsername, tpl)
+                return tpl
+            }
+        }
+    } catch (e) { }
+
+    const fallback = normalizeDownloadDirTemplate(global.lx?.config?.['cache.downloadDirTemplate'] || '')
+    userDownloadDirTemplateMap.set(normalizedUsername, fallback)
+    return fallback
+}
+
+export interface PlatformTemplateOverride {
+    enabled?: boolean
+    namingPattern?: string
+    customNamingTemplate?: string
+    downloadDirTemplate?: string
+}
+
+export type PlatformTemplatesMap = Record<string, PlatformTemplateOverride>
+
+const userPlatformTemplatesMap = new Map<string, PlatformTemplatesMap>()
+
+const normalizePlatformOverride = (raw: any): PlatformTemplateOverride | null => {
+    if (!raw || typeof raw !== 'object') return null
+    const enabled = raw.enabled === true
+    const out: PlatformTemplateOverride = { enabled }
+    if (typeof raw.namingPattern === 'string' && raw.namingPattern.trim()) {
+        out.namingPattern = normalizeNamingPattern(raw.namingPattern)
+    }
+    if (typeof raw.customNamingTemplate === 'string') {
+        out.customNamingTemplate = normalizeCustomNamingTemplate(raw.customNamingTemplate)
+    }
+    if (typeof raw.downloadDirTemplate === 'string') {
+        out.downloadDirTemplate = normalizeDownloadDirTemplate(raw.downloadDirTemplate)
+    }
+    return out
+}
+
+export const getUserPlatformTemplates = (username?: string): PlatformTemplatesMap => {
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    if (userPlatformTemplatesMap.has(normalizedUsername)) {
+        return userPlatformTemplatesMap.get(normalizedUsername)!
+    }
+    const result: PlatformTemplatesMap = {}
+    try {
+        const dataPath = path.join(global.lx.userPath, getUserDirname(normalizedUsername), 'data.json')
+        if (fs.existsSync(dataPath)) {
+            const parsed = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+            if (parsed && parsed.platformTemplates && typeof parsed.platformTemplates === 'object') {
+                for (const [k, v] of Object.entries(parsed.platformTemplates)) {
+                    const key = String(k || '').trim().toLowerCase()
+                    if (!key) continue
+                    const norm = normalizePlatformOverride(v)
+                    if (norm) result[key] = norm
+                }
+            }
+        }
+    } catch (e) { }
+    userPlatformTemplatesMap.set(normalizedUsername, result)
+    return result
+}
+
+export const setUserPlatformTemplates = (username: string | undefined, templates: PlatformTemplatesMap): PlatformTemplatesMap => {
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    const clean: PlatformTemplatesMap = {}
+    if (templates && typeof templates === 'object') {
+        for (const [k, v] of Object.entries(templates)) {
+            const key = String(k || '').trim().toLowerCase()
+            if (!key) continue
+            const norm = normalizePlatformOverride(v)
+            if (norm) clean[key] = norm
+        }
+    }
+    userPlatformTemplatesMap.set(normalizedUsername, clean)
+    return clean
+}
+
+export const getGlobalPlatformTemplates = (): PlatformTemplatesMap => {
+    const raw = global.lx?.config?.['cache.platformTemplates']
+    const clean: PlatformTemplatesMap = {}
+    if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw as Record<string, any>)) {
+            const key = String(k || '').trim().toLowerCase()
+            if (!key) continue
+            const norm = normalizePlatformOverride(v)
+            if (norm) clean[key] = norm
+        }
+    }
+    return clean
+}
+
+export const getUserPlatformTemplateOverride = (username: string | undefined, source: unknown): PlatformTemplateOverride | null => {
+    const key = String(source || '').trim().toLowerCase()
+    if (!key) return null
+    const map = getUserPlatformTemplates(username)
+    const entry = map[key]
+    if (entry) return entry.enabled ? entry : null
+    const globalEntry = getGlobalPlatformTemplates()[key]
+    return (globalEntry && globalEntry.enabled) ? globalEntry : null
+}
+
+export const setUserDownloadDirTemplate = (username: string | undefined, template: unknown): string => {
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    const normalized = normalizeDownloadDirTemplate(template)
+    userDownloadDirTemplateMap.set(normalizedUsername, normalized)
+    return normalized
 }
 
 // Define the two possible cache roots
@@ -131,6 +342,9 @@ export const getCacheLocations = (username?: string): string[] => {
 export const invalidateUserCacheLocations = (): void => {
     userCacheLocationMap.clear()
     userNamingPatternMap.clear()
+    userCustomNamingTemplateMap.clear()
+    userDownloadDirTemplateMap.clear()
+    userPlatformTemplatesMap.clear()
     currentCacheLocation = global.lx?.config?.serverCacheLocation || CACHE_ROOTS.ROOT
     currentNamingPattern = normalizeNamingPattern(global.lx?.config?.['cache.namingPattern'] || CACHE_NAMING_PATTERNS.SIMPLE)
 }
@@ -293,6 +507,13 @@ export interface CacheItem {
     singer: string
     album: string
     albumId?: string
+    albumArtist?: string
+    year?: string | number
+    genre?: string
+    language?: string
+    company?: string
+    track?: number | string
+    disc?: number | string
     img?: string
     interval?: string
     source: string
@@ -304,6 +525,7 @@ export interface CacheItem {
     filename: string
     folder: string // 'cache' or 'music'
     subPath?: string // [New] Relative path within the folder (e.g. 'Pop/2024')
+    manualSubPath?: boolean // 用户通过分类归档手动指定的子目录，批量重命名应用目录模板时默认保留
     mtime: number
     size: number
     lyricFilename?: string
@@ -347,6 +569,11 @@ export interface DownloadProvenance {
     sourceName?: string
     /** 用户显式发起的下载（而非播放预加载/探测）。备份侧据此跳过「仅播放过才上传」的过滤。 */
     explicitDownload?: boolean
+    customTargetDir?: string
+    /** 显式覆盖目标子目录（POSIX 相对路径，如歌单名或 `<歌单名>/<目录模板>`）；undefined 时走 getSubPath */
+    subPathOverride?: string
+    /** 下载/晋升完成后回调，返回实际落盘相对路径、子目录、歌词路径与绝对路径 */
+    onComplete?: (info: { filename: string; subPath: string; lyricFilename?: string; fullPath: string }) => void
 }
 
 class CacheIndexManager {
@@ -656,6 +883,42 @@ const hasCachedCover = (filename: string, username: string, stats?: Stats) => {
     return !!readCoverCache(filename, username, stats)
 }
 
+const hasFilenameInAnyCacheDir = (
+    filename: string,
+    username: string,
+    exclude?: { folder: 'cache' | 'music'; loc: string },
+): boolean => {
+    const normalizedUsername = normalizeCacheUsername(username)
+    for (const checkLoc of getCacheLocations(normalizedUsername)) {
+        for (const checkFolder of ['cache', 'music'] as const) {
+            if (exclude && checkLoc === exclude.loc && checkFolder === exclude.folder) continue
+            const otherDir = getCacheDir(normalizedUsername, checkFolder === 'music', checkLoc, false)
+            const otherPath = resolveCacheRelativePath(otherDir, filename)
+            if (otherPath && fs.existsSync(otherPath)) return true
+        }
+    }
+    return false
+}
+
+const removeCoverCacheFiles = (filename: string, username: string, stats?: Stats, removeLegacyHash = true) => {
+    try {
+        const normalizedUsername = normalizeCacheUsername(username)
+        const coverCacheDir = getCoverCacheDir(normalizedUsername)
+        const hashes = new Set<string>()
+        if (stats) hashes.add(getCoverCacheHash(filename, stats))
+        if (removeLegacyHash) {
+            hashes.add(getCoverCacheHash(filename))
+            hashes.add(crypto.createHash('md5').update(filename).digest('hex'))
+        }
+        for (const hash of hashes) {
+            const binPath = path.join(coverCacheDir, `${hash}.bin`)
+            const mimePath = path.join(coverCacheDir, `${hash}.mime`)
+            if (fs.existsSync(binPath)) fs.unlinkSync(binPath)
+            if (fs.existsSync(mimePath)) fs.unlinkSync(mimePath)
+        }
+    } catch { }
+}
+
 /**
  * 重命名音频时迁移外部封面缓存：缓存文件名由「原文件名 + 原 stats」哈希得出，
  * 改名后必须按新文件名与新 stats 重写，否则封面丢失。仅操作缓存，不改音频文件。
@@ -666,7 +929,11 @@ export const migrateCoverCacheOnRename = (
 ) => {
     if (oldFilename === newFilename) return
     const cover = readCoverCache(oldFilename, username, oldStats)
-    if (cover) writeCoverCache(newFilename, username, cover.data, cover.mime, newStats)
+    if (!cover) return
+    const written = writeCoverCache(newFilename, username, cover.data, cover.mime, newStats)
+    if (written && !hasFilenameInAnyCacheDir(oldFilename, username)) {
+        removeCoverCacheFiles(oldFilename, username, oldStats, true)
+    }
 }
 
 const writeCoverCache = (filename: string, username: string, data: Buffer | Uint8Array, mime: string, stats?: Stats) => {
@@ -960,6 +1227,11 @@ const inspectAudioFile = (filePath: string, requestedQuality?: string) => {
         const bitrate = Number(tagger.bitRate) || undefined
         const detectedQuality = detectQualityFromBitrate(bitrate, ext, tagger)
         const duration = Number(tagger.duration) || undefined
+        const year = Number(tagger.year) || undefined
+        const track = Number(tagger.trackNumber) || undefined
+        const disc = Number(tagger.discNumber) || undefined
+        const genre = typeof tagger.genre === 'string' && tagger.genre.trim() ? tagger.genre.trim() : undefined
+        const albumArtist = typeof tagger.albumArtist === 'string' && tagger.albumArtist.trim() ? tagger.albumArtist.trim() : undefined
         return {
             audioContainer,
             extension: ext,
@@ -968,6 +1240,11 @@ const inspectAudioFile = (filePath: string, requestedQuality?: string) => {
             sampleRate: Number(tagger.sampleRate) || undefined,
             bitDepth: Number(tagger.bitDepth) || undefined,
             duration,
+            year,
+            genre,
+            track,
+            disc,
+            albumArtist,
         }
     } catch (e) {
         const detectedQuality = detectQualityFromBitrate(undefined, ext)
@@ -979,6 +1256,11 @@ const inspectAudioFile = (filePath: string, requestedQuality?: string) => {
             sampleRate: undefined,
             bitDepth: undefined,
             duration: undefined,
+            year: undefined,
+            genre: undefined,
+            track: undefined,
+            disc: undefined,
+            albumArtist: undefined,
         }
     } finally {
         try { if (tagger) tagger.dispose() } catch (e) { }
@@ -1002,24 +1284,76 @@ export const detectDownloadSource = (rawUrl: string, fallbackSource?: string) =>
     return fallbackSource || undefined
 }
 
-// Generate consistent filename based on pattern with collision handling
-export const getFileName = (songInfo: any, quality?: string, isOnlyDownload?: boolean, username?: string, namingPattern?: string) => {
+/**
+ * 计算下载目录的相对子目录路径（POSIX `/` 分隔，无前导/尾随 `/`）。
+ * 关键边界：当 `!isOnlyDownload` 时直接返回 `''`（子目录模板仅作用于下载目录 `music/`，绝不作用于播放临时缓存 `cache/`）。
+ */
+export const getSubPath = (
+    songInfo: any,
+    quality?: string,
+    isOnlyDownload?: boolean,
+    username?: string,
+    dirTemplateOverride?: string,
+    inspection?: TemplateAudioInspection,
+): string => {
+    if (!isOnlyDownload) return ''
+    let tpl: string
+    if (dirTemplateOverride !== undefined) {
+        tpl = normalizeDownloadDirTemplate(dirTemplateOverride)
+    } else {
+        const platformOv = getUserPlatformTemplateOverride(username, songInfo?.source)
+        tpl = (platformOv && platformOv.downloadDirTemplate !== undefined)
+            ? normalizeDownloadDirTemplate(platformOv.downloadDirTemplate)
+            : getUserDownloadDirTemplate(username)
+    }
+    if (!tpl) return ''
+    return renderSubDirTemplate(tpl, extractTemplateContext(songInfo, quality, inspection))
+}
+
+// Generate consistent single-segment base filename based on pattern with collision handling
+export const getFileName = (
+    songInfo: any,
+    quality?: string,
+    isOnlyDownload?: boolean,
+    username?: string,
+    namingPattern?: string,
+    options?: {
+        customNamingTemplate?: string
+        subPath?: string
+        inspection?: TemplateAudioInspection
+    },
+) => {
     const sanitizeFilename = (str: any) => String(str || '').replace(/[\\/:*?"<>|]/g, '_')
 
     const id = normalizeSongId(songInfo)
-    const source = songInfo.source || 'unknown'
-    const q = quality || songInfo.quality || 'unknown'
-    const nameStr = sanitizeFilename(songInfo.name || 'Unknown')
-    const singerStr = sanitizeFilename(songInfo.singer || 'Unknown')
-    const albumValue = songInfo.albumName || songInfo.meta?.albumName ||
-        (typeof songInfo.album === 'string' ? songInfo.album : songInfo.album?.name) ||
+    const source = songInfo?.source || 'unknown'
+    const q = quality || songInfo?.quality || 'unknown'
+    const nameStr = sanitizeFilename(songInfo?.name || songInfo?.title || 'Unknown')
+    const singerStr = sanitizeFilename(songInfo?.singer || songInfo?.artist || 'Unknown')
+    const albumValue = songInfo?.albumName || songInfo?.meta?.albumName ||
+        (typeof songInfo?.album === 'string' ? songInfo.album : songInfo?.album?.name) ||
         'Unknown Album'
     const albumStr = sanitizeFilename(albumValue)
 
-    const pattern = namingPattern ? normalizeNamingPattern(namingPattern) : getUserNamingPattern(username)
+    const platformOv = (!namingPattern && options?.customNamingTemplate === undefined)
+        ? getUserPlatformTemplateOverride(username, songInfo?.source)
+        : null
+    const pattern = namingPattern
+        ? normalizeNamingPattern(namingPattern)
+        : (platformOv?.namingPattern ? normalizeNamingPattern(platformOv.namingPattern) : getUserNamingPattern(username))
 
     let baseName = ''
-    if (pattern === CACHE_NAMING_PATTERNS.SIMPLE) {
+    let activeCustomTemplate = ''
+    if (pattern === CACHE_NAMING_PATTERNS.CUSTOM) {
+        activeCustomTemplate = options?.customNamingTemplate !== undefined
+            ? (normalizeCustomNamingTemplate(options.customNamingTemplate) || DEFAULT_CUSTOM_NAMING_TEMPLATE)
+            : (platformOv?.customNamingTemplate
+                ? (normalizeCustomNamingTemplate(platformOv.customNamingTemplate) || DEFAULT_CUSTOM_NAMING_TEMPLATE)
+                : getUserCustomNamingTemplate(username))
+        const ctx = extractTemplateContext(songInfo, q, options?.inspection)
+        const fallbackBase = `${nameStr} - ${singerStr}`
+        baseName = renderFileNameTemplate(activeCustomTemplate, ctx, fallbackBase)
+    } else if (pattern === CACHE_NAMING_PATTERNS.SIMPLE) {
         baseName = `${nameStr} - ${singerStr} - ${sanitizeFilename(q)} - ${albumStr}`
     } else if (pattern === CACHE_NAMING_PATTERNS.SINGER_NAME_QUALITY_ALBUM) {
         baseName = `${singerStr} - ${nameStr} - ${sanitizeFilename(q)} - ${albumStr}`
@@ -1032,32 +1366,65 @@ export const getFileName = (songInfo: any, quality?: string, isOnlyDownload?: bo
         baseName = `${nameStr}_-_${singerStr}_-_${sanitizeFilename(source)}_-_${sanitizeFilename(id)}_-_${sanitizeFilename(q)}`
     }
 
+    // 确保始终为单段文件基名（绝不含 / 或 \）
+    baseName = baseName.replace(/[\\/]+/g, '_')
+
     // --- Collision Handling ---
     // Only apply suffix logic if we have a username and it's not the standard pattern (which is already unique)
+    let hasConflict = false
     if (username && pattern !== CACHE_NAMING_PATTERNS.STANDARD) {
         const folder: 'cache' | 'music' = isOnlyDownload ? 'music' : 'cache'
         const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
         const existingItems = indexManager.getAll(normalizedUsername, folder)
 
+        const rawTargetSubPath = options?.subPath !== undefined
+            ? options.subPath
+            : getSubPath(songInfo, q, isOnlyDownload, username)
+        const normalizedTargetSubPath = String(rawTargetSubPath || '')
+            .replace(/\\/g, '/')
+            .replace(/^\/+|\/+$/g, '')
+            .toLowerCase()
+
+        const normalizedBaseLower = baseName.toLowerCase()
         const normalizedName = nameStr.toLowerCase()
         const normalizedSinger = singerStr.toLowerCase()
         const normalizedQuality = sanitizeFilename(q).toLowerCase()
         const normalizedAlbum = albumStr.toLowerCase()
 
-        // The album is part of the simple filename, so different album editions do not collide.
         const conflict = existingItems.find(item => {
             // 只要不是同一个文件（ID 不同，或者 ID 相同但音质不同），就有可能冲突
             const isDifferentFile = normalizeSongId(item) !== id || item.quality !== q
             if (!isDifferentFile) return false
 
+            // 仅在同一 subPath（POSIX / 且不区分大小写比对）内判定同名冲突
+            const itemSubRaw = item.subPath !== undefined
+                ? item.subPath
+                : (item.filename && item.filename.includes('/') ? item.filename.slice(0, item.filename.lastIndexOf('/')) : '')
+            const itemSubNorm = String(itemSubRaw || '')
+                .replace(/\\/g, '/')
+                .replace(/^\/+|\/+$/g, '')
+                .toLowerCase()
+            if (itemSubNorm !== normalizedTargetSubPath) return false
+
+            // 直接检查已有条目的实际文件基名是否冲突
+            if (item.filename) {
+                const itemFileBase = path.basename(item.filename, path.extname(item.filename)).toLowerCase()
+                if (itemFileBase === normalizedBaseLower) return true
+            }
+
+            if (pattern === CACHE_NAMING_PATTERNS.CUSTOM) {
+                const itemCtx = extractTemplateContext(item, item.quality)
+                const itemFallback = `${sanitizeFilename(item.name || 'Unknown')} - ${sanitizeFilename(item.singer || 'Unknown')}`
+                const itemRendered = renderFileNameTemplate(activeCustomTemplate, itemCtx, itemFallback).toLowerCase()
+                return itemRendered === normalizedBaseLower
+            }
+
             const itemNormalizedName = sanitizeFilename(item.name || 'Unknown').toLowerCase()
             const itemNormalizedSinger = sanitizeFilename(item.singer || 'Unknown').toLowerCase()
 
             if (pattern === CACHE_NAMING_PATTERNS.SINGER_NAME || pattern === CACHE_NAMING_PATTERNS.NAME_SINGER) {
-                // 对于仅包含“歌手-歌名”的模式，只要歌手和歌名一样，必定产生同名文件冲突
                 return itemNormalizedName === normalizedName && itemNormalizedSinger === normalizedSinger
             } else {
-                // 对于包含音质和专辑的模式，还要判断这些字段是否也完全相同
                 const itemNormalizedQuality = sanitizeFilename(item.quality || 'unknown').toLowerCase()
                 const itemNormalizedAlbum = sanitizeFilename(item.album || 'Unknown Album').toLowerCase()
                 return itemNormalizedName === normalizedName &&
@@ -1068,12 +1435,19 @@ export const getFileName = (songInfo: any, quality?: string, isOnlyDownload?: bo
         })
 
         if (conflict) {
-            // The normalized ID already includes the source prefix when needed.
-            baseName += ` (${sanitizeFilename(id || source || 'duplicate')})`
+            hasConflict = true
         }
     }
 
-    if (baseName.length > 200) baseName = baseName.substring(0, 200)
+    if (hasConflict) {
+        const suffix = ` (${sanitizePathSegment(id || source || 'duplicate', 48) || 'duplicate'})`
+        const maxBodyBytes = Math.max(16, MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, 'utf8'))
+        const truncatedBody = truncateUtf8Bytes(baseName, maxBodyBytes) || 'Unknown'
+        baseName = `${truncatedBody}${suffix}`
+    } else {
+        baseName = truncateUtf8Bytes(baseName, MAX_SEGMENT_BYTES) || 'Unknown'
+    }
+
     return baseName
 }
 
@@ -1495,94 +1869,541 @@ export const getCacheList = async (username?: string) => {
     }))
 }
 
-/**
- * Batch rename existing files to the user's configured naming pattern
- */
-export const batchRenameCacheFiles = async (username: string | undefined) => {
-    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-    const folders: Array<'cache' | 'music'> = ['cache', 'music']
+export interface BatchRenameMove {
+    folder: 'cache' | 'music'
+    oldFilename: string
+    newFilename: string
+    oldSubPath: string
+    newSubPath: string
+}
 
-    let successCount = 0
-    let failCount = 0
-    let skipCount = 0
+const getSyncDownloadProtectedFolders = async (normalizedUsername: string): Promise<Set<string>> => {
+    const folders = new Set<string>()
+    try {
+        const dataPath = path.join(global.lx.userPath, getUserDirname(normalizedUsername), 'data.json')
+        if (fs.existsSync(dataPath)) {
+            const parsed = JSON.parse(fs.readFileSync(dataPath, 'utf8'))
+            const playlists = parsed?.syncDownload?.playlists
+            if (playlists && typeof playlists === 'object') {
+                const playlistIds = new Set<string>(Object.keys(playlists))
+                for (const entry of Object.values(playlists as Record<string, any>)) {
+                    const raw = String(entry?.subPath || entry?.folderName || entry?.name || '').trim()
+                    const clean = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+                    if (clean) folders.add(clean)
+                }
+                if (playlistIds.size > 0) {
+                    try {
+                        const userSpace = getUserSpace(normalizedUsername)
+                        const listData = await userSpace.listManage.getListData()
+                        for (const l of (listData?.userList ?? [])) {
+                            if (playlistIds.has(l.id)) {
+                                const dirName = String(l.name || l.id)
+                                    .replace(/[\\/:*?"<>|]/g, '_')
+                                    .replace(/\s+/g, ' ')
+                                    .trim()
+                                    .substring(0, 80)
+                                    .replace(/\\/g, '/')
+                                    .replace(/^\/+|\/+$/g, '')
+                                if (dirName) folders.add(dirName)
+                            }
+                        }
+                    } catch { /* ignore */ }
+                }
+            }
+        }
+    } catch { /* ignore */ }
+    return folders
+}
 
-    for (const folder of folders) {
-        const index = indexManager.load(normalizedUsername, folder)
+const isSyncDownloadProtectedSubPath = (normalizedUsername: string, subPath: string, cachedFolders?: Set<string>): boolean => {
+    const clean = String(subPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!clean) return false
+    if (!cachedFolders) return false
+    for (const prefix of cachedFolders) {
+        if (clean === prefix || clean.startsWith(prefix + '/')) return true
+    }
+    return false
+}
+
+export const reorganizeSyncPlaylistFiles = async (
+    username: string | undefined,
+    location: string,
+    playlistFolders: string[],
+    applyDirTemplate: boolean,
+    options?: { renameFiles?: boolean },
+): Promise<{ moved: number; skipped: number; failed: number }> => {
+    const renameFiles = options?.renameFiles === true
+    const releaseBackup = beginCloudBackup()
+    try {
+        const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+        const sortedFolders = Array.from(new Set(
+            (playlistFolders || []).map(f => String(f || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')).filter(Boolean)
+        )).sort((a, b) => b.length - a.length)
+
+        if (!sortedFolders.length) return { moved: 0, skipped: 0, failed: 0 }
+
+        const root = getCacheDir(normalizedUsername, true, location)
+        const index = indexManager.load(normalizedUsername, 'music', location)
         const items = Array.from(index.values())
-        let folderUpdated = false
+        let moved = 0
+        let skipped = 0
+        let failed = 0
+        let updated = false
+        const mutationItems: FileMutationItem[] = []
 
         for (const item of items) {
+            const oldFilename = String(item.filename || '').replace(/\\/g, '/')
+            if (!oldFilename) continue
+            const oldSubPath = (
+                item.subPath ||
+                (oldFilename.includes('/') ? oldFilename.slice(0, oldFilename.lastIndexOf('/')) : '')
+            ).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+            if (!oldSubPath) continue
+
+            const matchedPlaylist = sortedFolders.find(pf => oldSubPath === pf || oldSubPath.startsWith(pf + '/'))
+            if (!matchedPlaylist) continue
+
+            const oldPath = resolveContainedPath(root, oldFilename)
+            if (!fs.existsSync(oldPath)) continue
+
             const songInfo = {
                 id: item.id,
                 songmid: item.songmid || item.id,
                 name: item.name,
                 singer: item.singer,
                 source: item.source,
+                sourceName: item.sourceName,
                 quality: item.quality,
                 albumName: item.album,
                 albumId: item.albumId,
+                albumArtist: item.albumArtist,
+                year: item.year,
+                genre: item.genre,
+                language: item.language,
+                company: item.company,
+                track: item.track,
+                disc: item.disc,
                 img: item.img,
-                interval: item.interval
+                interval: item.interval,
+                bitrate: item.bitrate,
+                sampleRate: item.sampleRate,
+                bitDepth: item.bitDepth,
+                ext: item.ext,
+            }
+            const itemInspection = {
+                bitrate: item.bitrate,
+                sampleRate: item.sampleRate,
+                bitDepth: item.bitDepth,
+                extension: item.ext,
+                audioContainer: item.audioContainer,
             }
 
-            const newBaseName = getFileName(songInfo, item.quality, folder === 'music', normalizedUsername)
-            const subPath = item.subPath || ''
-            const newFilename = subPath ? path.join(subPath, `${newBaseName}.${item.ext}`).replace(/\\/g, '/') : `${newBaseName}.${item.ext}`
+            let targetSubPath = matchedPlaylist
+            if (applyDirTemplate) {
+                const innerSub = getSubPath(songInfo, item.quality, true, normalizedUsername, undefined, itemInspection)
+                targetSubPath = innerSub ? `${matchedPlaylist}/${innerSub}` : matchedPlaylist
+            }
 
-            if (newFilename === item.filename) {
-                skipCount++
+            const origBase = path.posix.basename(oldFilename)
+            const audioExt = path.posix.extname(origBase)
+            const origStem = audioExt ? origBase.slice(0, -audioExt.length) : origBase
+            let targetStem = origStem
+            if (renameFiles) {
+                const rendered = getFileName(songInfo, item.quality, true, normalizedUsername, undefined, {
+                    subPath: targetSubPath,
+                    inspection: itemInspection,
+                })
+                if (rendered) targetStem = rendered
+            }
+            let targetFilename = `${targetSubPath}/${targetStem}${audioExt}`
+            let targetPath = resolveContainedPath(root, targetFilename)
+
+            if (targetFilename === oldFilename) {
+                if (!item.manualSubPath) {
+                    item.manualSubPath = true
+                    updated = true
+                }
+                skipped++
                 continue
             }
 
-            const dir = getCacheDir(normalizedUsername, folder === 'music')
-            const oldPath = path.join(dir, item.filename)
-            const newPath = path.join(dir, newFilename)
+            // 防同名冲突：自动追加 (id) 后缀
+            if (fs.existsSync(targetPath)) {
+                const safeId = sanitizePathSegment(item.id || item.songmid || 'copy', 48) || 'copy'
+                let candidateStem = `${targetStem} (${safeId})`
+                targetFilename = `${targetSubPath}/${candidateStem}${audioExt}`
+                targetPath = resolveContainedPath(root, targetFilename)
+                let counter = 2
+                while (fs.existsSync(targetPath) && counter <= 99) {
+                    candidateStem = `${origStem} (${safeId}_${counter})`
+                    targetFilename = `${targetSubPath}/${candidateStem}${audioExt}`
+                    targetPath = resolveContainedPath(root, targetFilename)
+                    counter++
+                }
+                if (fs.existsSync(targetPath)) {
+                    failed++
+                    continue
+                }
+            }
 
             try {
-                if (fs.existsSync(oldPath)) {
-                    if (!fs.existsSync(newPath)) {
-                        const targetDir = path.dirname(newPath)
-                        if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
-                        const oldStats = fs.statSync(oldPath)
-                        const externalCover = readCoverCache(item.filename, normalizedUsername, oldStats)
-                        fs.renameSync(oldPath, newPath)
+                const playlistRootDir = resolveContainedPath(root, matchedPlaylist)
+                fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+                const oldStats = fs.statSync(oldPath)
+                safeRenameSync(oldPath, targetPath)
+                try {
+                    migrateCoverCacheOnRename(oldFilename, targetFilename, normalizedUsername, oldStats, fs.statSync(targetPath))
+                } catch { }
 
-                        if (item.lyricFilename) {
-                            const oldLrcPath = path.join(dir, item.lyricFilename)
-                            const newLrcFilename = subPath ? path.join(subPath, `${newBaseName}.lrc`).replace(/\\/g, '/') : `${newBaseName}.lrc`
-                            const newLrcPath = path.join(dir, newLrcFilename)
-                            if (fs.existsSync(oldLrcPath)) {
-                                fs.renameSync(oldLrcPath, newLrcPath)
-                                item.lyricFilename = newLrcFilename
-                            }
-                        }
+                mutationItems.push({
+                    oldFilename,
+                    newFilename: targetFilename,
+                    oldLocalPath: oldPath,
+                    newLocalPath: targetPath,
+                    oldSubPath,
+                    newSubPath: targetSubPath,
+                })
 
-                        item.filename = newFilename
-                        if (externalCover) {
-                            writeCoverCache(newFilename, normalizedUsername, externalCover.data, externalCover.mime, fs.statSync(newPath))
-                            item.coverType = 'cached'
-                            item.hasCover = true
-                        }
-                        successCount++
-                        folderUpdated = true
-                    } else {
-                        failCount++
+                // 同步移动关联或同名孤儿 .lrc
+                const targetBaseNoExt = targetFilename.slice(0, targetFilename.length - audioExt.length)
+                const targetLrcFilename = `${targetBaseNoExt}.lrc`
+                const targetLrcPath = resolveContainedPath(root, targetLrcFilename)
+
+                let srcLrcFilename: string | null = null
+                let srcLrcPath: string | null = null
+                if (item.lyricFilename) {
+                    const cand = resolveContainedPath(root, item.lyricFilename)
+                    if (fs.existsSync(cand)) {
+                        srcLrcFilename = item.lyricFilename
+                        srcLrcPath = cand
                     }
-                } else {
-                    failCount++
                 }
+                if (!srcLrcPath) {
+                    const sib = `${oldFilename.slice(0, oldFilename.length - audioExt.length)}.lrc`
+                    const sibPath = resolveContainedPath(root, sib)
+                    if (fs.existsSync(sibPath)) {
+                        srcLrcFilename = sib
+                        srcLrcPath = sibPath
+                    }
+                }
+                if (srcLrcPath && srcLrcFilename && srcLrcPath !== targetLrcPath) {
+                    fs.mkdirSync(path.dirname(targetLrcPath), { recursive: true })
+                    if (fs.existsSync(targetLrcPath)) {
+                        try { fs.unlinkSync(targetLrcPath) } catch { }
+                    }
+                    safeRenameSync(srcLrcPath, targetLrcPath)
+                    item.lyricFilename = targetLrcFilename
+                    item.hasLyric = true
+                    cleanEmptyParentDirs(srcLrcPath, playlistRootDir)
+                    mutationItems.push({
+                        oldFilename: srcLrcFilename,
+                        newFilename: targetLrcFilename,
+                        oldLocalPath: srcLrcPath,
+                        newLocalPath: targetLrcPath,
+                        oldSubPath,
+                        newSubPath: targetSubPath,
+                        isLyric: true,
+                    })
+                }
+
+                item.filename = targetFilename
+                item.subPath = targetSubPath
+                item.manualSubPath = true
+                cleanEmptyParentDirs(oldPath, playlistRootDir)
+                updated = true
+                moved++
             } catch (e) {
-                console.error(`[文件缓存] 批量重命名文件失败 (${folder}/${item.filename}):`, e)
-                failCount++
+                console.error(`[文件缓存] 同步歌单目录重组失败 (${oldFilename}):`, e)
+                failed++
             }
         }
 
-        if (folderUpdated) {
-            indexManager.save(normalizedUsername, folder)
+        if (updated) {
+            indexManager.save(normalizedUsername, 'music', location)
+        }
+        if (mutationItems.length > 0) {
+            emitFileMutation({
+                kind: 'moved',
+                username: normalizedUsername,
+                folder: 'music',
+                dir: root,
+                source: 'reorganizeSyncPlaylistFiles',
+                items: mutationItems,
+            })
+        }
+        return { moved, skipped, failed }
+    } finally {
+        releaseBackup()
+    }
+}
+
+/**
+ * Batch rename existing files to the user's configured naming pattern (and optionally download directory template)
+ */
+export const batchRenameCacheFiles = async (
+    username: string | undefined,
+    options?: { applyDirTemplate?: boolean; preserveManualSubPath?: boolean; renameFiles?: boolean; conflictStrategy?: 'suffix' | 'skip' },
+) => {
+    const releaseBackup = beginCloudBackup()
+    try {
+    const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+    const folders: Array<'cache' | 'music'> = ['cache', 'music']
+    const applyDirTemplate = options?.applyDirTemplate === true
+    const preserveManualSubPath = options?.preserveManualSubPath !== false
+    const renameFiles = options?.renameFiles !== false
+    const conflictStrategy: 'suffix' | 'skip' = options?.conflictStrategy === 'suffix' ? 'suffix' : 'skip'
+    const syncProtectedFolders = preserveManualSubPath ? await getSyncDownloadProtectedFolders(normalizedUsername) : new Set<string>()
+
+    let successCount = 0
+    let failCount = 0
+    let skipCount = 0
+    let conflictCount = 0
+    const moves: BatchRenameMove[] = []
+
+    for (const folder of folders) {
+        const index = indexManager.load(normalizedUsername, folder)
+        const items = Array.from(index.values())
+        let folderUpdated = false
+        const folderMutationItems: FileMutationItem[] = []
+        const dir = getCacheDir(normalizedUsername, folder === 'music')
+
+        try {
+            for (const item of items) {
+                // 跳过 cache 中系统托管文件（readThrough / lx-upgrade-*）
+                if (folder === 'cache') {
+                    const base = path.basename(item.filename || '')
+                    if (
+                        item.readThrough === true ||
+                        READ_THROUGH_CACHE_FILENAME.test(base) ||
+                        CACHE_UPGRADE_FILENAME.test(base) ||
+                        base.startsWith('lx-upgrade-')
+                    ) {
+                        skipCount++
+                        continue
+                    }
+                }
+
+                const songInfo = {
+                    id: item.id,
+                    songmid: item.songmid || item.id,
+                    name: item.name,
+                    singer: item.singer,
+                    source: item.source,
+                    sourceName: item.sourceName,
+                    quality: item.quality,
+                    albumName: item.album,
+                    albumId: item.albumId,
+                    albumArtist: item.albumArtist,
+                    year: item.year,
+                    genre: item.genre,
+                    language: item.language,
+                    company: item.company,
+                    track: item.track,
+                    disc: item.disc,
+                    img: item.img,
+                    interval: item.interval,
+                    bitrate: item.bitrate,
+                    sampleRate: item.sampleRate,
+                    bitDepth: item.bitDepth,
+                    ext: item.ext,
+                }
+
+                const oldSubPath = (
+                    item.subPath ||
+                    (item.filename && item.filename.includes('/') ? item.filename.slice(0, item.filename.lastIndexOf('/')) : '')
+                ).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+
+                const itemInspection = {
+                    bitrate: item.bitrate,
+                    sampleRate: item.sampleRate,
+                    bitDepth: item.bitDepth,
+                    extension: item.ext,
+                    audioContainer: item.audioContainer,
+                }
+
+                let newSubPath = oldSubPath
+                if (folder === 'music' && applyDirTemplate) {
+                    const isProtectedSyncDir = preserveManualSubPath && oldSubPath && isSyncDownloadProtectedSubPath(normalizedUsername, oldSubPath, syncProtectedFolders)
+                    if (!(preserveManualSubPath && (item.manualSubPath || isProtectedSyncDir))) {
+                        newSubPath = getSubPath(songInfo, item.quality, true, normalizedUsername, undefined, itemInspection)
+                    }
+                }
+
+                const ext = item.ext ? `.${item.ext.replace(/^\./, '')}` : path.extname(item.filename)
+                const existingBaseWithExt = path.posix.basename(String(item.filename || '').replace(/\\/g, '/'))
+                const existingExt = path.posix.extname(existingBaseWithExt)
+                const existingBaseName = existingExt ? existingBaseWithExt.slice(0, -existingExt.length) : existingBaseWithExt
+                let newBaseName = renameFiles
+                    ? getFileName(songInfo, item.quality, folder === 'music', normalizedUsername, undefined, {
+                        subPath: newSubPath,
+                        inspection: itemInspection,
+                    })
+                    : existingBaseName
+                let newFilename = newSubPath ? `${newSubPath}/${newBaseName}${ext}` : `${newBaseName}${ext}`
+
+                if (newFilename === item.filename) {
+                    if ((item.subPath || '') !== newSubPath) {
+                        item.subPath = newSubPath
+                        folderUpdated = true
+                    }
+                    skipCount++
+                    continue
+                }
+
+                const oldPath = path.join(dir, item.filename)
+                let newPath = path.join(dir, newFilename)
+                let isCaseOnlyRename = oldPath.toLowerCase() === newPath.toLowerCase() && oldPath !== newPath
+
+                try {
+                    if (!fs.existsSync(oldPath)) {
+                        failCount++
+                        continue
+                    }
+                    if (!isCaseOnlyRename && fs.existsSync(newPath)) {
+                        if (conflictStrategy === 'suffix') {
+                            const safeId = sanitizePathSegment(item.songmid || item.id || 'dup', 48) || 'dup'
+                            const suffix = ` (${safeId})`
+                            if (!newBaseName.endsWith(suffix)) {
+                                const maxBaseBytes = Math.max(16, MAX_SEGMENT_BYTES - Buffer.byteLength(suffix, 'utf8'))
+                                newBaseName = `${truncateUtf8Bytes(newBaseName, maxBaseBytes)}${suffix}`
+                                newFilename = newSubPath ? `${newSubPath}/${newBaseName}${ext}` : `${newBaseName}${ext}`
+                                newPath = path.join(dir, newFilename)
+                                isCaseOnlyRename = oldPath.toLowerCase() === newPath.toLowerCase() && oldPath !== newPath
+                            }
+                            if (newFilename === item.filename) {
+                                skipCount++
+                                continue
+                            }
+                            if (!isCaseOnlyRename && fs.existsSync(newPath)) {
+                                conflictCount++
+                                continue
+                            }
+                        } else {
+                            conflictCount++
+                            continue
+                        }
+                    }
+
+                    const targetDir = path.dirname(newPath)
+                    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
+                    const oldStats = fs.statSync(oldPath)
+                    const oldFilename = item.filename
+
+                    // 修复 Windows 大小写不敏感重命名：走两阶段中转重命名
+                    if (isCaseOnlyRename) {
+                        const tmpPath = path.join(path.dirname(oldPath), `.lx-case-${crypto.randomBytes(6).toString('hex')}${ext}`)
+                        fs.renameSync(oldPath, tmpPath)
+                        fs.renameSync(tmpPath, newPath)
+                    } else {
+                        fs.renameSync(oldPath, newPath)
+                    }
+
+                    const newLrcFilename = newSubPath ? `${newSubPath}/${newBaseName}.lrc` : `${newBaseName}.lrc`
+                    const newLrcPath = path.join(dir, newLrcFilename)
+                    const moveLyricFile = (oldLrcPath: string) => {
+                        if (oldLrcPath === newLrcPath) return true
+                        const isLrcCaseOnly = oldLrcPath.toLowerCase() === newLrcPath.toLowerCase() && oldLrcPath !== newLrcPath
+                        if (!isLrcCaseOnly && fs.existsSync(newLrcPath)) return false
+                        const lrcTargetDir = path.dirname(newLrcPath)
+                        if (!fs.existsSync(lrcTargetDir)) fs.mkdirSync(lrcTargetDir, { recursive: true })
+                        if (isLrcCaseOnly) {
+                            const tmpLrc = path.join(path.dirname(oldLrcPath), `.lx-case-${crypto.randomBytes(6).toString('hex')}.lrc`)
+                            fs.renameSync(oldLrcPath, tmpLrc)
+                            fs.renameSync(tmpLrc, newLrcPath)
+                        } else {
+                            fs.renameSync(oldLrcPath, newLrcPath)
+                        }
+                        return true
+                    }
+
+                    let movedLyricInfo: { oldFilename: string; newFilename: string; oldLocalPath: string; newLocalPath: string } | null = null
+                    if (item.lyricFilename) {
+                        const oldLrcFilename = item.lyricFilename
+                        const oldLrcPath = path.join(dir, oldLrcFilename)
+                        if (fs.existsSync(oldLrcPath) && moveLyricFile(oldLrcPath)) {
+                            item.lyricFilename = newLrcFilename
+                            cleanEmptyParentDirs(oldLrcPath, dir)
+                            if (oldLrcFilename !== newLrcFilename) {
+                                movedLyricInfo = { oldFilename: oldLrcFilename, newFilename: newLrcFilename, oldLocalPath: oldLrcPath, newLocalPath: newLrcPath }
+                            }
+                        }
+                    } else {
+                        // 同步移动磁盘同名孤儿 .lrc
+                        const oldAudioExt = path.extname(oldPath)
+                        const orphanLrcPath = oldPath.slice(0, oldPath.length - oldAudioExt.length) + '.lrc'
+                        if (fs.existsSync(orphanLrcPath) && moveLyricFile(orphanLrcPath)) {
+                            const oldLrcFilename = path.relative(dir, orphanLrcPath).replace(/\\/g, '/')
+                            item.lyricFilename = newLrcFilename
+                            item.hasLyric = true
+                            cleanEmptyParentDirs(orphanLrcPath, dir)
+                            if (oldLrcFilename !== newLrcFilename) {
+                                movedLyricInfo = { oldFilename: oldLrcFilename, newFilename: newLrcFilename, oldLocalPath: orphanLrcPath, newLocalPath: newLrcPath }
+                            }
+                        }
+                    }
+
+                    const newStats = fs.statSync(newPath)
+                    migrateCoverCacheOnRename(oldFilename, newFilename, normalizedUsername, oldStats, newStats)
+                    if (readCoverCache(newFilename, normalizedUsername, newStats)) {
+                        item.coverType = 'cached'
+                        item.hasCover = true
+                    }
+
+                    item.filename = newFilename
+                    item.subPath = newSubPath
+                    cleanEmptyParentDirs(oldPath, dir)
+
+                    moves.push({
+                        folder,
+                        oldFilename,
+                        newFilename,
+                        oldSubPath,
+                        newSubPath,
+                    })
+                    folderMutationItems.push({
+                        oldFilename,
+                        newFilename,
+                        oldLocalPath: oldPath,
+                        newLocalPath: newPath,
+                        oldSubPath,
+                        newSubPath,
+                    })
+                    if (movedLyricInfo) {
+                        folderMutationItems.push({
+                            ...movedLyricInfo,
+                            oldSubPath,
+                            newSubPath,
+                            isLyric: true,
+                        })
+                    }
+                    successCount++
+                    folderUpdated = true
+                } catch (e) {
+                    console.error(`[文件缓存] 批量重命名文件失败 (${folder}/${item.filename}):`, e)
+                    failCount++
+                }
+            }
+        } finally {
+            if (folderUpdated) {
+                indexManager.save(normalizedUsername, folder)
+            }
+            if (folderMutationItems.length > 0) {
+                emitFileMutation({
+                    kind: 'moved',
+                    username: normalizedUsername,
+                    folder,
+                    dir,
+                    source: 'batchRenameCacheFiles',
+                    items: folderMutationItems,
+                })
+            }
         }
     }
 
-    return { success: true, successCount, failCount, skipCount }
+    return { success: true, successCount, failCount, skipCount, conflictCount, moves }
+    } finally {
+        releaseBackup()
+    }
 }
 
 /**
@@ -1692,6 +2513,8 @@ export const batchUpdateMetadata = async (filenames: string[], username: string 
  */
 export const linkLocalFile = (oldFilename: string, songInfo: any, username: string | undefined, targetFolder?: string) => withRatingIdentityLock(username || '_open', () => linkLocalFileUnlocked(oldFilename, songInfo, username, targetFolder))
 const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, username: string | undefined, targetFolder?: string) => {
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
 
     // Find the item in all possible folders
@@ -1714,8 +2537,18 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
     const ext = item.ext ? `.${item.ext}` : path.extname(oldFilename)
 
     // Generate new filename based on pattern (preserving subPath)
-    const newBaseName = getFileName(songInfo, quality, folder === 'music', normalizedUsername)
     const subPath = item.subPath || ''
+    const itemInspection = {
+        bitrate: item.bitrate,
+        sampleRate: item.sampleRate,
+        bitDepth: item.bitDepth,
+        extension: item.ext,
+        audioContainer: item.audioContainer,
+    }
+    const newBaseName = getFileName(songInfo, quality, folder === 'music', normalizedUsername, undefined, {
+        subPath,
+        inspection: itemInspection,
+    })
     const newFilename = subPath ? path.join(subPath, newBaseName + ext).replace(/\\/g, '/') : newBaseName + ext
     const newPath = path.join(dir, newFilename)
 
@@ -1724,17 +2557,41 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
         throw new Error('Target filename already exists on disk')
     }
 
+    const mutationItems: FileMutationItem[] = []
+
     // 1. Rename physical file
     if (newFilename !== oldFilename) {
+        const oldStats = fs.statSync(oldPath)
         fs.renameSync(oldPath, newPath)
+        migrateCoverCacheOnRename(oldFilename, newFilename, normalizedUsername, oldStats, fs.statSync(newPath))
+        mutationItems.push({
+            oldFilename,
+            newFilename,
+            oldLocalPath: oldPath,
+            newLocalPath: newPath,
+            oldSubPath: subPath,
+            newSubPath: subPath,
+        })
         // Also rename lyrics if exists
         if (item.lyricFilename) {
-            const oldLrcPath = path.join(dir, item.lyricFilename)
+            const oldLrcFilename = item.lyricFilename
+            const oldLrcPath = path.join(dir, oldLrcFilename)
             const newLrcFilename = subPath ? path.join(subPath, newBaseName + '.lrc').replace(/\\/g, '/') : newBaseName + '.lrc'
             const newLrcPath = path.join(dir, newLrcFilename)
             if (fs.existsSync(oldLrcPath)) {
                 fs.renameSync(oldLrcPath, newLrcPath)
                 item.lyricFilename = newLrcFilename
+                if (oldLrcFilename !== newLrcFilename) {
+                    mutationItems.push({
+                        oldFilename: oldLrcFilename,
+                        newFilename: newLrcFilename,
+                        oldLocalPath: oldLrcPath,
+                        newLocalPath: newLrcPath,
+                        oldSubPath: subPath,
+                        newSubPath: subPath,
+                        isLyric: true,
+                    })
+                }
             }
         }
     }
@@ -1763,12 +2620,26 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
     await batchUpdateMetadata([newFilename], normalizedUsername)
     require('./subsonicLocal').invalidateLocalCatalog(normalizedUsername)
 
+    if (mutationItems.length > 0) {
+        emitFileMutation({
+            kind: 'moved',
+            username: normalizedUsername,
+            folder,
+            dir,
+            source: 'linkLocalFile',
+            items: mutationItems,
+        })
+    }
+
     await require('./subsonicLocal').getLocalTracks(normalizedUsername)
     return {
         success: true,
         filename: newFilename,
         id: newId,
         metadata
+    }
+    } finally {
+        releaseBackup()
     }
 }
 
@@ -1836,7 +2707,8 @@ const setIndexCoverState = (filename: string, username: string, coverType: Cache
 /**
  * Get cover image for a cached file
  */
-export const getCacheCover = async (filename: string, username?: string) => {
+export const getCacheCover = async (filename: string, username?: string, preferredFolder?: 'cache' | 'music') => {
+    const normalizedFilename = String(filename || '').replace(/\\/g, '/')
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const userLoc = getUserCacheLocation(normalizedUsername)
 
@@ -1844,24 +2716,26 @@ export const getCacheCover = async (filename: string, username?: string) => {
         userLoc,
         userLoc === CACHE_ROOTS.DATA ? CACHE_ROOTS.ROOT : CACHE_ROOTS.DATA
     ]
-    const roots: Array<'cache' | 'music'> = ['cache', 'music']
+    const roots: Array<'cache' | 'music'> = preferredFolder === 'music'
+        ? ['music', 'cache']
+        : ['cache', 'music']
 
     for (const loc of locations) {
         for (const folder of roots) {
             const dir = getCacheDir(normalizedUsername, folder === 'music', loc, false)
-            const filePath = resolveCacheRelativePath(dir, filename) // [Fix] Allow subfolders safely
+            const filePath = resolveCacheRelativePath(dir, normalizedFilename) // [Fix] Allow subfolders safely
 
             if (filePath && fs.existsSync(filePath)) {
                 let stats: Stats | undefined
                 try {
                     stats = fs.statSync(filePath)
-                    const cachedCover = readCoverCache(filename, normalizedUsername, stats)
+                    const cachedCover = readCoverCache(normalizedFilename, normalizedUsername, stats)
                     if (cachedCover) {
-                        setIndexCoverState(filename, normalizedUsername, 'cached', stats, loc)
+                        setIndexCoverState(normalizedFilename, normalizedUsername, 'cached', stats, loc)
                         return cachedCover
                     }
                 } catch (e) {
-                    console.error(`[文件缓存] 读取封面缓存失败 (${filename}):`, e)
+                    console.error(`[文件缓存] 读取封面缓存失败 (${normalizedFilename}):`, e)
                 }
 
                 let tagger: any
@@ -1873,67 +2747,31 @@ export const getCacheCover = async (filename: string, username?: string) => {
                     if (pic) {
                         const mime = pic.mimeType || 'image/jpeg'
                         const data = Buffer.from(pic.data)
-                        writeCoverCache(filename, normalizedUsername, data, mime, stats)
-                        setIndexCoverState(filename, normalizedUsername, 'embedded', stats, loc)
+                        writeCoverCache(normalizedFilename, normalizedUsername, data, mime, stats)
+                        setIndexCoverState(normalizedFilename, normalizedUsername, 'embedded', stats, loc)
                         return { data, mime: detectImageMime(data) || mime }
                     }
                 } catch (e) {
-                    // console.error(`[文件缓存] 读取音频内嵌封面标签失败 (${filename}):`, e)
+                    // console.error(`[文件缓存] 读取音频内嵌封面标签失败 (${normalizedFilename}):`, e)
                 } finally {
                     try { if (tagger) tagger.dispose() } catch (e) { }
                 }
 
                 const item = [...indexManager.getAll(normalizedUsername, 'cache', loc, false), ...indexManager.getAll(normalizedUsername, 'music', loc, false)]
-                    .find(candidate => candidate.filename === filename)
+                    .find(candidate => candidate.filename === normalizedFilename)
                 if (item && hasUsableRemoteCover(item.img)) {
                     const remoteCover = await downloadCoverImage(item.img!)
-                    if (remoteCover && writeCoverCache(filename, normalizedUsername, remoteCover.data, remoteCover.mime, stats)) {
-                        setIndexCoverState(filename, normalizedUsername, 'cached', stats, loc)
+                    if (remoteCover && writeCoverCache(normalizedFilename, normalizedUsername, remoteCover.data, remoteCover.mime, stats)) {
+                        setIndexCoverState(normalizedFilename, normalizedUsername, 'cached', stats, loc)
                         return remoteCover
                     }
                 }
 
-                setIndexCoverState(filename, normalizedUsername, 'none', stats, loc)
+                setIndexCoverState(normalizedFilename, normalizedUsername, 'none', stats, loc)
             }
         }
     }
     return null
-}
-
-/**
- * 递归安全清理空文件夹（不会删除根目录 baseDir）
- */
-export const cleanEmptyParentDirs = (filePath: string, baseDir: string) => {
-    try {
-        const resolvedBase = path.resolve(baseDir)
-        let currentDir = path.resolve(path.dirname(filePath))
-
-        while (currentDir !== resolvedBase && currentDir.startsWith(resolvedBase + path.sep)) {
-            if (fs.existsSync(currentDir)) {
-                const entries = fs.readdirSync(currentDir)
-                if (entries.length === 0) {
-                    try {
-                        fs.rmdirSync(currentDir)
-                        if (global.lx?.config?.['debug.enabled']) {
-                            console.log(`[文件缓存] [Debug] 已清理空歌单目录: ${currentDir}`)
-                        }
-                    } catch (rmErr) {
-                        break
-                    }
-                } else {
-                    // 当前目录非空，无需继续向上清理
-                    break
-                }
-            } else {
-                break
-            }
-            currentDir = path.dirname(currentDir)
-        }
-    } catch (e) {
-        if (global.lx?.config?.['debug.enabled']) {
-            console.warn(`[文件缓存] [Debug] 清理空目录失败:`, e)
-        }
-    }
 }
 
 /**
@@ -1943,6 +2781,8 @@ export const removeCacheFile = (filename: string, username?: string, requestedFo
     if (!filename || typeof filename !== 'string') throw new Error('Invalid filename')
     if (requestedFolder && requestedFolder !== 'cache' && requestedFolder !== 'music') throw new Error('Invalid folder')
 
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const candidateFolders: CacheFolder[] = requestedFolder ? [requestedFolder] : ['cache', 'music']
     const candidateLocations = location ? [location] : getCacheLocations(normalizedUsername)
@@ -1963,9 +2803,9 @@ export const removeCacheFile = (filename: string, username?: string, requestedFo
     if (matches.length === 0) return { deleted: false }
 
     const { folder, loc, dir, filePath } = matches[0]
-    let coverCacheHash = ''
+    let fileStats: Stats | undefined
     try {
-        coverCacheHash = getCoverCacheHash(filename, fs.statSync(filePath))
+        fileStats = fs.statSync(filePath)
     } catch (e) { }
 
     try {
@@ -1977,12 +2817,28 @@ export const removeCacheFile = (filename: string, username?: string, requestedFo
     console.log(`[文件缓存] 已从 ${folderName} 删除: ${filename}`)
 
     const ext = path.extname(filename)
+    const normalizedRelFilename = filename.replace(/\\/g, '/')
+    const inferredSubPath = normalizedRelFilename.includes('/') ? normalizedRelFilename.slice(0, normalizedRelFilename.lastIndexOf('/')) : ''
+    const deletedItems: FileMutationItem[] = [{
+        oldFilename: normalizedRelFilename,
+        oldLocalPath: filePath,
+        oldSubPath: inferredSubPath,
+        isLyric: ext.toLowerCase() === '.lrc',
+    }]
+
     if (ext !== '.lrc') {
         const baseWithoutExt = filename.substring(0, filename.length - ext.length)
+        const lrcRel = (baseWithoutExt + '.lrc').replace(/\\/g, '/')
         const lrcPath = resolveCacheRelativePath(dir, baseWithoutExt + '.lrc')
         if (lrcPath && fs.existsSync(lrcPath)) {
             try {
                 fs.unlinkSync(lrcPath)
+                deletedItems.push({
+                    oldFilename: lrcRel,
+                    oldLocalPath: lrcPath,
+                    oldSubPath: inferredSubPath,
+                    isLyric: true,
+                })
             } catch (e: any) {
                 if (e?.code !== 'ENOENT') throw e
             }
@@ -1998,33 +2854,23 @@ export const removeCacheFile = (filename: string, username?: string, requestedFo
 
     // Cover cache is shared by filename. Preserve it while the same relative file
     // still exists in any other folder or cache root.
-    let hasCounterpart = false
-    for (const checkLoc of getCacheLocations(normalizedUsername)) {
-        for (const checkFolder of ['cache', 'music'] as const) {
-            if (checkLoc === loc && checkFolder === folder) continue
-            const otherDir = getCacheDir(normalizedUsername, checkFolder === 'music', checkLoc, false)
-            const otherPath = resolveCacheRelativePath(otherDir, filename)
-            if (otherPath && fs.existsSync(otherPath)) {
-                hasCounterpart = true
-                break
-            }
-        }
-        if (hasCounterpart) break
-    }
-    if (!hasCounterpart) {
-        try {
-            const coverCacheDir = getCoverCacheDir(normalizedUsername)
-            const hashes = [coverCacheHash, crypto.createHash('md5').update(filename).digest('hex')].filter(Boolean)
-            for (const hash of hashes) {
-                const binPath = path.join(coverCacheDir, `${hash}.bin`)
-                const mimePath = path.join(coverCacheDir, `${hash}.mime`)
-                if (fs.existsSync(binPath)) fs.unlinkSync(binPath)
-                if (fs.existsSync(mimePath)) fs.unlinkSync(mimePath)
-            }
-        } catch (e) { }
+    if (!hasFilenameInAnyCacheDir(filename, normalizedUsername, { folder, loc })) {
+        removeCoverCacheFiles(filename, normalizedUsername, fileStats, true)
     }
 
+    emitFileMutation({
+        kind: 'deleted',
+        username: normalizedUsername,
+        folder,
+        dir,
+        source: 'removeCacheFile',
+        items: deletedItems,
+    })
+
     return { deleted: true, folder }
+    } finally {
+        releaseBackup()
+    }
 }
 
 export const setCacheLocation = (location: string) => {
@@ -2095,7 +2941,7 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
                             foundIn: normalizedUsername,
                             quality: cached.quality,
                             folder: folder,
-                            url: `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(fileName)}?folder=${folder}`
+                            url: `/api/music/cache/file?user=${encodeURIComponent(normalizedUsername)}&filename=${encodeURIComponent(fileName)}&folder=${folder}`
                         }
                     } else {
                         // Stale index entry, cleanup
@@ -2153,7 +2999,7 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
                 exists: true,
                 isCollision: true,
                 interval: collision.interval,
-                url: collisionExists ? `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(collisionFile)}?folder=${collisionFolder}` : undefined,
+                url: collisionExists ? `/api/music/cache/file?user=${encodeURIComponent(normalizedUsername)}&filename=${encodeURIComponent(collisionFile)}&folder=${collisionFolder}` : undefined,
                 collisionSource: collision.source,
                 collisionSongmid: collision.songmid,
                 filename: isLyricCheck ? collision.lyricFilename : collision.filename,
@@ -2193,7 +3039,7 @@ export const checkCache = (songInfo: any, username?: string, isLyricCheck: boole
                                 foundIn: normalizedUsername,
                                 quality: cachedAny.quality,
                                 folder: folder,
-                                url: `/api/music/cache/file/${encodeURIComponent(normalizedUsername)}/${encodeURIComponent(fileName)}?folder=${folder}`
+                                url: `/api/music/cache/file?user=${encodeURIComponent(normalizedUsername)}&filename=${encodeURIComponent(fileName)}&folder=${folder}`
                             }
                         }
                     }
@@ -2408,8 +3254,15 @@ export const saveLyricCache = (songInfo: any, lyricsObj: any, username?: string,
                 return false
             }
             const targetOnlyDownload = explicitFolder ? explicitFolder === 'music' : isOnlyDownload
-            dir = ensureDir(username, targetOnlyDownload)
-            baseName = getFileName(songInfo, songInfo.quality, targetOnlyDownload, username)
+            const rootDir = ensureDir(username, targetOnlyDownload)
+            const subPath = typeof getSubPath === 'function'
+                ? getSubPath(songInfo, songInfo.quality, targetOnlyDownload, username)
+                : ''
+            dir = subPath ? path.join(rootDir, subPath) : rootDir
+            if (subPath && !fs.existsSync(dir)) {
+                fs.mkdirSync(dir, { recursive: true })
+            }
+            baseName = getFileName(songInfo, songInfo.quality, targetOnlyDownload, username, undefined, { subPath })
         }
 
         const lyricFile = baseName + '.lrc'
@@ -2639,20 +3492,24 @@ const ensureCachedLyrics = async (
     }
 }
 
-export interface DownloadProvenance {
-    requestedSource?: string
-    downloadSource?: string
-    sourceName?: string
-    customTargetDir?: string
+const normalizeRelativeSubPathOverride = (raw?: string): string => {
+    if (!raw) return ''
+    return String(raw)
+        .replace(/\\/g, '/')
+        .split('/')
+        .map(seg => sanitizePathSegment(seg, 96))
+        .filter(Boolean)
+        .slice(0, MAX_SUBDIR_DEPTH)
+        .join('/')
 }
 
 export const downloadAndCache = (...args: Parameters<typeof downloadAndCacheImpl>): Promise<void> => {
     const [song, url, quality, username, signal, onlyDownload, cacheLyric = true, embedLyric = true, provenance = {}] = args
     if (signal?.aborted) return Promise.reject(new Error('Aborted'))
     const dir = provenance.customTargetDir || ensureDir(username, onlyDownload)
-    const key = JSON.stringify([path.resolve(dir), normalizeSongId(song), quality || 'unknown'])
+    const key = JSON.stringify([path.resolve(dir), normalizeSongId(song), quality || 'unknown', provenance.subPathOverride ?? ''])
     const signature = JSON.stringify([url, username, !!onlyDownload, cacheLyric, embedLyric,
-        provenance.requestedSource, provenance.downloadSource, provenance.sourceName])
+        provenance.requestedSource, provenance.downloadSource, provenance.sourceName, provenance.subPathOverride])
     const existing = downloadJobs.get(key)
     if (existing) {
         // A joiner's cancellation ends only its wait. The creator still owns the actual transfer.
@@ -2707,11 +3564,169 @@ export const downloadAndCache = (...args: Parameters<typeof downloadAndCacheImpl
     return job
 }
 
+const METADATA_ENRICH_TTL_MS = 30 * 60 * 1000
+const metadataEnrichCache = new Map<string, { expires: number; data: Record<string, any> }>()
+
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T | null> => {
+    return new Promise((resolve) => {
+        let settled = false
+        const timer = setTimeout(() => {
+            if (!settled) { settled = true; resolve(null) }
+        }, ms)
+        promise.then(
+            (val) => { if (!settled) { settled = true; clearTimeout(timer); resolve(val) } },
+            () => { if (!settled) { settled = true; clearTimeout(timer); resolve(null) } },
+        )
+    })
+}
+
+const getCachedEnrich = (key: string): Record<string, any> | null => {
+    const entry = metadataEnrichCache.get(key)
+    if (!entry) return null
+    if (Date.now() > entry.expires) {
+        metadataEnrichCache.delete(key)
+        return null
+    }
+    return entry.data
+}
+
+const setCachedEnrich = (key: string, data: Record<string, any>) => {
+    if (metadataEnrichCache.size > 500) {
+        const firstKey = metadataEnrichCache.keys().next().value
+        if (firstKey) metadataEnrichCache.delete(firstKey)
+    }
+    metadataEnrichCache.set(key, { expires: Date.now() + METADATA_ENRICH_TTL_MS, data })
+}
+
+/**
+ * 下载前按需补全各平台扩展元数据（year / track / disc / genre / language / company），
+ * 带 3 秒超时与内存缓存，任何异常静默忽略，绝不阻塞或影响正常下载。
+ */
+export const enrichSongMetadataForDownload = async (songInfo: any): Promise<void> => {
+    if (!songInfo || typeof songInfo !== 'object') return
+    const source = String(songInfo.source || '').trim().toLowerCase()
+    const rawMid = String(songInfo.songmid || songInfo.meta?.songmid || songInfo.id || '').replace(/^(tx|wy|kg|kw|mg|bd)_/i, '').trim()
+    if (!source || !rawMid) return
+
+    const hasAll = Boolean(songInfo.year && songInfo.track && (source !== 'tx' || (songInfo.genre && songInfo.language)))
+    if (hasAll) return
+
+    const cacheKey = `${source}:${rawMid}`
+    const cached = getCachedEnrich(cacheKey)
+    const applyPatch = (patch: Record<string, any> | null) => {
+        if (!patch) return
+        if (!songInfo.year && patch.year) songInfo.year = patch.year
+        if (!songInfo.track && patch.track) songInfo.track = patch.track
+        if (!songInfo.disc && patch.disc) songInfo.disc = patch.disc
+        if (!songInfo.genre && patch.genre) songInfo.genre = patch.genre
+        if (!songInfo.language && patch.language) songInfo.language = patch.language
+        if (!songInfo.company && patch.company) songInfo.company = patch.company
+        if (!songInfo.albumArtist && patch.albumArtist) songInfo.albumArtist = patch.albumArtist
+    }
+    if (cached) {
+        applyPatch(cached)
+        return
+    }
+
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const musicSdk = require('../../modules/utils/musicSdk/index.js')?.default || require('../../modules/utils/musicSdk/index.js')
+        let patch: Record<string, any> | null = null
+
+        if (source === 'tx' && musicSdk?.tx?.getMusicInfo) {
+            const info = await withTimeout<any>(Promise.resolve(musicSdk.tx.getMusicInfo(rawMid)), 3000)
+            if (info) {
+                patch = {
+                    year: info.year,
+                    track: info.track,
+                    disc: info.disc,
+                    genre: info.genre,
+                    language: info.language,
+                    company: info.company,
+                }
+            }
+        } else if (source === 'wy' && musicSdk?.wy?.musicDetail?.getList) {
+            const res = await withTimeout<any>(Promise.resolve(musicSdk.wy.musicDetail.getList([rawMid])), 3000)
+            const info = res?.list?.[0]
+            if (info) {
+                patch = {
+                    year: info.year,
+                    track: info.track,
+                    disc: info.disc,
+                }
+            }
+        } else if (source === 'kg' && songInfo.hash && musicSdk?.kg?.musicInfo?.getMusicInfo) {
+            const info = await withTimeout<any>(Promise.resolve(musicSdk.kg.musicInfo.getMusicInfo(songInfo.hash)), 3000)
+            if (info) {
+                patch = { year: info.year }
+            }
+        } else if (source === 'kw' && songInfo.albumId) {
+            const albumId = String(songInfo.albumId).trim()
+            if (albumId) {
+                const albumKey = `kw:album:${albumId}`
+                let albumData = getCachedEnrich(albumKey)
+                if (!albumData) {
+                    const controller = new AbortController()
+                    const timer = setTimeout(() => controller.abort(), 3000)
+                    try {
+                        const resp = await fetch(`http://search.kuwo.cn/r.s?stype=albuminfo&albumid=${encodeURIComponent(albumId)}&show_copyright_off=1&vipver=MUSIC_8.0.3.0_BCS75&mobi=1&encoding=utf8`, { signal: controller.signal })
+                        const txt = await resp.text()
+                        const parsed = JSON.parse(txt.replace(/'/g, '"'))
+                        const yearMatch = String(parsed?.pub || '').match(/\b((?:19|20)\d{2})\b/)
+                        const trackIndexMap: Record<string, number> = {}
+                        if (Array.isArray(parsed?.musiclist)) {
+                            parsed.musiclist.forEach((m: any, idx: number) => {
+                                if (m?.id) trackIndexMap[String(m.id)] = idx + 1
+                            })
+                        }
+                        albumData = {
+                            year: yearMatch ? yearMatch[1] : undefined,
+                            language: parsed?.lang || undefined,
+                            company: parsed?.company || undefined,
+                            trackIndexMap,
+                        }
+                        setCachedEnrich(albumKey, albumData)
+                    } catch { /* ignore */ } finally {
+                        clearTimeout(timer)
+                    }
+                }
+                if (albumData) {
+                    patch = {
+                        year: albumData.year,
+                        language: albumData.language,
+                        company: albumData.company,
+                        track: albumData.trackIndexMap?.[rawMid],
+                    }
+                }
+            }
+        }
+
+        if (patch) {
+            setCachedEnrich(cacheKey, patch)
+            applyPatch(patch)
+        }
+    } catch { /* 静默忽略，绝不影响下载 */ }
+}
+
 const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string, username?: string, signal?: AbortSignal, isOnlyDownload?: boolean, shouldCacheLyric: boolean = true, shouldEmbedLyric: boolean = true, provenance: DownloadProvenance = {}) => {
+    if (isOnlyDownload) {
+        await enrichSongMetadataForDownload(songInfo)
+    }
     const dir = provenance.customTargetDir || ensureDir(username, isOnlyDownload)
-    const baseName = getFileName(songInfo, quality, isOnlyDownload, username)
-    // An aborted transfer may still have delayed cleanup; retries need a different temp file.
-    const tempPath = path.join(dir, baseName + '.' + crypto.randomBytes(8).toString('hex') + '.tmp')
+    const resolveTargetSubPath = (
+        q?: string,
+        inspection?: { bitrate?: number; sampleRate?: number; bitDepth?: number; extension?: string; audioContainer?: string },
+    ) => {
+        if (provenance.subPathOverride !== undefined) {
+            return normalizeRelativeSubPathOverride(provenance.subPathOverride)
+        }
+        if (provenance.customTargetDir) return ''
+        return getSubPath(songInfo, q, isOnlyDownload, username, undefined, inspection)
+    }
+    const initialSubPath = resolveTargetSubPath(quality)
+    const baseName = getFileName(songInfo, quality, isOnlyDownload, username, undefined, { subPath: initialSubPath })
+    // 始终将 tempPath 留在 dir 根目录并使用短随机名，避免失败遗留空子目录与 Windows MAX_PATH 风险
+    const tempPath = path.join(dir, `.lx-dl-${crypto.randomBytes(8).toString('hex')}.tmp`)
     const songKey = getProgressKey(normalizeSongId(songInfo) + '_' + (quality || 'unknown'), username)
     const requestedSource = provenance.requestedSource || songInfo.requestedSource || songInfo.source || 'unknown'
     const downloadSource = detectDownloadSource(url, provenance.downloadSource || songInfo.downloadSource || songInfo.source)
@@ -2725,6 +3740,18 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
             alignOrphanLyric(username, normalizeSongId(songInfo), quality || result.quality, targetFolder)
             await ensureCachedLyrics(songInfo, quality || result.quality, username, isOnlyDownload, result.path, targetFolder, shouldCacheLyric, shouldEmbedLyric)
             console.log(`[文件缓存] 歌曲已存在于 ${targetFolder}，跳过下载: ${result.filename}`)
+            const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+            const existingItem = result.filename ? getIndexItemByFilename(result.filename, normalizedUsername) : undefined
+            try {
+                provenance.onComplete?.({
+                    filename: result.filename || path.basename(result.path),
+                    subPath: existingItem?.subPath || '',
+                    lyricFilename: existingItem?.lyricFilename,
+                    fullPath: result.path,
+                })
+            } catch (e) {
+                console.warn('[fileCache] download onComplete callback error:', e)
+            }
             // 通知前端轮询：目标目录文件已存在，视为立即完成
             cacheProgress.set(songKey, { progress: 100, status: 'exists' })
             expireProgress(songKey)
@@ -2737,8 +3764,11 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
             const actualQuality = inspection.quality || requestedOrCachedQuality
             const sourceExt = path.extname(result.filename || result.path) || '.mp3'
             const ext = inspection.extension || sourceExt
-            const finalBaseName = getFileName(songInfo, actualQuality, isOnlyDownload, username)
-            const finalPath = path.join(dir, finalBaseName + ext)
+            const targetSubPath = resolveTargetSubPath(actualQuality, inspection)
+            const finalBaseName = getFileName(songInfo, actualQuality, isOnlyDownload, username, undefined, { subPath: targetSubPath, inspection })
+            const relativeFilename = targetSubPath ? `${targetSubPath}/${finalBaseName}${ext}` : `${finalBaseName}${ext}`
+            const finalPath = resolveContainedPath(dir, relativeFilename)
+            fs.mkdirSync(path.dirname(finalPath), { recursive: true })
             protectCachePath(finalPath)
             if (!fs.existsSync(finalPath)) {
                 fs.copyFileSync(result.path, finalPath)
@@ -2768,7 +3798,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
             let coverType: CacheItem['coverType'] = hasCover ? 'embedded' : 'none'
             if (!hasCover) {
                 const sourceCover = await getCacheCover(result.filename, normalizedUsername)
-                if (sourceCover?.data?.length && writeCoverCache(path.basename(finalPath), normalizedUsername, sourceCover.data, sourceCover.mime, stat)) {
+                if (sourceCover?.data?.length && writeCoverCache(relativeFilename, normalizedUsername, sourceCover.data, sourceCover.mime, stat)) {
                     hasCover = true
                     coverType = 'cached'
                 } else if (hasUsableRemoteCover(metadata.img)) {
@@ -2780,17 +3810,28 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
             let lyricFilename: string | undefined
             const sourceLyricPath = result.path.substring(0, result.path.length - sourceExt.length) + '.lrc'
             if (shouldCacheLyric && fs.existsSync(sourceLyricPath)) {
-                const targetLyricPath = path.join(dir, finalBaseName + '.lrc')
+                const relativeLyricFilename = targetSubPath ? `${targetSubPath}/${finalBaseName}.lrc` : `${finalBaseName}.lrc`
+                const targetLyricPath = resolveContainedPath(dir, relativeLyricFilename)
+                fs.mkdirSync(path.dirname(targetLyricPath), { recursive: true })
                 fs.copyFileSync(sourceLyricPath, targetLyricPath)
-                lyricFilename = path.basename(targetLyricPath)
+                lyricFilename = relativeLyricFilename
             }
 
             indexManager.update(normalizedUsername, {
                 id, songmid: id, name: metadata.name, singer: metadata.singer,
                 album: metadata.album, albumId: metadata.albumId, img: metadata.img,
+                albumArtist: inspection.albumArtist || songInfo.albumArtist || songInfo.meta?.albumArtist,
+                year: inspection.year ?? songInfo.year ?? songInfo.meta?.year,
+                genre: inspection.genre || songInfo.genre || songInfo.meta?.genre,
+                language: songInfo.language || songInfo.meta?.language,
+                company: songInfo.company || songInfo.meta?.company,
+                track: inspection.track ?? songInfo.track ?? songInfo.trackNumber ?? songInfo.meta?.track,
+                disc: inspection.disc ?? songInfo.disc ?? songInfo.discNumber ?? songInfo.meta?.disc,
                 interval: metadata.interval, source: metadata.source, requestedSource,
                 downloadSource: actualDownloadSource, sourceName: actualSourceName,
-                quality: actualQuality, filename: path.basename(finalPath),
+                quality: actualQuality, filename: relativeFilename,
+                subPath: targetSubPath,
+                ...(provenance.subPathOverride !== undefined ? { manualSubPath: true } : {}),
                 folder: 'music', mtime: Date.now(), size: stat.size,
                 lyricFilename,
                 ext: ext.replace('.', ''),
@@ -2809,6 +3850,9 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
 
             await ensureCachedLyrics(songInfo, actualQuality, username, true, finalPath, 'music', shouldCacheLyric, shouldEmbedLyric)
             alignOrphanLyric(username, id, actualQuality, 'music')
+
+            const promotedItem = indexManager.get(normalizedUsername, id, 'music', actualQuality)
+            const finalLyricFilename = promotedItem?.lyricFilename || lyricFilename
 
             // 音频/歌词/封面都已迁到下载目录，删除缓存副本，避免双份占盘且播放继续命中缓存
             try {
@@ -2830,7 +3874,18 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                 }
             }
 
-            console.log(`[文件缓存] 已复制缓存歌曲至下载目录: ${path.basename(finalPath)}`)
+            try {
+                provenance.onComplete?.({
+                    filename: relativeFilename,
+                    subPath: targetSubPath,
+                    lyricFilename: finalLyricFilename,
+                    fullPath: finalPath,
+                })
+            } catch (e) {
+                console.warn('[fileCache] download onComplete callback error:', e)
+            }
+
+            console.log(`[文件缓存] 已复制缓存歌曲至下载目录: ${relativeFilename}`)
             cacheProgress.set(songKey, { progress: 100, status: 'finished', total: stat.size, received: stat.size })
             expireProgress(songKey)
             return Promise.resolve()
@@ -2854,9 +3909,37 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
     {
       const targetFolder: 'cache' | 'music' = isOnlyDownload ? 'music' : 'cache'
       const restoreResolver = (globalThis as any).lx?.cacheRestoreResolver
-      protectCachePath(path.join(dir, baseName + '.mp3'))
-      const restored = restoreResolver ? await restoreResolver(restoreUser, targetFolder, dir, baseName, quality || 'unknown', signal) : null
+      const restoreBaseName = initialSubPath ? `${initialSubPath}/${baseName}` : baseName
+      protectCachePath(path.join(dir, restoreBaseName + '.mp3'))
+      const restored = restoreResolver ? await restoreResolver(restoreUser, targetFolder, dir, restoreBaseName, quality || 'unknown', signal) : null
       if (restored) {
+        const restoredItem = indexManager.get(restoreUser, normalizeSongId(songInfo), targetFolder, quality, false)
+          || indexManager.getAll(restoreUser, targetFolder).find(i => i.filename.replace(/\.[^/.]+$/, '') === restoreBaseName)
+        let restoredFilename = restored.filename || restoredItem?.filename || ''
+        if (!restoredFilename) {
+          for (const candidateExt of ['.flac', '.mp3', '.m4a', '.ogg', '.wav', '.ape', '.aac', '.opus']) {
+            const candidateRel = `${restoreBaseName}${candidateExt}`
+            const candidatePath = resolveCacheRelativePath(dir, candidateRel)
+            if (candidatePath && fs.existsSync(candidatePath)) {
+              restoredFilename = candidateRel
+              break
+            }
+          }
+        }
+        const restoredFullPath = restored.fullPath
+          || (restoredFilename ? (resolveCacheRelativePath(dir, restoredFilename) || path.join(dir, restoredFilename)) : path.join(dir, restoreBaseName))
+        const restoredSubPath = restoredItem?.subPath ?? initialSubPath
+        const restoredLyricFilename = restored.lyricFilename || restoredItem?.lyricFilename
+        try {
+          provenance.onComplete?.({
+            filename: restoredFilename || restoreBaseName,
+            subPath: restoredSubPath,
+            lyricFilename: restoredLyricFilename,
+            fullPath: restoredFullPath,
+          })
+        } catch (e) {
+          console.warn('[fileCache] download onComplete callback error:', e)
+        }
         cacheProgress.set(songKey, { progress: 100, status: 'finished', total: restored.size, received: restored.size })
         expireProgress(songKey)
         return Promise.resolve()
@@ -3044,8 +4127,11 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                     }
                 }
 
-                const finalBaseName = getFileName(songInfo, actualQuality, isOnlyDownload, username)
-                const finalPath = path.join(dir, finalBaseName + ext)
+                const targetSubPath = resolveTargetSubPath(actualQuality, inspection)
+                const finalBaseName = getFileName(songInfo, actualQuality, isOnlyDownload, username, undefined, { subPath: targetSubPath, inspection })
+                const relativeFilename = targetSubPath ? `${targetSubPath}/${finalBaseName}${ext}` : `${finalBaseName}${ext}`
+                const finalPath = resolveContainedPath(dir, relativeFilename)
+                fs.mkdirSync(path.dirname(finalPath), { recursive: true })
                 protectCachePath(finalPath)
                 fs.rename(tempPath, finalPath, async (err) => {
                     if (err) {
@@ -3121,9 +4207,18 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         indexManager.update(normalizedUsername, {
                             id, songmid: id, name: metadata.name, singer: metadata.singer,
                             album: metadata.album, albumId: metadata.albumId, img: metadata.img,
+                            albumArtist: inspection.albumArtist || songInfo.albumArtist || songInfo.meta?.albumArtist,
+                            year: inspection.year ?? songInfo.year ?? songInfo.meta?.year,
+                            genre: inspection.genre || songInfo.genre || songInfo.meta?.genre,
+                            language: songInfo.language || songInfo.meta?.language,
+                            company: songInfo.company || songInfo.meta?.company,
+                            track: inspection.track ?? songInfo.track ?? songInfo.trackNumber ?? songInfo.meta?.track,
+                            disc: inspection.disc ?? songInfo.disc ?? songInfo.discNumber ?? songInfo.meta?.disc,
                             interval: metadata.interval, source: metadata.source, requestedSource,
                             downloadSource, sourceName,
-                            quality: actualQuality, filename: finalBaseName + ext,
+                            quality: actualQuality, filename: relativeFilename,
+                            subPath: targetSubPath,
+                            ...(provenance.subPathOverride !== undefined ? { manualSubPath: true } : {}),
                             folder: folderType, mtime: Date.now(), size: received,
                             ext: ext.replace('.', ''), hasCover: false, hasLyric: false,
                             audioContainer: inspection.audioContainer,
@@ -3143,6 +4238,22 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         tagger.title = metadata.name
                         tagger.artist = metadata.singer
                         tagger.album = metadata.album
+                        const tagYear = Number.parseInt(String(songInfo.year ?? inspection.year ?? '').match(/\b((?:19|20)\d{2})\b/)?.[1] || '', 10)
+                        if (Number.isFinite(tagYear) && tagYear >= 1900 && tagYear <= 2999 && !tagger.year) {
+                            tagger.year = tagYear
+                        }
+                        const tagTrack = Number.parseInt(String(songInfo.track ?? songInfo.trackNumber ?? inspection.track ?? ''), 10)
+                        if (Number.isFinite(tagTrack) && tagTrack > 0 && !tagger.trackNumber) {
+                            tagger.trackNumber = tagTrack
+                        }
+                        const tagDisc = Number.parseInt(String(songInfo.disc ?? songInfo.discNumber ?? inspection.disc ?? ''), 10)
+                        if (Number.isFinite(tagDisc) && tagDisc > 0 && !tagger.discNumber) {
+                            tagger.discNumber = tagDisc
+                        }
+                        const tagGenre = String(songInfo.genre || inspection.genre || '').trim()
+                        if (tagGenre && !tagger.genre) tagger.genre = tagGenre
+                        const tagAlbumArtist = String(songInfo.albumArtist || inspection.albumArtist || '').trim()
+                        if (tagAlbumArtist && !tagger.albumArtist) tagger.albumArtist = tagAlbumArtist
                         if (imageBuffer && imageBuffer.length > 0) tagger.pictures = [new MetaPicture(imageMime, new Uint8Array(imageBuffer), 'Cover')]
                         if (shouldEmbedLyric && prefetchedLyricText && prefetchedLyricText.trim().length > 0) {
                             tagger.lyrics = prefetchedLyricText
@@ -3168,7 +4279,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                     }
                     let finalHasCover = hasEmbeddedCover
                     if (!finalHasCover && imageBuffer?.length) {
-                        finalHasCover = writeCoverCache(finalBaseName + ext, normalizedUsername, imageBuffer, imageMime, taggedStats)
+                        finalHasCover = writeCoverCache(relativeFilename, normalizedUsername, imageBuffer, imageMime, taggedStats)
                     }
                     const embedLyricError = shouldEmbedLyric
                         ? (!metadataWritable
@@ -3215,6 +4326,20 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         attemptedEmbedLyric,
                     )
                     alignOrphanLyric(username, id, actualQuality, folderType)
+
+                    const completedItem = !provenance.customTargetDir
+                        ? indexManager.get(normalizedUsername, id, folderType, actualQuality)
+                        : undefined
+                    try {
+                        provenance.onComplete?.({
+                            filename: relativeFilename,
+                            subPath: targetSubPath,
+                            lyricFilename: completedItem?.lyricFilename,
+                            fullPath: finalPath,
+                        })
+                    } catch (e) {
+                        console.warn('[fileCache] download onComplete callback error:', e)
+                    }
 
                     // [OpenList 备份] 音频落盘后，发中性事件由 openlist 模块订阅并判定是否上传
                     const lxU = (globalThis as any).lx
@@ -3298,6 +4423,8 @@ export const replaceDownloadedMusicItem = async (
     quality: string,
     signal?: AbortSignal,
 ) => {
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = normalizeCacheUsername(username)
     const root = getCacheDir(normalizedUsername, true)
     const currentItem = indexManager.getAll(normalizedUsername, 'music').find(item => item.filename === originalItem.filename)
@@ -3308,9 +4435,15 @@ export const replaceDownloadedMusicItem = async (
 
     const oldAudioPath = resolveMusicPath(root, currentItem.filename)
     if (!fs.existsSync(oldAudioPath)) throw new Error('原文件已不存在')
-    const oldAudioSize = fs.statSync(oldAudioPath).size
+    const oldAudioStats = fs.statSync(oldAudioPath)
+    const oldAudioSize = oldAudioStats.size
 
-    const stageUsername = remasterStaging.create(normalizedUsername, getUserNamingPattern(normalizedUsername))
+    const stageUsername = remasterStaging.create(
+        normalizedUsername,
+        getUserNamingPattern(normalizedUsername),
+        getUserCustomNamingTemplate(normalizedUsername),
+        getUserDownloadDirTemplate(normalizedUsername),
+    )
     const backupSuffix = `.remaster-${crypto.randomBytes(6).toString('hex')}.bak`
     const oldAudioBackup = oldAudioPath + backupSuffix
     let oldLyricPath = ''
@@ -3430,6 +4563,7 @@ export const replaceDownloadedMusicItem = async (
             filename: targetFilename,
             folder: 'music',
             subPath: targetSubPath,
+            manualSubPath: currentItem.manualSubPath,
             lyricFilename: finalLyricFilename,
             hasLyric: !!finalLyricFilename,
             hasCover: finalHasCover,
@@ -3446,6 +4580,10 @@ export const replaceDownloadedMusicItem = async (
         indexManager.update(normalizedUsername, replacementItem, 'music')
         updatedNewIndex = true
 
+        // 清理旧文件名对应的外置封面缓存
+        const removeLegacy = currentItem.filename !== targetFilename && !hasFilenameInAnyCacheDir(currentItem.filename, normalizedUsername)
+        removeCoverCacheFiles(currentItem.filename, normalizedUsername, oldAudioStats, removeLegacy)
+
         try {
             if (backedUpOldAudio && fs.existsSync(oldAudioBackup)) fs.unlinkSync(oldAudioBackup)
         } catch (cleanupError) {
@@ -3456,6 +4594,37 @@ export const replaceDownloadedMusicItem = async (
         } catch (cleanupError) {
             console.warn('[文件缓存] 清理重制歌词备份失败:', cleanupError)
         }
+
+        const replacedItems: FileMutationItem[] = [{
+            oldFilename: currentItem.filename,
+            newFilename: targetFilename,
+            oldLocalPath: oldAudioPath,
+            newLocalPath: targetAudioPath,
+            oldSubPath: currentItem.subPath || '',
+            newSubPath: targetSubPath,
+            contentChanged: true,
+        }]
+        if (finalLyricFilename && targetLyricPath) {
+            replacedItems.push({
+                oldFilename: currentItem.lyricFilename,
+                newFilename: finalLyricFilename,
+                oldLocalPath: oldLyricPath || undefined,
+                newLocalPath: targetLyricPath,
+                oldSubPath: currentItem.subPath || '',
+                newSubPath: targetSubPath,
+                contentChanged: true,
+                isLyric: true,
+            })
+        }
+        emitFileMutation({
+            kind: 'replaced',
+            username: normalizedUsername,
+            folder: 'music',
+            dir: root,
+            source: 'replaceDownloadedMusicItem',
+            items: replacedItems,
+        })
+
         return { ...replacementItem }
     } catch (err) {
         try {
@@ -3485,6 +4654,9 @@ export const replaceDownloadedMusicItem = async (
         } catch (cleanupError) {
             console.warn('[文件缓存] 清理重制暂存目录失败:', cleanupError)
         }
+    }
+    } finally {
+        releaseBackup()
     }
 }
 
@@ -3616,27 +4788,80 @@ export const getCacheStats = async (username?: string) => {
 }
 
 export const clearAllCache = (username?: string) => {
-    const roots = ['cache', 'music']
+    const releaseBackup = beginCloudBackup()
+    try {
+    const roots: Array<'cache' | 'music'> = ['cache', 'music']
     let deletedCount = 0
     let freedSize = 0
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+
+    const clearRecursive = (currentDir: string, rootDir: string, deletedItems: FileMutationItem[]) => {
+        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+            if (currentDir === rootDir && entry.name === READ_THROUGH_STAGING_DIR) continue
+            const fp = path.join(currentDir, entry.name)
+            if (entry.isDirectory()) {
+                clearRecursive(fp, rootDir, deletedItems)
+                try {
+                    if (fs.readdirSync(fp).length === 0) fs.rmdirSync(fp)
+                } catch { }
+            } else if (entry.isFile()) {
+                if (currentDir === rootDir && (entry.name === 'cache_index.json' || entry.name === 'music_index.json')) continue
+                try {
+                    const stats = fs.statSync(fp)
+                    fs.unlinkSync(fp)
+                    ;(globalThis as any).lx?.softDeleteLocalFileByPath?.(fp)
+                    const rel = path.relative(rootDir, fp).replace(/\\/g, '/')
+                    const sub = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''
+                    deletedItems.push({
+                        oldFilename: rel,
+                        oldLocalPath: fp,
+                        oldSubPath: sub,
+                        isLyric: entry.name.toLowerCase().endsWith('.lrc'),
+                    })
+                    deletedCount++
+                    freedSize += stats.size
+                } catch { }
+            }
+        }
+    }
+
     for (const folder of roots) {
         const dir = getCacheDir(normalizedUsername, folder === 'music')
         if (!fs.existsSync(dir)) continue
-        const files = fs.readdirSync(dir)
-        for (const file of files) {
-            try {
-                const stats = fs.statSync(path.join(dir, file))
-                const fp = path.join(dir, file)
-                fs.unlinkSync(fp)
-                ;(globalThis as any).lx?.softDeleteLocalFileByPath?.(fp)
-                deletedCount++; freedSize += stats.size
-            } catch (e) { }
+        const deletedItems: FileMutationItem[] = []
+        try {
+            clearRecursive(dir, dir, deletedItems)
+        } catch { }
+        indexManager.load(normalizedUsername, folder).clear()
+        indexManager.save(normalizedUsername, folder)
+        if (deletedItems.length > 0) {
+            emitFileMutation({
+                kind: 'deleted',
+                username: normalizedUsername,
+                folder,
+                dir,
+                source: 'clearAllCache',
+                items: deletedItems,
+            })
         }
-        indexManager.load(normalizedUsername, folder as any).clear()
-        indexManager.save(normalizedUsername, folder as any)
     }
+
+    // 清理该用户的外置封面缓存，防止 cover_cache 残留泄漏
+    try {
+        const coverCacheDir = getCoverCacheDir(normalizedUsername)
+        if (fs.existsSync(coverCacheDir)) {
+            for (const entry of fs.readdirSync(coverCacheDir, { withFileTypes: true })) {
+                if (entry.isFile() && (entry.name.endsWith('.bin') || entry.name.endsWith('.mime'))) {
+                    try { fs.unlinkSync(path.join(coverCacheDir, entry.name)) } catch { }
+                }
+            }
+        }
+    } catch { }
+
     return { deletedCount, freedSize }
+    } finally {
+        releaseBackup()
+    }
 }
 
 export interface OrphanLyricItem {
@@ -3707,21 +4932,36 @@ export const clearLyricCache = (username?: string) => {
     let deletedCount = 0
     let freedSize = 0
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
+
+    const clearLyricsRecursive = (currentDir: string, rootDir: string) => {
+        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+            if (currentDir === rootDir && entry.name === READ_THROUGH_STAGING_DIR) continue
+            const fp = path.join(currentDir, entry.name)
+            if (entry.isDirectory()) {
+                clearLyricsRecursive(fp, rootDir)
+                try {
+                    if (fs.readdirSync(fp).length === 0) fs.rmdirSync(fp)
+                } catch { }
+            } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.lrc')) {
+                try {
+                    const stats = fs.statSync(fp)
+                    fs.unlinkSync(fp)
+                    cleanEmptyParentDirs(fp, rootDir)
+                    deletedCount++
+                    freedSize += stats.size
+                } catch { }
+            }
+        }
+    }
+
     for (const folder of roots) {
         const dir = getCacheDir(normalizedUsername, folder === 'music')
         if (!fs.existsSync(dir)) continue
-        const files = fs.readdirSync(dir)
-        for (const file of files) {
-            if (file.endsWith('.lrc')) {
-                try {
-                    const stats = fs.statSync(path.join(dir, file))
-                    fs.unlinkSync(path.join(dir, file))
-                    deletedCount++; freedSize += stats.size
-                } catch (e) { }
-            }
-        }
+        try {
+            clearLyricsRecursive(dir, dir)
+        } catch { }
         const items = indexManager.getAll(normalizedUsername, folder)
-        items.forEach(item => { if (item.hasLyric) { item.hasLyric = false; item.lyricFilename = undefined } })
+        items.forEach(item => { if (item.hasLyric || item.lyricFilename) { item.hasLyric = false; item.lyricFilename = undefined } })
         indexManager.save(normalizedUsername, folder)
     }
     return { deletedCount, freedSize }
@@ -3846,6 +5086,16 @@ const runUserCacheCleanup = async (username: string, location: string, directory
             for (const [key, item] of index) {
                 if (deleted.has(item.filename) && !fs.existsSync(path.join(directory, item.filename))) {
                     index.delete(key); changed = true
+                    if (typeof hasFilenameInAnyCacheDir === 'function' && typeof removeCoverCacheFiles === 'function' && !hasFilenameInAnyCacheDir(item.filename, username)) {
+                        if (item.coverCheckedSize !== undefined && item.coverCheckedMtime !== undefined) {
+                            removeCoverCacheFiles(item.filename, username, { size: item.coverCheckedSize, mtimeMs: item.coverCheckedMtime } as Stats, true)
+                        }
+                        if (item.size !== undefined && item.mtime !== undefined) {
+                            removeCoverCacheFiles(item.filename, username, { size: item.size, mtimeMs: item.mtime } as Stats, true)
+                        } else {
+                            removeCoverCacheFiles(item.filename, username, undefined, true)
+                        }
+                    }
                 } else if (item.lyricFilename && deleted.has(item.lyricFilename) && !fs.existsSync(path.join(directory, item.lyricFilename))) {
                     item.lyricFilename = undefined
                     item.hasLyric = false
@@ -3894,6 +5144,8 @@ setTimeout(() => {
  * Switch files between 'cache' and 'music' folders
  */
 export const switchFolder = async (filenames: string[], username: string | undefined) => {
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     let successCount = 0
     let failCount = 0
@@ -3903,6 +5155,9 @@ export const switchFolder = async (filenames: string[], username: string | undef
 
     const cacheDir = getCacheDir(normalizedUsername, false)
     const musicDir = getCacheDir(normalizedUsername, true)
+
+    const cacheToMusicItems: FileMutationItem[] = []
+    const musicToCacheItems: FileMutationItem[] = []
 
     for (const filename of filenames) {
         let sourceFolder: 'cache' | 'music' | null = null
@@ -3929,19 +5184,90 @@ export const switchFolder = async (filenames: string[], username: string | undef
         }
 
         const targetFolder: 'cache' | 'music' = sourceFolder === 'cache' ? 'music' : 'cache'
-
-        // [Constraint] Cannot move from music subfolder to cache
-        if (sourceFolder === 'music' && item.subPath && item.subPath !== '') {
-            console.log(`[文件缓存] 移动已被拦截: ${filename} 位于分类子目录中，不支持直接移入缓存目录`)
-            failCount++
-            continue
-        }
-
         const sourceDir = sourceFolder === 'music' ? musicDir : cacheDir
         const targetDir = targetFolder === 'music' ? musicDir : cacheDir
+        const oldSubPath = (
+            item.subPath ||
+            (filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : '')
+        ).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
 
-        const sourcePath = path.join(sourceDir, filename)
-        const targetPath = path.join(targetDir, filename)
+        const sourcePath = resolveContainedPath(sourceDir, filename)
+        const origBase = path.basename(filename)
+        const audioExt = path.extname(origBase)
+        const origStem = audioExt ? origBase.slice(0, -audioExt.length) : origBase
+
+        let targetSubPath = ''
+        let targetFilename = origBase
+        let targetPath = resolveContainedPath(targetDir, targetFilename)
+
+        if (sourceFolder === 'music' && targetFolder === 'cache') {
+            // music -> cache：扁平化移入 cache 根目录，重名时自动追加 (id) 防冲突
+            targetSubPath = ''
+            if (fs.existsSync(targetPath)) {
+                const safeId = sanitizePathSegment(item.id || item.songmid || 'copy', 48) || 'copy'
+                targetFilename = `${origStem} (${safeId})${audioExt}`
+                targetPath = resolveContainedPath(targetDir, targetFilename)
+                let counter = 2
+                while (fs.existsSync(targetPath) && counter <= 99) {
+                    targetFilename = `${origStem} (${safeId}_${counter})${audioExt}`
+                    targetPath = resolveContainedPath(targetDir, targetFilename)
+                    counter++
+                }
+            }
+        } else {
+            // cache -> music：自动套用用户的 downloadDirTemplate 与最新文件命名模板（含按平台覆盖）
+            const songInfo = {
+                id: item.id,
+                songmid: item.songmid || item.id,
+                name: item.name,
+                singer: item.singer,
+                source: item.source,
+                sourceName: item.sourceName,
+                quality: item.quality,
+                albumName: item.album,
+                albumId: item.albumId,
+                albumArtist: item.albumArtist,
+                year: item.year,
+                genre: item.genre,
+                language: item.language,
+                company: item.company,
+                track: item.track,
+                disc: item.disc,
+                img: item.img,
+                interval: item.interval,
+                bitrate: item.bitrate,
+                sampleRate: item.sampleRate,
+                bitDepth: item.bitDepth,
+                ext: item.ext,
+            }
+            const itemInspection = {
+                bitrate: item.bitrate,
+                sampleRate: item.sampleRate,
+                bitDepth: item.bitDepth,
+                extension: item.ext,
+                audioContainer: item.audioContainer,
+            }
+            targetSubPath = getSubPath(songInfo, item.quality, true, normalizedUsername, undefined, itemInspection)
+            const targetBaseName = getFileName(songInfo, item.quality, true, normalizedUsername, undefined, {
+                subPath: targetSubPath,
+                inspection: itemInspection,
+            }) || origStem
+            targetFilename = targetSubPath ? `${targetSubPath}/${targetBaseName}${audioExt}` : `${targetBaseName}${audioExt}`
+            targetPath = resolveContainedPath(targetDir, targetFilename)
+            if (fs.existsSync(targetPath)) {
+                const safeId = sanitizePathSegment(item.id || item.songmid || 'copy', 48) || 'copy'
+                let candidateStem = `${targetBaseName} (${safeId})`
+                targetFilename = targetSubPath ? `${targetSubPath}/${candidateStem}${audioExt}` : `${candidateStem}${audioExt}`
+                targetPath = resolveContainedPath(targetDir, targetFilename)
+                let counter = 2
+                while (fs.existsSync(targetPath) && counter <= 99) {
+                    candidateStem = `${targetBaseName} (${safeId}_${counter})`
+                    targetFilename = targetSubPath ? `${targetSubPath}/${candidateStem}${audioExt}` : `${candidateStem}${audioExt}`
+                    targetPath = resolveContainedPath(targetDir, targetFilename)
+                    counter++
+                }
+            }
+        }
 
         try {
             console.log(`[文件缓存][调试] 开始切换目录`, { filename, sourceFolder, targetFolder, sourcePath, targetPath })
@@ -3956,15 +5282,17 @@ export const switchFolder = async (filenames: string[], username: string | undef
 
                 // Check collision in target folder
                 if (fs.existsSync(targetPath)) {
-                    console.log(`[文件缓存] 移动冲突: ${filename} 已存在于 ${targetFolder}，跳过`)
+                    console.log(`[文件缓存] 移动冲突: ${targetFilename} 已存在于 ${targetFolder}，跳过`)
                     failCount++
                     continue
                 }
 
+                const oldStats = fs.statSync(sourcePath)
+
                 // Move audio file
                 try {
                     safeRenameSync(sourcePath, targetPath)
-                    console.log(`[文件缓存][调试] 音频文件已移动`, { filename, sourcePath, targetPath })
+                    console.log(`[文件缓存][调试] 音频文件已移动`, { filename, targetFilename, sourcePath, targetPath })
                 } catch (moveErr) {
                     const errMsg = moveErr instanceof Error ? moveErr.stack : String(moveErr)
                     console.error(`[文件缓存][错误] 移动音频文件失败 (${filename}):`, errMsg)
@@ -3972,34 +5300,89 @@ export const switchFolder = async (filenames: string[], username: string | undef
                     continue
                 }
 
-                // Move lyric file if exists
+                // 迁移封面缓存
+                try {
+                    migrateCoverCacheOnRename(filename, targetFilename, normalizedUsername, oldStats, fs.statSync(targetPath))
+                } catch { }
+
+                // 同步移动关联或同名孤儿 .lrc
+                const targetBaseNoExt = targetFilename.slice(0, targetFilename.length - audioExt.length)
+                const targetLrcFilename = `${targetBaseNoExt}.lrc`
+                const targetLrcPath = resolveContainedPath(targetDir, targetLrcFilename)
+
+                let sourceLrcFilename: string | null = null
+                let sourceLrcPath: string | null = null
                 if (item.lyricFilename) {
-                    const sourceLrcPath = path.join(sourceDir, item.lyricFilename)
-                    const targetLrcPath = path.join(targetDir, item.lyricFilename)
-                    const targetLrcDir = path.dirname(targetLrcPath)
-                    if (fs.existsSync(sourceLrcPath)) {
-                        if (!fs.existsSync(targetLrcDir)) fs.mkdirSync(targetLrcDir, { recursive: true })
-                        if (fs.existsSync(targetLrcPath)) fs.unlinkSync(targetLrcPath)
-                        try {
-                            safeRenameSync(sourceLrcPath, targetLrcPath)
-                            console.log(`[文件缓存][调试] 歌词文件已移动`, { filename, sourceLrcPath, targetLrcPath })
-                        } catch (lrErr) {
-                            const errMsg = lrErr instanceof Error ? lrErr.stack : String(lrErr)
-                            console.error(`[文件缓存][错误] 移动歌词文件失败 (${filename}):`, errMsg)
-                        }
-                    } else {
-                        console.log(`[文件缓存][调试] 未找到关联歌词文件`, { filename, sourceLrcPath })
+                    const candidate = resolveContainedPath(sourceDir, item.lyricFilename)
+                    if (fs.existsSync(candidate)) {
+                        sourceLrcFilename = item.lyricFilename
+                        sourceLrcPath = candidate
                     }
+                }
+                if (!sourceLrcPath) {
+                    const siblingLrcFilename = `${filename.slice(0, filename.length - audioExt.length)}.lrc`
+                    const siblingLrcPath = resolveContainedPath(sourceDir, siblingLrcFilename)
+                    if (fs.existsSync(siblingLrcPath)) {
+                        sourceLrcFilename = siblingLrcFilename
+                        sourceLrcPath = siblingLrcPath
+                    }
+                }
+
+                let movedLyricItem: FileMutationItem | null = null
+                if (sourceLrcPath && sourceLrcFilename) {
+                    const targetLrcDir = path.dirname(targetLrcPath)
+                    if (!fs.existsSync(targetLrcDir)) fs.mkdirSync(targetLrcDir, { recursive: true })
+                    if (fs.existsSync(targetLrcPath)) {
+                        try { fs.unlinkSync(targetLrcPath) } catch { }
+                    }
+                    try {
+                        safeRenameSync(sourceLrcPath, targetLrcPath)
+                        item.lyricFilename = targetLrcFilename
+                        item.hasLyric = true
+                        cleanEmptyParentDirs(sourceLrcPath, sourceDir)
+                        movedLyricItem = {
+                            oldFilename: sourceLrcFilename,
+                            newFilename: targetLrcFilename,
+                            oldLocalPath: sourceLrcPath,
+                            newLocalPath: targetLrcPath,
+                            oldSubPath,
+                            newSubPath: targetSubPath,
+                            isLyric: true,
+                        }
+                        console.log(`[文件缓存][调试] 歌词文件已移动`, { filename, sourceLrcPath, targetLrcPath })
+                    } catch (lrErr) {
+                        const errMsg = lrErr instanceof Error ? lrErr.stack : String(lrErr)
+                        console.error(`[文件缓存][错误] 移动歌词文件失败 (${filename}):`, errMsg)
+                    }
+                } else if (item.lyricFilename) {
+                    item.lyricFilename = undefined
+                    item.hasLyric = false
                 }
 
                 // Update Index
                 const removed = indexManager.removeByFilename(normalizedUsername, filename, sourceFolder)
                 console.log(`[文件缓存][调试] 索引移除结果`, { filename, removed })
+                item.filename = targetFilename
                 item.folder = targetFolder
+                item.subPath = targetSubPath
+                if (targetFolder === 'cache') {
+                    item.manualSubPath = false
+                }
                 indexManager.update(normalizedUsername, item, targetFolder)
 
                 // 清理源位置可能变空的歌单/分类目录
                 cleanEmptyParentDirs(sourcePath, sourceDir)
+
+                const bucket = targetFolder === 'music' ? cacheToMusicItems : musicToCacheItems
+                bucket.push({
+                    oldFilename: filename,
+                    newFilename: targetFilename,
+                    oldLocalPath: sourcePath,
+                    newLocalPath: targetPath,
+                    oldSubPath,
+                    newSubPath: targetSubPath,
+                })
+                if (movedLyricItem) bucket.push(movedLyricItem)
 
                 successCount++
             } else {
@@ -4013,10 +5396,40 @@ export const switchFolder = async (filenames: string[], username: string | undef
         }
     }
 
+    if (cacheToMusicItems.length > 0) {
+        emitFileMutation({
+            kind: 'moved',
+            username: normalizedUsername,
+            folder: 'cache',
+            dir: cacheDir,
+            targetFolder: 'music',
+            targetDir: musicDir,
+            source: 'switchFolder',
+            items: cacheToMusicItems,
+        })
+    }
+    if (musicToCacheItems.length > 0) {
+        emitFileMutation({
+            kind: 'moved',
+            username: normalizedUsername,
+            folder: 'music',
+            dir: musicDir,
+            targetFolder: 'cache',
+            targetDir: cacheDir,
+            source: 'switchFolder',
+            items: musicToCacheItems,
+        })
+    }
+
     return { successCount, failCount }
+    } finally {
+        releaseBackup()
+    }
 }
 
 export const switchBaseLocation = async (filenames: string[], username: string | undefined) => {
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     let successCount = 0
     let failCount = 0
@@ -4024,6 +5437,7 @@ export const switchBaseLocation = async (filenames: string[], username: string |
     const targetLoc = sourceLoc === CACHE_ROOTS.DATA ? CACHE_ROOTS.ROOT : CACHE_ROOTS.DATA
 
     const folders: Array<'cache' | 'music'> = ['cache', 'music']
+    const movedByFolder: Record<'cache' | 'music', FileMutationItem[]> = { cache: [], music: [] }
 
     // Helper to get dir for a specific location
     const getLocalDir = (folder: string, loc: string) => {
@@ -4073,6 +5487,15 @@ export const switchBaseLocation = async (filenames: string[], username: string |
 
                 // Move audio file
                 safeRenameSync(sourcePath, targetPath)
+                const itemSubPath = item.subPath || ''
+                movedByFolder[sourceFolder].push({
+                    oldFilename: filename,
+                    newFilename: filename,
+                    oldLocalPath: sourcePath,
+                    newLocalPath: targetPath,
+                    oldSubPath: itemSubPath,
+                    newSubPath: itemSubPath,
+                })
 
                 // Move lyrics
                 if (item.lyricFilename) {
@@ -4083,6 +5506,15 @@ export const switchBaseLocation = async (filenames: string[], username: string |
                         if (!fs.existsSync(targetLrcDir)) fs.mkdirSync(targetLrcDir, { recursive: true })
                         if (fs.existsSync(targetLrcPath)) fs.unlinkSync(targetLrcPath)
                         safeRenameSync(sourceLrcPath, targetLrcPath)
+                        movedByFolder[sourceFolder].push({
+                            oldFilename: item.lyricFilename,
+                            newFilename: item.lyricFilename,
+                            oldLocalPath: sourceLrcPath,
+                            newLocalPath: targetLrcPath,
+                            oldSubPath: itemSubPath,
+                            newSubPath: itemSubPath,
+                            isLyric: true,
+                        })
                     }
                 }
 
@@ -4104,7 +5536,25 @@ export const switchBaseLocation = async (filenames: string[], username: string |
         }
     }
 
+    for (const folder of folders) {
+        if (movedByFolder[folder].length > 0) {
+            emitFileMutation({
+                kind: 'location_switched',
+                username: normalizedUsername,
+                folder,
+                dir: getLocalDir(folder, sourceLoc),
+                targetFolder: folder,
+                targetDir: getLocalDir(folder, targetLoc),
+                source: 'switchBaseLocation',
+                items: movedByFolder[folder],
+            })
+        }
+    }
+
     return { successCount, failCount, targetLoc }
+    } finally {
+        releaseBackup()
+    }
 }
 
 /**
@@ -4143,7 +5593,10 @@ export const getSubDirectories = (username: string | undefined, folder: 'cache' 
  */
 export const createSubDirectory = (username: string | undefined, folder: 'cache' | 'music', subPath: string) => {
     const root = getCacheDir(username, folder === 'music')
-    const target = path.join(root, subPath)
+    const normalizedSub = String(subPath || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!normalizedSub) throw new Error('Invalid subdirectory path')
+    const target = resolveContainedPath(root, normalizedSub)
+    if (target === path.resolve(root)) throw new Error('Invalid subdirectory path')
     if (!fs.existsSync(target)) {
         fs.mkdirSync(target, { recursive: true })
         return true
@@ -4155,18 +5608,22 @@ export const createSubDirectory = (username: string | undefined, folder: 'cache'
  * [New] Categorize multiple files into a subdirectory
  */
 export const categorizeFiles = async (filenames: string[], targetSubPath: string, username: string | undefined) => {
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const folder = 'music' // Categorization is primarily for music folder
     const root = getCacheDir(normalizedUsername, true)
-    const targetDir = path.join(root, targetSubPath)
+    const normalizedTargetSub = String(targetSubPath || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const targetDir = normalizedTargetSub ? resolveContainedPath(root, normalizedTargetSub) : path.resolve(root)
 
-    if (targetSubPath && !fs.existsSync(targetDir)) {
+    if (normalizedTargetSub && !fs.existsSync(targetDir)) {
         fs.mkdirSync(targetDir, { recursive: true })
     }
 
     const allItems = indexManager.getAll(normalizedUsername, folder)
     let successCount = 0
     let failCount = 0
+    const mutationItems: FileMutationItem[] = []
 
     for (const filename of filenames) {
         const item = allItems.find(i => i.filename === filename)
@@ -4176,11 +5633,20 @@ export const categorizeFiles = async (filenames: string[], targetSubPath: string
             continue
         }
 
-        const oldPath = path.join(root, filename)
-        const newFilename = targetSubPath ? path.join(targetSubPath, path.basename(filename)).replace(/\\/g, '/') : path.basename(filename)
-        const newPath = path.join(root, newFilename)
+        const oldSubPath = (
+            item.subPath ||
+            (filename.includes('/') ? filename.slice(0, filename.lastIndexOf('/')) : '')
+        ).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        const oldPath = resolveContainedPath(root, filename)
+        const newFilename = normalizedTargetSub ? path.join(normalizedTargetSub, path.basename(filename)).replace(/\\/g, '/') : path.basename(filename)
+        const newPath = resolveContainedPath(root, newFilename)
 
-        if (oldPath === newPath) { successCount++; continue }
+        if (oldPath === newPath) {
+            item.subPath = normalizedTargetSub
+            item.manualSubPath = true
+            successCount++
+            continue
+        }
 
         try {
             // Physically move file
@@ -4190,27 +5656,75 @@ export const categorizeFiles = async (filenames: string[], targetSubPath: string
                     failCount++
                     continue
                 }
+                const oldStats = fs.statSync(oldPath)
                 safeRenameSync(oldPath, newPath)
+                migrateCoverCacheOnRename(filename, newFilename, normalizedUsername, oldStats, fs.statSync(newPath))
 
-                // Move lyrics if exist
+                // Move lyrics if exist (check indexed lyricFilename first, then sibling .lrc)
                 const ext = path.extname(filename)
-                const oldLrcPath = oldPath.substring(0, oldPath.length - ext.length) + '.lrc'
-                const newLrcPath = newPath.substring(0, newPath.length - ext.length) + '.lrc'
-                if (fs.existsSync(oldLrcPath) && !fs.existsSync(newLrcPath)) {
-                    safeRenameSync(oldLrcPath, newLrcPath)
+                const newLrcExt = item.lyricFilename ? (path.extname(item.lyricFilename) || '.lrc') : '.lrc'
+                const newLrcFilename = newFilename.substring(0, newFilename.length - ext.length) + newLrcExt
+                const newLrcPath = resolveContainedPath(root, newLrcFilename)
+
+                let srcLrcFilename: string | null = null
+                let srcLrcPath: string | null = null
+                if (item.lyricFilename) {
+                    const candidate = resolveContainedPath(root, item.lyricFilename)
+                    if (fs.existsSync(candidate)) {
+                        srcLrcFilename = item.lyricFilename
+                        srcLrcPath = candidate
+                    }
+                }
+                if (!srcLrcPath) {
+                    const siblingLrcFilename = filename.substring(0, filename.length - ext.length) + '.lrc'
+                    const siblingLrcPath = resolveContainedPath(root, siblingLrcFilename)
+                    if (fs.existsSync(siblingLrcPath)) {
+                        srcLrcFilename = siblingLrcFilename
+                        srcLrcPath = siblingLrcPath
+                    }
+                }
+
+                let lyricMoved = false
+                if (srcLrcPath && srcLrcFilename && srcLrcPath !== newLrcPath && !fs.existsSync(newLrcPath)) {
+                    safeRenameSync(srcLrcPath, newLrcPath)
+                    cleanEmptyParentDirs(srcLrcPath, root)
+                    lyricMoved = true
                 }
 
                 // Update index
                 item.filename = newFilename
-                item.subPath = targetSubPath
-                if (item.lyricFilename) {
-                    const musicExt = path.extname(newFilename)
-                    const lrcExt = path.extname(item.lyricFilename) || '.lrc'
-                    item.lyricFilename = newFilename.substring(0, newFilename.length - musicExt.length) + lrcExt
+                item.subPath = normalizedTargetSub
+                item.manualSubPath = true
+                if (lyricMoved) {
+                    item.lyricFilename = newLrcFilename
+                    item.hasLyric = true
+                } else if (item.lyricFilename && !srcLrcPath) {
+                    item.lyricFilename = undefined
+                    item.hasLyric = false
                 }
 
                 // 清理原分类目录如果已变空
                 cleanEmptyParentDirs(oldPath, root)
+
+                mutationItems.push({
+                    oldFilename: filename,
+                    newFilename,
+                    oldLocalPath: oldPath,
+                    newLocalPath: newPath,
+                    oldSubPath,
+                    newSubPath: normalizedTargetSub,
+                })
+                if (lyricMoved && srcLrcFilename && srcLrcPath) {
+                    mutationItems.push({
+                        oldFilename: srcLrcFilename,
+                        newFilename: newLrcFilename,
+                        oldLocalPath: srcLrcPath,
+                        newLocalPath: newLrcPath,
+                        oldSubPath,
+                        newSubPath: normalizedTargetSub,
+                        isLyric: true,
+                    })
+                }
             } else {
                 failCount++
                 continue
@@ -4224,66 +5738,194 @@ export const categorizeFiles = async (filenames: string[], targetSubPath: string
     }
 
     indexManager.save(normalizedUsername, folder)
+    if (mutationItems.length > 0) {
+        emitFileMutation({
+            kind: 'moved',
+            username: normalizedUsername,
+            folder,
+            dir: root,
+            source: 'categorizeFiles',
+            items: mutationItems,
+        })
+    }
     return { successCount, failCount }
+    } finally {
+        releaseBackup()
+    }
 }
 
 /**
  * [New] Rename a subdirectory and update index entries
  */
 export const renameSubDirectory = (username: string | undefined, folder: 'cache' | 'music', oldSubPath: string, newSubPath: string) => {
+    if (isCloudRestoreRunning()) return { success: false, message: '恢复维护中，暂不允许修改本地文件' }
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const root = getCacheDir(normalizedUsername, folder === 'music')
-    const oldDir = path.join(root, oldSubPath)
-    const newDir = path.join(root, newSubPath)
+    const normalizedOldSub = String(oldSubPath || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    const normalizedNewSub = String(newSubPath || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!normalizedOldSub || !normalizedNewSub) return { success: false, message: '分类目录路径无效' }
+
+    const oldDir = resolveContainedPath(root, normalizedOldSub)
+    const newDir = resolveContainedPath(root, normalizedNewSub)
+    if (oldDir === path.resolve(root) || newDir === path.resolve(root)) {
+        return { success: false, message: '分类目录路径无效' }
+    }
 
     if (!fs.existsSync(oldDir)) return { success: false, message: '原分类目录不存在' }
     if (fs.existsSync(newDir)) return { success: false, message: '目标分类目录名称已存在' }
 
+    const allItems = indexManager.getAll(normalizedUsername, folder)
+    const oldStatsMap = new Map<string, Stats>()
+    for (const item of allItems) {
+        if (item.subPath === normalizedOldSub || item.subPath?.startsWith(normalizedOldSub + '/')) {
+            if (item.filename) {
+                try {
+                    const p = resolveContainedPath(root, item.filename)
+                    if (fs.existsSync(p)) oldStatsMap.set(item.filename, fs.statSync(p))
+                } catch { }
+            }
+        }
+    }
+
     try {
+        const newParent = path.dirname(newDir)
+        if (!fs.existsSync(newParent)) fs.mkdirSync(newParent, { recursive: true })
         safeRenameSync(oldDir, newDir)
+        cleanEmptyParentDirs(oldDir, root)
     } catch (e: any) {
         console.error('[文件缓存] 重命名目录失败:', e)
         return { success: false, message: e?.message || '重命名目录失败' }
     }
 
-    // Update indexes
-    const allItems = indexManager.getAll(normalizedUsername, folder)
+    // Update indexes & migrate cover caches
     let updatedCount = 0
+    const mutationItems: FileMutationItem[] = []
     for (const item of allItems) {
-        if (item.subPath === oldSubPath || item.subPath?.startsWith(oldSubPath + '/')) {
-            const relSub = item.subPath === oldSubPath ? '' : item.subPath.slice(oldSubPath.length + 1)
-            const updatedSub = relSub ? `${newSubPath}/${relSub}` : newSubPath
+        if (item.subPath === normalizedOldSub || item.subPath?.startsWith(normalizedOldSub + '/')) {
+            const oldItemSubPath = item.subPath
+            const relSub = item.subPath === normalizedOldSub ? '' : item.subPath.slice(normalizedOldSub.length + 1)
+            const updatedSub = relSub ? `${normalizedNewSub}/${relSub}` : normalizedNewSub
+            const oldFilename = item.filename
             item.subPath = updatedSub
 
             if (item.filename) {
                 const baseName = path.basename(item.filename)
-                item.filename = `${updatedSub}/${baseName}`
+                const newFilename = `${updatedSub}/${baseName}`
+                item.filename = newFilename
+                try {
+                    const oldFilePath = resolveContainedPath(root, oldFilename)
+                    const newFilePath = resolveContainedPath(root, newFilename)
+                    const newStats = fs.existsSync(newFilePath) ? fs.statSync(newFilePath) : undefined
+                    migrateCoverCacheOnRename(oldFilename, newFilename, normalizedUsername, oldStatsMap.get(oldFilename), newStats)
+                    mutationItems.push({
+                        oldFilename,
+                        newFilename,
+                        oldLocalPath: oldFilePath,
+                        newLocalPath: newFilePath,
+                        oldSubPath: oldItemSubPath,
+                        newSubPath: updatedSub,
+                    })
+                } catch { }
             }
             if (item.lyricFilename) {
-                const baseLrc = path.basename(item.lyricFilename)
-                item.lyricFilename = `${updatedSub}/${baseLrc}`
+                const oldLrcFilename = item.lyricFilename
+                const baseLrc = path.basename(oldLrcFilename)
+                const newLrcFilename = `${updatedSub}/${baseLrc}`
+                item.lyricFilename = newLrcFilename
+                try {
+                    mutationItems.push({
+                        oldFilename: oldLrcFilename,
+                        newFilename: newLrcFilename,
+                        oldLocalPath: resolveContainedPath(root, oldLrcFilename),
+                        newLocalPath: resolveContainedPath(root, newLrcFilename),
+                        oldSubPath: oldItemSubPath,
+                        newSubPath: updatedSub,
+                        isLyric: true,
+                    })
+                } catch { }
             }
             updatedCount++
         }
     }
     indexManager.save(normalizedUsername, folder)
+    if (mutationItems.length > 0) {
+        emitFileMutation({
+            kind: 'moved',
+            username: normalizedUsername,
+            folder,
+            dir: root,
+            source: 'renameSubDirectory',
+            items: mutationItems,
+        })
+    }
     return { success: true, updatedCount }
+    } finally {
+        releaseBackup()
+    }
 }
 
 /**
  * [New] Delete a subdirectory. If deleteSongs is true, physically remove files and index. If false, move songs to root directory.
  */
 export const deleteSubDirectory = (username: string | undefined, folder: 'cache' | 'music', subPath: string, deleteSongs: boolean) => {
+    if (isCloudRestoreRunning()) return { success: false, message: '恢复维护中，暂不允许修改本地文件' }
+    const releaseBackup = beginCloudBackup()
+    try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const root = getCacheDir(normalizedUsername, folder === 'music')
-    const targetDir = path.join(root, subPath)
+    const normalizedSub = String(subPath || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!normalizedSub) return { success: false, message: '分类目录路径无效' }
+    const targetDir = resolveContainedPath(root, normalizedSub)
+    if (targetDir === path.resolve(root)) return { success: false, message: '不允许删除根目录' }
 
     if (!fs.existsSync(targetDir)) return { success: false, message: '分类目录不存在' }
 
     const allItems = indexManager.getAll(normalizedUsername, folder)
-    const affectedItems = allItems.filter(item => item.subPath === subPath || item.subPath?.startsWith(subPath + '/'))
+    const affectedItems = allItems.filter(item => item.subPath === normalizedSub || item.subPath?.startsWith(normalizedSub + '/'))
 
     if (deleteSongs) {
+        const deletedStats = new Map<string, Stats | undefined>()
+        const deletedItems: FileMutationItem[] = []
+        const seenDeletedPaths = new Set<string>()
+        for (const item of affectedItems) {
+            const oldAudioPath = resolveContainedPath(root, item.filename)
+            try {
+                deletedStats.set(item.filename, fs.existsSync(oldAudioPath) ? fs.statSync(oldAudioPath) : undefined)
+            } catch {
+                deletedStats.set(item.filename, undefined)
+            }
+            seenDeletedPaths.add(item.filename)
+            deletedItems.push({
+                oldFilename: item.filename,
+                oldLocalPath: oldAudioPath,
+                oldSubPath: item.subPath || '',
+            })
+            if (item.lyricFilename) {
+                const oldLrcPath = resolveContainedPath(root, item.lyricFilename)
+                seenDeletedPaths.add(item.lyricFilename)
+                deletedItems.push({
+                    oldFilename: item.lyricFilename,
+                    oldLocalPath: oldLrcPath,
+                    oldSubPath: item.subPath || '',
+                    isLyric: true,
+                })
+            }
+        }
+        // 记录目录内未索引的孤儿 .lrc 以便同步通知下游删除
+        for (const relLrc of collectLyricFiles(targetDir, root)) {
+            if (seenDeletedPaths.has(relLrc)) continue
+            const oldLrcPath = resolveCacheRelativePath(root, relLrc)
+            if (!oldLrcPath) continue
+            deletedItems.push({
+                oldFilename: relLrc,
+                oldLocalPath: oldLrcPath,
+                oldSubPath: relLrc.includes('/') ? relLrc.slice(0, relLrc.lastIndexOf('/')) : '',
+                isLyric: true,
+            })
+        }
+
         // Remove from index
         for (const item of affectedItems) {
             indexManager.removeByFilename(normalizedUsername, item.filename, folder)
@@ -4293,62 +5935,172 @@ export const deleteSubDirectory = (username: string | undefined, folder: 'cache'
         // Remove physically
         try {
             fs.rmSync(targetDir, { recursive: true, force: true })
+            cleanEmptyParentDirs(targetDir, root)
         } catch (e: any) {
             console.error('[文件缓存] 物理删除分类目录失败:', e)
             return { success: false, message: e?.message || '删除物理目录失败' }
         }
+
+        // 清理已删除音频对应的外置封面缓存
+        for (const item of affectedItems) {
+            if (!hasFilenameInAnyCacheDir(item.filename, normalizedUsername)) {
+                removeCoverCacheFiles(item.filename, normalizedUsername, deletedStats.get(item.filename), true)
+            }
+        }
+
+        if (deletedItems.length > 0) {
+            emitFileMutation({
+                kind: 'deleted',
+                username: normalizedUsername,
+                folder,
+                dir: root,
+                source: 'deleteSubDirectory',
+                items: deletedItems,
+            })
+        }
+
         return { success: true, affectedCount: affectedItems.length, action: 'deleted' }
     } else {
         // Move songs and lyrics to root
         let movedCount = 0
         let skippedConflicts = 0
+        const movedItems: FileMutationItem[] = []
+
         for (const item of affectedItems) {
-            const oldAudioPath = path.join(root, item.filename)
-            const newFilename = path.basename(item.filename)
-            const newAudioPath = path.join(root, newFilename)
+            const oldFilename = item.filename
+            const oldSub = item.subPath || ''
+            const oldAudioPath = resolveContainedPath(root, oldFilename)
+            const newFilename = path.basename(oldFilename)
+            const newAudioPath = resolveContainedPath(root, newFilename)
 
             try {
                 if (fs.existsSync(oldAudioPath)) {
                     if (oldAudioPath !== newAudioPath) {
                         if (fs.existsSync(newAudioPath)) {
-                            console.warn(`[文件缓存] 移动至根目录冲突: 目标文件已存在，已跳过 (${item.filename})`)
+                            console.warn(`[文件缓存] 移动至根目录冲突: 目标文件已存在，已跳过 (${oldFilename})`)
                             skippedConflicts++
                             continue
                         }
+                        const oldStats = fs.statSync(oldAudioPath)
                         safeRenameSync(oldAudioPath, newAudioPath)
+                        migrateCoverCacheOnRename(oldFilename, newFilename, normalizedUsername, oldStats, fs.statSync(newAudioPath))
+                        movedItems.push({
+                            oldFilename,
+                            newFilename,
+                            oldLocalPath: oldAudioPath,
+                            newLocalPath: newAudioPath,
+                            oldSubPath: oldSub,
+                            newSubPath: '',
+                        })
                     }
                 }
                 if (item.lyricFilename) {
-                    const oldLrcPath = path.join(root, item.lyricFilename)
-                    const newLrcFilename = path.basename(item.lyricFilename)
-                    const newLrcPath = path.join(root, newLrcFilename)
+                    const oldLrcFilename = item.lyricFilename
+                    const oldLrcPath = resolveContainedPath(root, oldLrcFilename)
+                    const newLrcFilename = path.basename(oldLrcFilename)
+                    const newLrcPath = resolveContainedPath(root, newLrcFilename)
                     if (fs.existsSync(oldLrcPath) && oldLrcPath !== newLrcPath && !fs.existsSync(newLrcPath)) {
                         safeRenameSync(oldLrcPath, newLrcPath)
                         item.lyricFilename = newLrcFilename
+                        item.hasLyric = true
+                        movedItems.push({
+                            oldFilename: oldLrcFilename,
+                            newFilename: newLrcFilename,
+                            oldLocalPath: oldLrcPath,
+                            newLocalPath: newLrcPath,
+                            oldSubPath: oldSub,
+                            newSubPath: '',
+                            isLyric: true,
+                        })
                     } else if (!fs.existsSync(oldLrcPath)) {
+                        item.lyricFilename = undefined
+                        item.hasLyric = false
+                    }
+                } else {
+                    // 检查同名孤儿 .lrc 并一并移回根目录
+                    const audioExt = path.extname(oldFilename)
+                    const siblingLrcFilename = oldFilename.slice(0, oldFilename.length - audioExt.length) + '.lrc'
+                    const siblingLrcPath = resolveContainedPath(root, siblingLrcFilename)
+                    const newLrcFilename = path.basename(siblingLrcFilename)
+                    const newLrcPath = resolveContainedPath(root, newLrcFilename)
+                    if (fs.existsSync(siblingLrcPath) && siblingLrcPath !== newLrcPath && !fs.existsSync(newLrcPath)) {
+                        safeRenameSync(siblingLrcPath, newLrcPath)
                         item.lyricFilename = newLrcFilename
+                        item.hasLyric = true
+                        movedItems.push({
+                            oldFilename: siblingLrcFilename,
+                            newFilename: newLrcFilename,
+                            oldLocalPath: siblingLrcPath,
+                            newLocalPath: newLrcPath,
+                            oldSubPath: oldSub,
+                            newSubPath: '',
+                            isLyric: true,
+                        })
                     }
                 }
 
                 item.filename = newFilename
                 item.subPath = ''
+                item.manualSubPath = false
                 movedCount++
             } catch (e: any) {
-                console.error('[文件缓存] 移动歌曲至根目录失败 (' + item.filename + '):', e)
+                console.error('[文件缓存] 移动歌曲至根目录失败 (' + oldFilename + '):', e)
                 skippedConflicts++
             }
         }
         indexManager.save(normalizedUsername, folder)
 
+        // 在删除目录前抢救目录内所有残留同名/孤儿 .lrc 到根目录，避免被 rmSync 误删
+        if (fs.existsSync(targetDir)) {
+            for (const relLrc of collectLyricFiles(targetDir, root)) {
+                const oldLrcPath = resolveCacheRelativePath(root, relLrc)
+                if (!oldLrcPath || !fs.existsSync(oldLrcPath)) continue
+                const newLrcFilename = path.basename(relLrc)
+                const newLrcPath = resolveCacheRelativePath(root, newLrcFilename)
+                if (newLrcPath && oldLrcPath !== newLrcPath && !fs.existsSync(newLrcPath)) {
+                    try {
+                        safeRenameSync(oldLrcPath, newLrcPath)
+                        movedItems.push({
+                            oldFilename: relLrc,
+                            newFilename: newLrcFilename,
+                            oldLocalPath: oldLrcPath,
+                            newLocalPath: newLrcPath,
+                            oldSubPath: relLrc.includes('/') ? relLrc.slice(0, relLrc.lastIndexOf('/')) : '',
+                            newSubPath: '',
+                            isLyric: true,
+                        })
+                    } catch (e) {
+                        console.warn(`[文件缓存] 抢救孤儿歌词失败 (${relLrc}):`, e)
+                    }
+                }
+            }
+        }
+
         // Remove empty directory only when no conflicting files remain inside
         if (skippedConflicts === 0) {
             try {
                 fs.rmSync(targetDir, { recursive: true, force: true })
+                cleanEmptyParentDirs(targetDir, root)
             } catch (e: any) {
                 console.warn('[文件缓存] 删除已清空分类目录警告:', e)
             }
         }
+
+        if (movedItems.length > 0) {
+            emitFileMutation({
+                kind: 'moved',
+                username: normalizedUsername,
+                folder,
+                dir: root,
+                source: 'deleteSubDirectory',
+                items: movedItems,
+            })
+        }
+
         return { success: true, affectedCount: movedCount, skippedConflicts, action: 'moved_to_root' }
+    }
+    } finally {
+        releaseBackup()
     }
 }
 

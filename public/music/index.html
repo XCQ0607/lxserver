@@ -2740,10 +2740,17 @@
                                     </select>
                                     <div class="h-3 w-[1px] bg-gray-300 dark:bg-gray-600"></div>
                                     <button id="lm-subpath-btn" onclick="window.LocalMusicManager.openSubPathModal()"
-                                        class="text-[9px] md:text-[10px] t-text-main hover:text-[var(--c-500)] disabled:opacity-30 flex items-center gap-1 px-1">
-                                        <i class="fas fa-folder text-[9px] md:text-[10px]"></i>
+                                        class="text-[9px] md:text-[10px] t-text-main hover:text-[var(--c-500)] disabled:opacity-30 flex items-center gap-1 px-1 min-w-0"
+                                        title="点击筛选子目录">
+                                        <i class="fas fa-folder text-[9px] md:text-[10px] shrink-0"></i>
                                         <span id="lm-subpath-text"
-                                            class="max-w-[40px] md:max-w-[60px] truncate">全部</span>
+                                            class="max-w-[80px] sm:max-w-[130px] md:max-w-[190px] truncate">全部</span>
+                                    </button>
+                                    <button id="lm-subpath-clear-btn" type="button"
+                                        onclick="window.LocalMusicManager.clearSubPathFilter()"
+                                        class="hidden text-[9px] t-text-muted hover:text-red-500 px-1 py-0.5 rounded transition-colors shrink-0 cursor-pointer"
+                                        title="清除目录筛选（显示全部）">
+                                        <i class="fas fa-times"></i>
                                     </button>
                                 </div>
                                 <button id="lm-sync-download-btn"
@@ -3086,11 +3093,11 @@
 
                     <!-- Header Row -->
                     <div
-                        class="flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 py-2 sm:p-4 border t-border-main t-bg-main text-gray-500 text-[10px] sm:text-xs font-bold uppercase tracking-wider shrink-0 mt-2 rounded-t-xl">
-                        <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center font-mono flex items-center justify-center">
+                        class="lm-grid-row px-2.5 py-2 sm:px-3 sm:py-3 border t-border-main t-bg-main text-gray-500 text-[10px] sm:text-xs font-bold uppercase tracking-wider shrink-0 mt-2 rounded-t-xl">
+                        <div class="w-5 flex-shrink-0 sm:w-auto text-center font-mono flex items-center justify-center">
                             <span>#</span>
                         </div>
-                        <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-1.5 md:gap-2">
+                        <div class="flex-1 min-w-0 flex items-center gap-1.5 md:gap-2">
                             <span class="flex-shrink-0">歌曲</span>
                             <div class="flex items-center gap-1 flex-shrink-0">
                                 <button onclick="window.LocalMusicManager.toggleBatchMode()"
@@ -3099,10 +3106,10 @@
                                 </button>
                             </div>
                         </div>
-                        <div class="hidden sm:block sm:col-span-4 md:col-span-3 lg:col-span-2">歌手</div>
-                        <div class="hidden lg:block lg:col-span-2">专辑</div>
-                        <div class="hidden md:block md:col-span-2 lg:col-span-1">来源/信息</div>
-                        <div class="flex-shrink-0 sm:col-span-2 md:col-span-2 lg:col-span-2 text-right">操作</div>
+                        <div class="hidden sm:block min-w-0 truncate">歌手</div>
+                        <div class="hidden lg:block min-w-0 truncate">专辑</div>
+                        <div class="hidden md:block min-w-0 truncate">来源/信息</div>
+                        <div class="flex-shrink-0 text-right">操作</div>
                     </div>
 
                     <!-- List Area -->
@@ -4164,27 +4171,80 @@
                                         </select>
 
 
-                                        <div class="mt-4 mb-2 flex items-center justify-between">
+                                        <div class="mt-4 mb-2 flex items-center justify-between gap-2">
                                             <div class="text-sm font-bold t-text-main flex items-center">
                                                 歌曲命名方式
                                                 <span class="setting-tooltip-trigger ml-1">
                                                     <i class="fas fa-question-circle"></i>
                                                     <span
-                                                        class="setting-tooltip-content">设置服务端存储文件的命名规则（对标准缓存和仅下载模式均生效）。不影响已有文件。</span>
+                                                        class="setting-tooltip-content">设置服务端存储文件及浏览器下载的命名规则（支持预设与自定义高级模板）。点击下方「保存并应用模板」后生效。</span>
                                                 </span>
                                             </div>
+                                            <span id="naming-template-dirty-badge"
+                                                class="hidden items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                                                <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>未保存更改
+                                            </span>
                                         </div>
-                                        <select id="setting-server-cache-naming"
-                                            onchange="updateSetting('serverCacheNamingPattern', this.value); updateServerCacheConfig(null, this.value)"
-                                            class="lm-select !w-full !py-2.5">
-                                            <option value="standard">标准 (Name_-_Singer_-_Source_-_ID_-_Quality)
-                                            </option>
-                                            <option value="simple">简洁 (Name - Singer - Quality - Album)</option>
-                                            <option value="singer_name_quality_album">歌手-歌名-音质-专辑 (Singer - Name -
-                                                Quality - Album)</option>
-                                            <option value="singer_name">歌手-歌名 (Singer - Name)</option>
-                                            <option value="name_singer">歌名-歌手 (Name - Singer)</option>
-                                        </select>
+                                        <div class="flex items-center gap-2">
+                                            <div class="flex-1 min-w-0">
+                                                <select id="setting-server-cache-naming"
+                                                    onchange="onNamingPatternSelectChange(this.value)"
+                                                    class="lm-select !w-full !py-2.5">
+                                                    <option value="standard">标准 (Name_-_Singer_-_Source_-_ID_-_Quality)</option>
+                                                    <option value="simple">简洁 (Name - Singer - Quality - Album)</option>
+                                                    <option value="singer_name_quality_album">歌手-歌名-音质-专辑 (Singer - Name - Quality - Album)</option>
+                                                    <option value="singer_name">歌手-歌名 (Singer - Name)</option>
+                                                    <option value="name_singer">歌名-歌手 (Name - Singer)</option>
+                                                    <option value="custom">自定义模板 (高级)</option>
+                                                </select>
+                                            </div>
+                                            <button type="button" id="naming-template-save-btn" onclick="saveNamingTemplates()"
+                                                class="hidden shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-emerald-500 hover:bg-emerald-600 shadow-sm shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer items-center gap-1.5"
+                                                title="保存并应用当前选择的歌曲命名方式">
+                                                <i class="fas fa-check text-[10px]"></i>
+                                                <span>应用</span>
+                                            </button>
+                                        </div>
+
+                                        <!-- 隐藏同步输入框（与 app.js 及弹窗工作室双向同步） -->
+                                        <input type="hidden" id="setting-server-download-dir-template" value="">
+                                        <input type="hidden" id="setting-server-custom-naming-template" value="{name} - {singer}">
+
+                                        <!-- 精简摘要卡片（仅选择「自定义模板 (高级)」时显示；点击弹出大窗口可视化模板工作室） -->
+                                        <div id="naming-template-editor-card"
+                                            class="hidden mt-3 rounded-2xl border t-border-main bg-gradient-to-br from-white/85 via-gray-50/70 to-emerald-50/35 dark:from-gray-900/75 dark:via-gray-900/55 dark:to-emerald-950/20 p-3.5 space-y-3 shadow-sm">
+
+                                            <!-- 顶部状态栏 -->
+                                            <div class="flex items-center justify-between gap-2 flex-wrap">
+                                                <span class="text-xs font-bold t-text-main flex items-center gap-1.5">
+                                                    <i class="fas fa-folder-tree text-emerald-500 text-[11px]"></i>
+                                                    <span>下载目录与高级命名模板</span>
+                                                </span>
+                                                <span id="naming-template-source-badge"
+                                                    class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/25">
+                                                    <i class="fas fa-link text-[9px]"></i>
+                                                    <span>跟随系统默认</span>
+                                                </span>
+                                            </div>
+
+                                            <!-- 精简路径与规则摘要（由 NamingTemplateEditor 渲染） -->
+                                            <div id="nt-summary-preview-body"></div>
+
+                                            <!-- 快捷操作栏 -->
+                                            <div class="pt-2 border-t t-border-main/60 flex items-center justify-between gap-2 flex-wrap">
+                                                <button type="button" id="naming-template-open-studio-btn"
+                                                    onclick="window.NamingTemplateEditor?.openModal()"
+                                                    class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 shadow-md shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer flex items-center gap-1.5">
+                                                    <i class="fas fa-wand-magic-sparkles text-[10px]"></i>
+                                                    <span>可视化配置模板</span>
+                                                </button>
+                                                <button type="button" id="btn-organize-existing-songs" onclick="openOrganizeExistingModal()"
+                                                    class="px-3 py-1.5 rounded-xl text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-500/12 hover:bg-sky-500/20 border border-sky-500/30 active:scale-95 transition-all cursor-pointer flex items-center gap-1.5">
+                                                    <i class="fas fa-folder-open text-[10px]"></i>
+                                                    <span>整理已有歌曲</span>
+                                                </button>
+                                            </div>
+                                        </div>
 
                                         <div class="mt-4 pt-3 border-t t-border-main flex items-center justify-between">
                                             <div>
@@ -6457,37 +6517,112 @@
         </div>
     </div>
 
-    <!-- SubPath Selection Modal -->
+    <!-- SubPath Selection Modal (非自定义目录多级树形筛选与管理弹窗) -->
     <div id="subpath-select-modal"
-        class="fixed inset-0 bg-black/60 z-[70] hidden flex items-center justify-center backdrop-blur-sm transition-opacity duration-300">
-        <div class="t-bg-panel rounded-xl w-full max-w-2xl flex flex-col shadow-2xl transform transition-transform duration-300 scale-95 opacity-0 overflow-hidden"
+        class="fixed inset-0 bg-black/60 z-[70] hidden flex items-center justify-center backdrop-blur-md transition-opacity duration-300">
+        <div class="t-bg-panel rounded-2xl w-full max-w-lg flex flex-col shadow-2xl transform transition-all duration-300 scale-95 opacity-0 overflow-hidden border t-border-main"
             id="subpath-select-modal-content">
             <!-- Header -->
-            <div class="p-4 border-b border-emerald-50 dark:border-emerald-900/30 flex justify-between items-center bg-emerald-50/30 dark:bg-emerald-950/20">
-                <div class="flex-1 text-center">
-                    <h3 class="t-text-main font-bold">选择子目录</h3>
+            <div
+                class="p-4 md:p-5 border-b t-border-main flex items-center justify-between bg-gradient-to-r from-emerald-500/10 via-emerald-500/5 to-transparent">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div
+                        class="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0 border border-emerald-500/20 shadow-sm">
+                        <i class="fas fa-folder-tree text-sm"></i>
+                    </div>
+                    <div class="min-w-0">
+                        <h3 id="subpath-modal-title" class="text-sm md:text-base font-bold t-text-main truncate">选择筛选目录</h3>
+                        <p id="subpath-modal-subtitle" class="text-[10px] t-text-muted mt-0.5 truncate">选择父级自动包含所有子层级，支持搜索、多选与目录管理</p>
+                    </div>
                 </div>
-                <button onclick="window.LocalMusicManager.closeSubPathModal()"
-                    class="absolute right-4 t-text-muted hover:text-emerald-500 transition-colors">
-                    <i class="fas fa-times text-lg"></i>
+                <button type="button" onclick="window.LocalMusicManager.closeSubPathModal()"
+                    class="w-8 h-8 rounded-xl flex items-center justify-center t-text-muted hover:text-emerald-500 hover:bg-black/5 dark:hover:bg-white/5 transition-colors shrink-0">
+                    <i class="fas fa-times text-sm"></i>
                 </button>
             </div>
 
-            <!-- Grid List -->
-            <div class="p-6 t-bg-panel max-h-[60vh] overflow-y-auto custom-scrollbar">
-                <div id="subpath-select-list" class="grid grid-cols-2 md:grid-cols-3 gap-4">
-                    <!-- Folders injected here -->
+            <!-- Main Body -->
+            <div class="p-4 md:p-5 flex flex-col gap-3 overflow-hidden">
+                <div class="cd-modal-card">
+                    <!-- Toolbar: Expand / Collapse / Badge / Multi-Select -->
+                    <div class="cd-side-tools" style="padding-top:.55rem">
+                        <button type="button" class="cd-side-tool" title="展开全部目录"
+                            onclick="window.LocalMusicManager.expandAllSubPaths(true)"><i class="fas fa-square-plus"></i></button>
+                        <button type="button" class="cd-side-tool" title="折叠全部目录"
+                            onclick="window.LocalMusicManager.expandAllSubPaths(false)"><i class="fas fa-square-minus"></i></button>
+                        <span id="lm-subpath-selected-badge" class="cd-side-badge" style="margin-left:.35rem">全部</span>
+                        <button type="button" id="lm-subpath-multi-switch" class="cd-multi-switch"
+                            title="开启后点击即多选（等同按住 Ctrl）"
+                            onclick="window.LocalMusicManager.toggleSubPathMultiMode()">
+                            <span class="cd-multi-track"><span class="cd-multi-knob"></span></span>
+                            <span>多选</span>
+                        </button>
+                    </div>
+
+                    <!-- Search Bar -->
+                    <div class="px-2.5 pb-2">
+                        <div class="relative">
+                            <i class="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] t-text-muted opacity-60"></i>
+                            <input type="text" id="subpath-search-input" placeholder="搜索目录名称或路径..." autocomplete="off"
+                                oninput="window.LocalMusicManager.filterSubPathTree(this.value)"
+                                class="w-full pl-7 pr-7 py-1.5 rounded-lg text-xs bg-black/[0.04] dark:bg-white/[0.05] border t-border-main t-text-main outline-none focus:border-emerald-500/60 focus:ring-2 focus:ring-emerald-500/20 transition-all">
+                            <button type="button" id="subpath-search-clear-btn"
+                                onclick="window.LocalMusicManager.clearSubPathSearch()"
+                                class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-[10px] t-text-muted hover:text-emerald-500 p-0.5 cursor-pointer"
+                                title="清空搜索">
+                                <i class="fas fa-times-circle"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Collapsible Directory Tree -->
+                    <div id="subpath-select-list" class="cd-side-tree custom-scrollbar" style="max-height:38vh">
+                        <!-- Folders injected here -->
+                    </div>
+                </div>
+
+                <!-- New Folder Quick Create Bar -->
+                <div class="flex items-center gap-2">
+                    <div class="relative flex-1">
+                        <i class="fas fa-folder-plus absolute left-3 top-1/2 -translate-y-1/2 text-xs text-emerald-500/80"></i>
+                        <input type="text" id="new-subfolder-input" placeholder="新建目录（支持多级，如 歌手/专辑）..." autocomplete="off"
+                            onkeydown="if(event.key==='Enter'){event.preventDefault();window.LocalMusicManager.createSubFolder();}"
+                            class="w-full pl-8 pr-3 py-1.5 bg-white dark:bg-gray-900/80 border t-border-main rounded-xl text-xs t-text-main outline-none focus:border-emerald-500/60 focus:ring-2 focus:ring-emerald-500/20 transition-all">
+                    </div>
+                    <button type="button" onclick="window.LocalMusicManager.createSubFolder()"
+                        class="px-3.5 py-1.5 bg-emerald-500/12 hover:bg-emerald-500 text-emerald-600 dark:text-emerald-400 hover:text-white border border-emerald-500/25 rounded-xl text-xs font-bold transition-all whitespace-nowrap active:scale-95 cursor-pointer">
+                        新建
+                    </button>
+                </div>
+
+                <!-- Contextual Hint -->
+                <div id="lm-subpath-tree-hint" class="text-[11px] t-text-muted px-1 flex items-center gap-1.5">
+                    <i class="fas fa-info-circle text-emerald-500 shrink-0"></i>
+                    <span id="lm-subpath-tree-hint-text">当前为全部歌曲。点击目录筛选；开启“多选”或按住 Ctrl 可多选。</span>
                 </div>
             </div>
 
-            <!-- Footer for New Folder -->
-            <div class="p-4 border-t t-border-main bg-gray-50/50 dark:bg-gray-800/30 flex gap-2">
-                <input type="text" id="new-subfolder-input" placeholder="新文件夹名称..." autocomplete="off"
-                    class="flex-1 bg-white dark:bg-gray-900 border t-border-main rounded-xl px-4 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500/50">
-                <button onclick="window.LocalMusicManager.createSubFolder()"
-                    class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-sm font-bold shadow-sm transition-all whitespace-nowrap">
-                    创建文件夹
+            <!-- Footer -->
+            <div id="lm-subpath-modal-footer"
+                class="p-3.5 md:p-4 border-t t-border-main bg-gray-50/60 dark:bg-gray-800/40 flex items-center justify-between gap-3">
+                <button type="button" id="lm-subpath-reset-all-btn"
+                    onclick="window.LocalMusicManager.resetSubPathPendingToAll()"
+                    class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors border border-emerald-500/25 flex items-center gap-1.5 active:scale-95 cursor-pointer">
+                    <i class="fas fa-undo-alt text-[9px]"></i>
+                    恢复全部
                 </button>
+                <div class="flex items-center gap-2.5 ml-auto">
+                    <button type="button" onclick="window.LocalMusicManager.closeSubPathModal()"
+                        class="px-4 py-1.5 rounded-xl text-xs font-medium t-text-muted hover:bg-gray-200/60 dark:hover:bg-gray-700/50 transition-colors active:scale-95 cursor-pointer">
+                        取消
+                    </button>
+                    <button type="button" id="lm-subpath-confirm-btn"
+                        onclick="window.LocalMusicManager.confirmSubPathSelection()"
+                        class="px-6 py-1.5 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-500/20 transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer">
+                        <i class="fas fa-check text-xs"></i>
+                        确定
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -8117,6 +8252,27 @@
                         </label>
                     </div>
 
+                    <!-- 歌单目录下应用自定义子目录模板开关 -->
+                    <div
+                        class="flex items-start justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <i class="fas fa-folder-tree text-teal-500 text-xs"></i>
+                                <span class="text-xs font-bold text-gray-800 dark:text-gray-100">歌单目录下应用自定义子目录模板</span>
+                            </div>
+                            <p id="sd-dir-template-path-hint" class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed">
+                                当前路径结构：<code class="font-mono text-emerald-600 dark:text-emerald-400">music/&lt;用户&gt;/&lt;歌单名&gt;/歌曲文件</code>
+                            </p>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                            <input type="checkbox" id="sd-apply-dir-template-switch" class="sr-only peer"
+                                onchange="window.SyncDownloadPanel.onApplyDirTemplateChange(this.checked)">
+                            <div
+                                class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-teal-500 shadow-inner">
+                            </div>
+                        </label>
+                    </div>
+
                     <!-- 存储位置设置 -->
                     <div id="sd-storage-row"
                         class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
@@ -8423,6 +8579,8 @@
     <script src="js/library/search_requests.js"></script>
     <script src="js/ui/ui_accessibility.js"></script>
     <script src="js/ui/dynamic_backgrounds.js"></script>
+    <script src="/js/naming-template.js"></script>
+    <script src="js/ui/naming_template_editor.js"></script>
     <script src="app.js"></script>
     <script src="js/player/chromecast.js"></script>
 </body>

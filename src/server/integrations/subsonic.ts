@@ -9,7 +9,7 @@ import { URL } from 'url'
 import { getUserSpace, getUserDirname, getUserConfig } from '@/user'
 import { createRatingSnapshot, withMetaLock } from '../rating/ratingSnapshot'
 import { callUserApiGetMusicUrl } from '@/server/sources/userApi'
-import { downloadAndCache, checkCache, serveCacheFile, getFileName, getCacheDir, getCacheCover } from '@/server/music/fileCache'
+import { downloadAndCache, checkCache, serveCacheFile, getFileName, getSubPath, getCacheDir, getCacheCover } from '@/server/music/fileCache'
 import { resolveOpenlistCacheEntry, onSongPlayed, onExplicitDownload, isOpenlistCacheFirstEnabled } from '@/server/openlist/openlistBackup'
 import {
     getSingerPic, getSingerDetail, getSingerMid, nameSimilarity,
@@ -6571,7 +6571,11 @@ class SubsonicHandler {
               for (const q of cloudQualities) {
                 for (const folder of ['cache', 'music'] as const) {
                   const openlistBase = getFileName(musicInfo, q, folder === 'music', username)
-                  openlistHit = await resolveOpenlistCacheEntry(username, folder, openlistBase, { id: musicInfo.id || id, source, quality: q }, playbackSignal)
+                  const openlistSubPath = (folder === 'music' && typeof getSubPath === 'function')
+                    ? getSubPath(musicInfo, q, true, username)
+                    : ''
+                  const openlistTarget = openlistSubPath ? `${openlistSubPath}/${openlistBase}` : openlistBase
+                  openlistHit = await resolveOpenlistCacheEntry(username, folder, openlistTarget, { id: musicInfo.id || id, source, quality: q }, playbackSignal)
                   if (openlistHit) break
                 }
                 if (openlistHit) break
