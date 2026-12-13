@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { DEFAULT_OFFICIAL_RADIOS } from './officialRadiosDefaults'
 
 export interface OfficialRadioStation {
   id: string
@@ -43,6 +44,7 @@ export function loadOfficialRadios(): OfficialRadioStore {
   if (cache) return cache
   const file = getStoreFile()
   let store: OfficialRadioStore = { ...DEFAULT_STORE }
+  let usingDefaults = false
   try {
     if (fs.existsSync(file)) {
       const raw = JSON.parse(fs.readFileSync(file, 'utf-8'))
@@ -57,10 +59,21 @@ export function loadOfficialRadios(): OfficialRadioStore {
         }
       }
     }
+    // 文件不存在，或 stations 为空 → 用内置默认值（175 路官方广播）并写回磁盘
+    if (!store.stations || store.stations.length === 0) {
+      store = JSON.parse(JSON.stringify(DEFAULT_OFFICIAL_RADIOS)) as OfficialRadioStore
+      usingDefaults = true
+    }
   } catch (err: any) {
     if (err?.code !== 'ENOENT') {
       console.error('[官方电台] 解析/加载 official-radios.json 异常:', err)
     }
+    store = JSON.parse(JSON.stringify(DEFAULT_OFFICIAL_RADIOS)) as OfficialRadioStore
+    usingDefaults = true
+  }
+  if (usingDefaults) {
+    saveOfficialRadios(store) // 落盘，下次启动直接读文件
+    console.log(`[官方电台] 已用内置默认值（${store.stations.length} 路）初始化 official-radios.json`)
   }
   cache = store
   return store
