@@ -473,6 +473,17 @@
                     <span>备份管理</span>
                 </a>
 
+                <!-- 官方电台配置菜单 -->
+                <a href="#" class="nav-item" data-view="official-radios">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M4.93 19.07A10 10 0 0 1 4.93 4.93" />
+                        <path d="M19.07 4.93A10 10 0 0 1 19.07 19.07" />
+                        <circle cx="12" cy="12" r="3" />
+                        <circle cx="12" cy="12" r="9" />
+                    </svg>
+                    <span>电台配置</span>
+                </a>
+
                 <a href="#" class="nav-item" data-view="logs">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -2565,6 +2576,31 @@
                     </div>
                     <div id="logs-content" class="logs-content glass"></div>
                 </div>
+                <!-- 官方网络广播电台配置视图 -->
+                <div id="view-official-radios" class="view">
+                    <div class="view-header">
+                        <div class="header-left">
+                            <h3>官方网络广播电台</h3>
+                            <p class="text-secondary">
+                                来自央广、国际在线等 broadcaster 官方 HLS 直播源。
+                                格式：JSON，根节点含 version / source / stations[]。
+                                每个 station 必须有 id / name / streamUrl；
+                                可选 group（省市分组）、homepageUrl、coverArt。
+                                修改保存后，Subsonic 客户端（音流等）的「网络电台」列表会立即看到最新内容。
+                            </p>
+                        </div>
+                        <div class="header-right">
+                            <button id="official-radios-load" class="btn-secondary" type="button">重新加载</button>
+                            <button id="official-radios-save" class="btn-primary" type="button">保存</button>
+                            <button id="official-radios-format" class="btn-secondary" type="button">格式化</button>
+                            <span id="official-radios-status" class="status-indicator hidden"></span>
+                        </div>
+                    </div>
+                    <div id="official-radios-meta" class="official-radios-meta"></div>
+                    <textarea id="official-radios-editor" class="code-editor"
+                        placeholder='{"version":1,"stations":[]}'></textarea>
+                </div>
+
                 <!-- 备份管理视图 (快照管理 & 系统配置备份) -->
                 <!-- 备份管理（统一入口）：概览 / 本地备份 / 云端备份 / 数据恢复 / 记录与校验 / OpenList 播放缓存 -->
                 <div id="view-backups" class="view">

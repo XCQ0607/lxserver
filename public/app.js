@@ -545,6 +545,7 @@ class App {
             config: '系统配置',
             logs: '系统日志',
             backups: '备份管理',
+            'official-radios': '电台配置',
             subsonic: 'Subsonic 配置',
             files: '文件管理',
             about: '关于'
@@ -573,6 +574,9 @@ class App {
                 break;
             case 'subsonic':
                 this.loadSubsonicConfig();
+                break;
+            case 'official-radios':
+                this.loadOfficialRadiosConfig();
                 break;
             case 'backups': {
                 const targetTab = this._bmPendingTab || this.currentBackupCenterTab || 'overview';
@@ -3940,6 +3944,79 @@ class App {
             if (!silent) showError('配置保存失败: ' + err.message);
             throw err;
         }
+    }
+
+
+    async loadOfficialRadiosConfig() {
+        const editor = document.getElementById('official-radios-editor');
+        const meta = document.getElementById('official-radios-meta');
+        const btnLoad = document.getElementById('official-radios-load');
+        const btnSave = document.getElementById('official-radios-save');
+        const btnFormat = document.getElementById('official-radios-format');
+        if (!editor) return;
+
+        const authHeader = () => ({ 'x-frontend-auth': this.adminPassword || '' });
+        const showStatus = (ok, text) => {
+            const s = document.getElementById('official-radios-status');
+            if (!s) return;
+            s.textContent = text;
+            s.classList.remove('hidden', 'ok', 'err');
+            s.classList.add(ok ? 'ok' : 'err');
+            clearTimeout(this._radioStatusTimer);
+            this._radioStatusTimer = setTimeout(() => s.classList.add('hidden'), 2500);
+        };
+
+        const load = async () => {
+            editor.value = '加载中...';
+            try {
+                const res = await fetch('/api/admin/official-radios', { headers: authHeader() });
+                if (!res.ok) throw new Error(`${res.status}`);
+                const data = await res.json();
+                editor.value = JSON.stringify(data, null, 2);
+                const count = (data.stations || []).length;
+                const groups = [...new Set((data.stations || []).map(s => s.group).filter(Boolean))].length;
+                meta.innerHTML = `<span class="chip">电台 ${count}</span><span class="chip">分组 ${groups}</span><span class="chip">updated ${data.updatedAt || '-'}</span>`;
+                showStatus(true, '已加载');
+            } catch (err) {
+                editor.value = '';
+                showStatus(false, '加载失败: ' + err.message);
+            }
+        };
+
+        const save = async () => {
+            let parsed;
+            try { parsed = JSON.parse(editor.value); }
+            catch { showStatus(false, 'JSON 格式错误'); return; }
+            if (!parsed.stations || !Array.isArray(parsed.stations)) {
+                showStatus(false, 'stations 必须是数组'); return;
+            }
+            try {
+                const res = await fetch('/api/admin/official-radios', {
+                    method: 'PUT',
+                    headers: { ...authHeader(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify(parsed),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || res.status);
+                showStatus(true, `已保存 ${data.count} 路`);
+                // 重新加载拿到 updatedAt
+                setTimeout(load, 500);
+            } catch (err) { showStatus(false, '保存失败: ' + err.message); }
+        };
+
+        const fmt = () => {
+            try {
+                editor.value = JSON.stringify(JSON.parse(editor.value), null, 2);
+                showStatus(true, '已格式化');
+            } catch { showStatus(false, 'JSON 格式错误'); }
+        };
+
+        // 绑定事件（避免重复绑定）
+        if (!btnLoad.dataset.bound) { btnLoad.addEventListener('click', load); btnLoad.dataset.bound = '1'; }
+        if (!btnSave.dataset.bound) { btnSave.addEventListener('click', save); btnSave.dataset.bound = '1'; }
+        if (!btnFormat.dataset.bound) { btnFormat.addEventListener('click', fmt); btnFormat.dataset.bound = '1'; }
+
+        await load();
     }
 
 

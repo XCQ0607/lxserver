@@ -26,6 +26,8 @@ import { proxyCoverImage } from '@/server/media/coverProxy'
 import { subsonicLog } from '@/utils/log4js'
 import { fetchGenres, fetchRadios, fetchPlaylistsByGenre, fetchRadioSongs, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
+import { pickSequentialIndex, commitServed } from '@/server/music/radioCursor'
+import { listOfficialRadioStations } from '@/server/music/officialRadios'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
 import { getCustomMusicDir, serveCustomFile, getCustomCover } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
@@ -4143,6 +4145,7 @@ class SubsonicHandler {
         try {
             const official = await fetchRadios()           // QQ 官方电台：streamUrl 指向本服 /rest/stream?id=radio_tx_*
             const officialUsable = await this.isOfficialRadioAvailable(official) // 上游取歌接口失效时隐藏，避免「点了没反应」
+            const officialRadioStations = listOfficialRadioStations() // 中国官方广播电台（央广等）：HLS m3u8，绝对 URL
             const userStations = listRadioStations(username) // 用户自建电台：分用户独立落盘持久化
             const playlistStations = await this.getPlaylistRadioStations() // 音乐源歌单：本服随机取歌
             // [修复] 本服生成的电台 streamUrl 是相对路径（/rest/stream?id=radio_tx_99），
@@ -4174,6 +4177,13 @@ class SubsonicHandler {
             }
 
             const stations = [
+                ...officialRadioStations.map((s) => ({
+                    id: s.id,
+                    name: s.name,
+                    streamUrl: s.streamUrl, // 已是绝对 URL，absolutize 会原样返回
+                    homepageUrl: s.homepageUrl || '',
+                    coverArt: s.coverArt || undefined,
+                })),
                 ...(officialUsable ? official : []).map((r: any) => ({
                     id: r.id,
                     name: r.name,
