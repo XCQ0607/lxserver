@@ -473,7 +473,7 @@
                     <span>备份管理</span>
                 </a>
 
-                <!-- 官方电台配置菜单 -->
+                <!-- 服务器共享电台配置菜单 -->
                 <a href="#" class="nav-item" data-view="official-radios">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M4.93 19.07A10 10 0 0 1 4.93 4.93" />
@@ -481,7 +481,7 @@
                         <circle cx="12" cy="12" r="3" />
                         <circle cx="12" cy="12" r="9" />
                     </svg>
-                    <span>电台配置</span>
+                    <span>共享电台</span>
                 </a>
 
                 <a href="#" class="nav-item" data-view="logs">
@@ -2576,25 +2576,29 @@
                     </div>
                     <div id="logs-content" class="logs-content glass"></div>
                 </div>
-                <!-- 官方网络广播电台配置视图 -->
+                <!-- 服务器共享电台配置视图 -->
                 <div id="view-official-radios" class="view">
                     <div class="view-header">
                         <div class="header-left">
-                            <h3>官方网络广播电台</h3>
+                            <h3>共享电台配置</h3>
                             <p class="text-secondary">
-                                来自央广、国际在线等 broadcaster 官方 HLS 直播源。
-                                修改后点「保存」立即生效，Subsonic 客户端（音流等）的网络电台列表会看到最新内容。
+                                服务器级共享电台，所有 Subsonic 用户可见。未预置任何电台，电台源完全由管理员添加或导入；代码和仓库不提供电台地址。
+                                Subsonic 网络电台列表只包含这里的共享电台和用户自建电台，不会自动拼接 QQ 或歌单电台。
+                                数据保存在运行时 data/official-radios.json；修改后点「保存」生效，客户端重新拉取网络电台列表即可看到。
+                            </p>
+                            <p class="text-secondary">
+                                CSV 列：id、name、streamUrl、group、homepageUrl、coverArt（名称和流地址必填）。导入会全量替换当前待保存列表，确认后仍需点「保存」才写入服务器。
                             </p>
                         </div>
                         <div class="header-right">
                             <span id="or-count" class="chip">0 路</span>
                             <input type="text" id="or-search" class="input-sm" placeholder="搜索名称/分组..." style="width:180px;padding:6px 10px;border-radius:6px;border:1px solid var(--border, #3a3a4a);background:var(--bg-input, rgba(255,255,255,.04));color:var(--text, #ddd);">
                             <button id="or-btn-add" class="btn-primary" type="button">＋ 添加</button>
-                            <button id="or-btn-import" class="btn-secondary" type="button">批量导入</button>
-                            <button id="or-btn-export" class="btn-secondary" type="button">导出 JSON</button>
+                            <button id="or-btn-import" class="btn-secondary" type="button">导入 CSV（全量覆盖）</button>
+                            <button id="or-btn-export" class="btn-secondary" type="button">导出 CSV</button>
                             <button id="or-btn-save" class="btn-primary" type="button">保存</button>
                             <button id="or-btn-reload" class="btn-secondary" type="button">重置</button>
-                            <input type="file" id="or-file-input" accept=".json" style="display:none">
+                            <input type="file" id="or-file-input" accept=".csv,text/csv,text/plain" style="display:none">
                             <span id="or-status" class="status-indicator hidden"></span>
                         </div>
                     </div>

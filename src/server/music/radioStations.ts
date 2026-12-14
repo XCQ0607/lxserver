@@ -1,8 +1,8 @@
 /**
  * 用户自建网络电台（Internet Radio Station）分用户隔离持久化。
  *
- * 与「官方电台」(QQ music radio_tx_*，由 discovery.fetchRadios 实时抓取) 不同，
- * 用户自建电台由用户在客户端（如音流）粘贴 streamUrl 添加，需落盘持久化。
+ * 与管理员维护的服务器级共享电台（officialRadios.ts）不同，
+ * 用户自建电台由用户在客户端（如音流）粘贴外部 streamUrl 添加，按账号落盘持久化。
  *
  * 存储路径：data/users/<username>/radioStations.json
  * 各用户自建电台独立隔离存储，互不干扰。

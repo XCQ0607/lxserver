@@ -1,13 +1,13 @@
 /**
- * 官方网络广播电台（中国中央广播电视总台等 broadcaster 官方源）。
+ * 服务器级共享网络广播电台。
  *
  * 与 radioStations.ts（用户自建电台、分用户隔离落盘）不同：
- * - 官方电台是服务器级共享资源，所有用户可见；
- * - 数据文件：data/official-radios.json；
+ * - 共享电台由管理员统一维护，所有 Subsonic 用户可见；
+ * - 数据文件：data/official-radios.json（文件名沿用既有版本以兼容已部署数据）；
  * - Subsonic 客户端通过 getInternetRadioStations 统一拉取；
- * - Admin 后台可读写 JSON。
+ * - Admin 后台可编辑，或通过 CSV 全量导入/导出。
  *
- * 电台数据完全由管理员通过 Admin 页面或 JSON 文件维护，代码与仓库不内置任何电台地址。
+ * 代码与仓库不内置、不自动抓取、不拼接任何电台来源。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -58,7 +58,7 @@ export function loadOfficialRadios(): OfficialRadioStore {
     }
   } catch (err: any) {
     if (err?.code !== 'ENOENT') {
-      console.error('[官方电台] 解析/加载 official-radios.json 异常:', err)
+      console.error('[共享电台] 解析/加载 official-radios.json 异常:', err)
     }
   }
   cache = store

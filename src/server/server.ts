@@ -12049,6 +12049,38 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // 管理员维护的共享电台配置：所有用户可见，数据仅来自运行时 data/official-radios.json
+      if (pathname === '/api/admin/official-radios' && (req.method === 'GET' || req.method === 'PUT')) {
+        if (req.headers['x-frontend-auth'] !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: 'Unauthorized' })); return
+        }
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify(loadOfficialRadios(), null, 2))
+          return
+        }
+        try {
+          const chunks: Buffer[] = []
+          for await (const c of req) chunks.push(c as Buffer)
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
+          if (!parsed || !Array.isArray(parsed.stations)) {
+            res.writeHead(400); res.end(JSON.stringify({ error: 'stations 必须是数组' })); return
+          }
+          for (const s of parsed.stations) {
+            if (!s || typeof s.id !== 'string' || typeof s.name !== 'string' || typeof s.streamUrl !== 'string') {
+              res.writeHead(400); res.end(JSON.stringify({ error: '每个电台必须有 id/name/streamUrl 字符串字段' })); return
+            }
+          }
+          saveOfficialRadios({ version: parsed.version ?? 1, source: parsed.source, stations: parsed.stations })
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ success: true, count: parsed.stations.length }))
+        } catch (err: any) {
+          res.writeHead(400); res.end(JSON.stringify({ error: err.message || 'JSON 解析失败' }))
+        }
+        return
+      }
+
       // System Update APIs (Admin Auth Required)
       if (pathname === '/api/update/check' && req.method === 'GET') {
         const auth = req.headers['x-frontend-auth']
@@ -12141,46 +12173,6 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.end(JSON.stringify({ success: false, error: err?.message || '打开安装包失败' }))
           }
         })
-
-      // [新增] 官方网络广播电台配置 API
-      if (pathname === '/api/admin/official-radios' && (req.method === 'GET' || req.method === 'PUT')) {
-        const auth = req.headers['x-frontend-auth']
-        if (auth !== global.lx.config['admin.password']) {
-          res.writeHead(401); res.end('Unauthorized'); return
-        }
-        if (req.method === 'GET') {
-          const store = loadOfficialRadios()
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-          res.end(JSON.stringify(store, null, 2))
-          return
-        }
-        // PUT: 接收完整 JSON store
-        try {
-          const chunks: Buffer[] = []
-          for await (const c of req) chunks.push(c as Buffer)
-          const raw = Buffer.concat(chunks).toString('utf-8')
-          const parsed = JSON.parse(raw)
-          if (!parsed || !Array.isArray(parsed.stations)) {
-            res.writeHead(400); res.end(JSON.stringify({ error: 'stations 必须是数组' })); return
-          }
-          // 基础校验
-          for (const s of parsed.stations) {
-            if (!s || typeof s.id !== 'string' || typeof s.name !== 'string' || typeof s.streamUrl !== 'string') {
-              res.writeHead(400); res.end(JSON.stringify({ error: `每个电台必须有 id/name/streamUrl 字符串字段` })); return
-            }
-          }
-          saveOfficialRadios({
-            version: parsed.version ?? 1,
-            source: parsed.source,
-            stations: parsed.stations,
-          })
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-          res.end(JSON.stringify({ success: true, count: parsed.stations.length }))
-        } catch (err: any) {
-          res.writeHead(400); res.end(JSON.stringify({ error: err.message || 'JSON 解析失败' }))
-        }
-        return
-      }
 
       // Restart Server API
       if (pathname === '/api/restart' && req.method === 'POST') {

@@ -24,9 +24,8 @@ import { buildQueryVariants, toSimplified } from '@/server/utils/zhConvert'
 import { getCachedDislikeRuleSet, invalidateDislikeCache } from '@/server/utils/dislikeCache'
 import { proxyCoverImage } from '@/server/media/coverProxy'
 import { subsonicLog } from '@/utils/log4js'
-import { fetchGenres, fetchRadios, fetchPlaylistsByGenre, fetchRadioSongs, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
+import { fetchGenres, fetchPlaylistsByGenre, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
-import { pickSequentialIndex, commitServed } from '@/server/music/radioCursor'
 import { listOfficialRadioStations } from '@/server/music/officialRadios'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
 import { getCustomMusicDir, serveCustomFile, getCustomCover } from '@/server/music/customMusicManager'
@@ -36,17 +35,6 @@ import { probeFfmpeg, getFfmpegPath } from '@/server/utils/ffmpeg'
 import { parseLyrics } from '@/utils/lrcTool'
 import type { LocalTrack } from '@/server/music/subsonicLocal'
 
-// 音乐源歌单 → 电台 列表缓存（避免每次 getInternetRadioStations 都枚举全部音源实拉）
-let playlistRadioCache: { ts: number; stations: any[] } | null = null
-const PLAYLIST_RADIO_TTL = 10 * 60 * 1000
-
-// QQ 官方电台(radio_tx_*)可用性探测缓存：
-// QQ 的 GetRadioSong 接口已返回 500003、旧接口直接 404（上游失效），官方电台点了必然失败。
-// 与其把一堆「点了没反应」的电台暴露给客户端，不如在上游恢复前不返回它们；
-// 每 OFFICIAL_RADIO_TTL 用一首歌探测一次，上游恢复后自动重新出现（自愈）。
-let officialRadioAvailability: { ts: number; available: boolean } | null = null
-const OFFICIAL_RADIO_TTL = 10 * 60 * 1000
-const OFFICIAL_RADIO_PROBE_TIMEOUT = 6000
 import fs from 'fs'
 import path from 'path'
 // @ts-ignore
@@ -2851,29 +2839,6 @@ class SubsonicHandler {
                     }
                 }
             */
-        } else if (id.startsWith('radio_tx_')) {
-            // [新增] 处理电台详情，作为虚拟专辑返回
-            const radioId = id.replace('radio_tx_', '')
-            try {
-                const songs = await fetchRadioSongs(radioId)
-                listName = '官方电台' // 默认名，如果有缓存可以查找真实名
-                musics = (songs || []).map((s: any) => ({
-                    id: `tx_${s.songmid || s.mid}`,
-                    name: s.songname || s.name,
-                    singer: (s.singer || []).map((si: any) => si.name).join('、'),
-                    source: 'tx',
-                    songmid: s.songmid || s.mid,
-                    interval: s.interval || 0,
-                    img: s.albummid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.albummid}.jpg` : '',
-                    meta: {
-                        albumName: '官方电台',
-                        albumId: id,
-                        picUrl: s.albummid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.albummid}.jpg` : ''
-                    }
-                } as any))
-            } catch (e) {
-                subsonicLog.error(`[Subsonic] Fetch radio songs failed:`, e)
-            }
         } else if (id.startsWith('alb_tx_playlist_')) {
             // [新增] 处理虚拟出的歌单详情
             const dissid = id.replace('alb_tx_playlist_', '')
@@ -3081,7 +3046,6 @@ class SubsonicHandler {
                 { id: 'local', parent: 'root', title: 'NAS 本地音乐', isDir: true },
                 { id: 'love', parent: 'root', title: '我的收藏', isDir: true, coverArt: (listData.loveList[0] as any)?.meta?.picUrl || (listData.loveList[0] as any)?.img || 'logo' },
                 { id: 'default', parent: 'root', title: '默认列表', isDir: true, coverArt: (listData.defaultList[0] as any)?.meta?.picUrl || (listData.defaultList[0] as any)?.img || 'logo' },
-                { id: 'radios', parent: 'root', title: '官方电台', isDir: true },
                 ...listData.userList.map((l: any) => ({
                     id: l.id,
                     parent: 'root',
@@ -3103,29 +3067,6 @@ class SubsonicHandler {
             }, format)
         }
 
-        if (id === 'radios') {
-            // [新增] 返回官方电台列表
-            // const radios = await fetchRadios()
-            const radios: any[] = []
-            const dirs = radios.map(r => ({
-                id: r.id,
-                parent: 'radios',
-                title: r.name,
-                name: r.name,
-                isDir: true,
-                coverArt: r.coverArt
-            }))
-            if (format === 'json') {
-                return this.sendResponse(res, { directory: { id: 'radios', name: '官方电台', child: dirs } }, format)
-            }
-            return this.sendResponse(res, {
-                directory: {
-                    attrs: { id: 'radios', name: '官方电台' },
-                    children: { child: dirs.map(d => ({ attrs: d })) }
-                }
-            }, format)
-        }
-
         let musics: LX.Music.MusicInfo[] = []
         let dirName = 'Unknown'
         let ratingStar = 0 // 评星歌单星级；0 表示非评星歌单
@@ -3139,30 +3080,6 @@ class SubsonicHandler {
             musics = groups.get(star) || []
             ratingStar = star
             dirName = star === 1 ? '★☆☆☆☆ 1星 · 我不喜欢' : `${'★'.repeat(star)}${'☆'.repeat(5 - star)} ${star}星`
-        } else if (id.startsWith('radio_tx_')) {
-            // [新增] 返回具体电台内的歌曲
-            // const radioId = id.replace('radio_tx_', '')
-            try {
-                // const songs = await fetchRadioSongs(radioId)
-                const songs: any[] = []
-                dirName = '电台列表'
-                musics = (songs || []).map((s: any) => ({
-                    id: `tx_${s.songmid || s.mid}`,
-                    name: s.songname || s.name,
-                    singer: (s.singer || []).map((si: any) => si.name).join('、'),
-                    source: 'tx',
-                    songmid: s.songmid || s.mid,
-                    interval: s.interval || 0,
-                    img: s.albummid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.albummid}.jpg` : '',
-                    meta: {
-                        albumName: '官方电台',
-                        albumId: id,
-                        picUrl: s.albummid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${s.albummid}.jpg` : ''
-                    }
-                } as any))
-            } catch (e) {
-                subsonicLog.error(`[Subsonic] Fetch radio songs failed:`, e)
-            }
         } else if (id === 'love') {
             musics = listData.loveList
             dirName = '我的收藏'
@@ -4059,98 +3976,11 @@ class SubsonicHandler {
             : { internetRadioStation: { attrs: station } }
     }
 
-    /**
-     * 音乐源歌单 → 电台站点：枚举各音源 songList.getList 的公开热门歌单，
-     * 每个歌单包装成一个 Internet Radio Station（id=radio_pl_<source>_<plId>），
-     * 播放时由 stream 处理随机取歌单内一首歌（见 handleStream 的 radio_pl_ 分支）。
-     * 结果缓存 10 分钟，避免每次打开电台页都实拉全部音源。
-     */
-    private async getPlaylistRadioStations(): Promise<any[]> {
-        const now = Date.now()
-        if (playlistRadioCache && now - playlistRadioCache.ts < PLAYLIST_RADIO_TTL) {
-            return playlistRadioCache.stations
-        }
-        const stations: any[] = []
-        const perSourceCap = 12
-        const totalCap = 90
-        const sources = Object.keys((musicSdk as any) || {}).filter(
-            (s) => (musicSdk as any)[s]?.songList?.getList && (musicSdk as any)[s]?.songList?.getListDetail,
-        )
-        for (const source of sources) {
-            if (stations.length >= totalCap) break
-            try {
-                const res: any = await (musicSdk as any)[source].songList.getList('hot', '', 1)
-                const list: any[] = res?.list || []
-                for (const item of list.slice(0, perSourceCap)) {
-                    let rawPlId = String(item.id ?? item.dissid ?? item.tid ?? item.listId)
-                    if (!rawPlId) continue
-                    // [优化] 清洗酷我等平台的复合 ID (如 digest-8__3000520107 -> 3000520107 或 5-3000520107)，使 URL 更清爽
-                    let cleanPlId = rawPlId
-                    if (rawPlId.startsWith('digest-')) {
-                        cleanPlId = rawPlId.replace(/^digest-8__/, '').replace(/^digest-/, '').replace('__', '-')
-                    }
-                    const stationId = `radio_pl_${source}_${cleanPlId}`
-                    const cover = item.img || item.pic || item.cover || item.coverUrl || item.picUrl || ''
-                    stations.push({
-                        id: stationId,
-                        name: item.name || `歌单(${source})`,
-                        streamUrl: `/rest/stream?id=${stationId}`,
-                        homepageUrl: '',
-                        coverArt: cover || undefined,
-                    })
-                    if (stations.length >= totalCap) break
-                }
-            } catch (err) {
-                subsonicLog.warn(`[Subsonic] getPlaylistRadioStations source ${source} failed: ${(err as any)?.message || err}`)
-            }
-        }
-        playlistRadioCache = { ts: now, stations }
-        return stations
-    }
-
-    /**
-     * 官方电台(QQ radio_tx_*)可用性探测：上游 GetRadioSong 若取不到歌（接口已废弃，返回 500003 / 旧接口 404），
-     * 则官方电台整体判定为不可用、暂不返回给客户端；结果缓存 OFFICIAL_RADIO_TTL，上游恢复后自动重新出现。
-     * 带超时，避免拖慢电台列表请求。
-     */
-    private async isOfficialRadioAvailable(radios: any[]): Promise<boolean> {
-        if (!radios || radios.length === 0) return false
-        const now = Date.now()
-        if (officialRadioAvailability && now - officialRadioAvailability.ts < OFFICIAL_RADIO_TTL) {
-            return officialRadioAvailability.available
-        }
-        let available = false
-        try {
-            const probeId = String(radios[0].id).replace('radio_tx_', '')
-            const songs = await Promise.race([
-                fetchRadioSongs(probeId),
-                new Promise<any[]>((resolve) => {
-                    const t = setTimeout(() => resolve([]), OFFICIAL_RADIO_PROBE_TIMEOUT)
-                    // 探测计时器不应阻碍进程退出
-                    if (typeof (t as any).unref === 'function') (t as any).unref()
-                }),
-            ])
-            available = Array.isArray(songs) && songs.length > 0
-        } catch {
-            available = false
-        }
-        officialRadioAvailability = { ts: now, available }
-        if (!available) {
-            subsonicLog.warn('[Subsonic] 官方电台上游取歌接口不可用，已暂时从电台列表隐藏（上游恢复后自动出现）')
-        }
-        return available
-    }
-
     private async handleGetInternetRadioStations(res: http.ServerResponse, username: string, params: URLSearchParams, format: string) {
         try {
-            const official = await fetchRadios()           // QQ 官方电台：streamUrl 指向本服 /rest/stream?id=radio_tx_*
-            const officialUsable = await this.isOfficialRadioAvailable(official) // 上游取歌接口失效时隐藏，避免「点了没反应」
-            const officialRadioStations = listOfficialRadioStations() // 中国官方广播电台（央广等）：HLS m3u8，绝对 URL
-            const userStations = listRadioStations(username) // 用户自建电台：分用户独立落盘持久化
-            const playlistStations = await this.getPlaylistRadioStations() // 音乐源歌单：本服随机取歌
-            // [修复] 本服生成的电台 streamUrl 是相对路径（/rest/stream?id=radio_tx_99），
-            // 但协议里客户端会把它当作可直接播放的绝对地址，相对路径在第三方客户端必然失败。
-            // 这里按当前访问地址补全（尊重反向代理的 X-Forwarded-Proto）。
+            const sharedStations = listOfficialRadioStations() // 管理员在后台维护的服务器级共享电台，不自动聚合任何音源
+            const userStations = listRadioStations(username) // 用户自建的外部电台：分用户独立落盘持久化
+            // 兼容旧数据中的相对 streamUrl：按当前访问地址补全（尊重反向代理的 X-Forwarded-Proto）。
             const radioReq = (res as any).req as http.IncomingMessage | undefined
             const host = radioReq?.headers?.host || ''
             const fwdProto = radioReq?.headers?.['x-forwarded-proto']
@@ -4158,16 +3988,25 @@ class SubsonicHandler {
             const scheme = String(rawProto).split(',')[0].trim()
                 || ((radioReq as any)?.socket?.encrypted ? 'https' : 'http')
 
-            // [修复] 客户端播放「网络电台」时，会把 internetRadioStation.streamUrl 当作
-            // 可直接播放的音频地址「原样请求」，不会自行附加 Subsonic 凭据；
-            // 这里签发紧凑且无状态的短安全 Token（&tk=user_sig12），既不泄露用户长期凭据，
-            // 又保持 URL 简短清爽且重启永久有效。
-            // 外部地址（用户自建电台）原样返回，不做任何改动。
+            // [修复] 部分反向代理会把 Host 改写成 localhost / 127.0.0.1（宝塔模板常见
+            // proxy_set_header Host localhost;），此时用 Host 拼出来的电台地址客户端根本连不上。
+            // 取值优先级：subsonic.publicBaseUrl(显式配置) → X-Forwarded-Host → X-Real-Host → Host，
+            // 且回环地址一律略过，避免把本机地址推给外部客户端。
+            const pickHostHeader = (v: string | string[] | undefined) =>
+                String((Array.isArray(v) ? v[0] : v) || '').split(',')[0].trim()
+            const isLoopbackHost = (h: string) =>
+                !h || /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|::1)(:\d+)?$/i.test(h)
+            const publicBaseUrl = String((global.lx.config as any)?.['subsonic.publicBaseUrl'] || '').trim().replace(/\/+$/, '')
+            const forwardedHost = [pickHostHeader(radioReq?.headers?.['x-forwarded-host']), pickHostHeader(radioReq?.headers?.['x-real-host']), pickHostHeader(radioReq?.headers?.host)]
+                .find((h) => !isLoopbackHost(h)) || ''
+            const origin = publicBaseUrl || (forwardedHost ? `${scheme}://${forwardedHost}` : '')
+
+            // 若旧用户数据中存在本服 /rest/ 相对地址，补全绝对 URL 并附加签名播放票据；
+            // 管理员配置和用户添加的外部 http(s) 地址始终原样返回。
             const radioUser = params.get('u') || ''
             const absolutize = (u: string) => {
-                if (!u || /^https?:\/\//i.test(u) || !host) return u
-                const abs = `${scheme}://${host}${u.startsWith('/') ? '' : '/'}${u}`
-                // 仅对本服自产的 /rest/ 端点签发紧凑短 Token，外部电台地址保持原样
+                if (!u || /^https?:\/\//i.test(u) || !origin) return u
+                const abs = `${origin}${u.startsWith('/') ? '' : '/'}${u}`
                 if (!u.startsWith('/rest/') || !radioUser) return abs
                 const idMatch = /[?&]id=([^&#]+)/.exec(u)
                 const id = idMatch ? decodeURIComponent(idMatch[1]) : ''
@@ -4177,19 +4016,12 @@ class SubsonicHandler {
             }
 
             const stations = [
-                ...officialRadioStations.map((s) => ({
+                ...sharedStations.map((s) => ({
                     id: s.id,
                     name: s.name,
-                    streamUrl: s.streamUrl, // 已是绝对 URL，absolutize 会原样返回
+                    streamUrl: s.streamUrl,
                     homepageUrl: s.homepageUrl || '',
                     coverArt: s.coverArt || undefined,
-                })),
-                ...(officialUsable ? official : []).map((r: any) => ({
-                    id: r.id,
-                    name: r.name,
-                    streamUrl: absolutize(r.streamUrl),
-                    homepageUrl: '',
-                    coverArt: r.coverArt || r.picUrl || undefined,
                 })),
                 ...userStations.map((s) => ({
                     id: s.id,
@@ -4197,13 +4029,6 @@ class SubsonicHandler {
                     streamUrl: absolutize(s.streamUrl),
                     homepageUrl: s.homepageUrl || '',
                     coverArt: undefined,
-                })),
-                ...playlistStations.map((r) => ({
-                    id: r.id,
-                    name: r.name,
-                    streamUrl: absolutize(r.streamUrl),
-                    homepageUrl: r.homepageUrl || '',
-                    coverArt: r.coverArt || undefined,
                 })),
             ]
             if (format === 'json') {
@@ -6406,62 +6231,6 @@ class SubsonicHandler {
                 quality = '320k'
             }
 
-            // [新增] 处理电台流: 随机取一首歌播放
-            if (id.startsWith('radio_tx_')) {
-                const radioId = id.replace('radio_tx_', '')
-                // subsonicLog.debug(`[Subsonic] Radio stream requested: ${id}`)
-                let failReason = ''
-                const songs = await fetchRadioSongs(radioId)
-                // subsonicLog.debug(`[Subsonic] Radio ${id} fetched ${songs?.length || 0} songs`)
-
-                if (songs && songs.length > 0) {
-                    // 随机取一首，提升电台体验
-                    const s = songs[Math.floor(Math.random() * songs.length)]
-                    const songmid = s.mid || s.songmid
-                    // subsonicLog.debug(`[Subsonic] Radio ${id} picked song: ${s.name || s.songname} (${songmid})`)
-
-                    const musicInfo: any = { source: 'tx', songmid, id: `tx_${songmid}`, meta: { songId: songmid } }
-                    const result = await callUserApiGetMusicUrl('tx', musicInfo, quality, username)
-
-                    const songTitle = `${s.singer || s.artist || 'LX Music'} - ${s.name || s.songname || 'Radio'}`
-                    if (result && result.url) {
-                        if (global.lx.config['subsonic.cacheOnPlay'] && username) {
-                            const songKey = `tx_${songmid}_${quality}`
-                            const previous = this.subsonicActiveTasks.get(username)
-                            if (previous && previous.songKey !== songKey) {
-                                subsonicLog.debug(`[Subsonic] User ${username} switched radio track, aborting previous background cache task: ${previous.songKey}`)
-                                previous.controller.abort()
-                            }
-
-                            const controller = new AbortController()
-                            this.subsonicActiveTasks.set(username, { songKey, controller })
-
-                            void downloadAndCache(musicInfo, result.url, quality, username, controller.signal, false, true, true, {
-                                requestedSource: 'tx',
-                                downloadSource: 'tx',
-                                sourceName: 'tx',
-                            }).catch((err: any) => {
-                                if (err?.message !== 'Aborted') {
-                                    subsonicLog.error('[Subsonic] radio cacheOnPlay failed:', err?.message || err)
-                                }
-                            }).finally(() => {
-                                if (this.subsonicActiveTasks.get(username)?.controller === controller) {
-                                    this.subsonicActiveTasks.delete(username)
-                                }
-                            })
-                        }
-                        return pipeIcyAudioStream(result.url, songTitle, 'QQ Official Radio', req, res)
-                    } else {
-                        failReason = '音源未能解析出可播放链接'
-                        subsonicLog.error(`[Subsonic] Radio ${id} failed to resolve music URL`)
-                    }
-                } else {
-                    failReason = '上游取歌接口未返回歌曲（QQ 电台接口可能已失效）'
-                    subsonicLog.warn(`[Subsonic] Radio ${id} returned empty song list`)
-                }
-                return this.sendError(res, 0, 'Could not resolve radio track' + (failReason ? `: ${failReason}` : ''), format, 502)
-            }
-
             // [新增] 用户自建电台(radio_usr_*)：直接 302 重定向到用户配置的 streamUrl
             if (id.startsWith('radio_usr_')) {
                 const station = getRadioStation(username, id)
@@ -6471,51 +6240,6 @@ class SubsonicHandler {
                     return
                 }
                 return this.sendError(res, 70, 'Radio station not found', format)
-            }
-
-            // [新增] 音乐源歌单 → 电台(radio_pl_<source>_<plId>)：随机取歌单内一首歌播放
-            if (id.startsWith('radio_pl_')) {
-                const rest = id.slice('radio_pl_'.length)
-                const us = rest.indexOf('_')
-                if (us <= 0) return this.sendError(res, 70, 'Invalid playlist radio id', format)
-                const plSource = rest.slice(0, us)
-                let plId = rest.slice(us + 1)
-
-                // [兼容还原] 若为酷我等清洗过的精简 ID，自动还原为 SDK 期望的路由格式
-                if (plSource === 'kw' && !plId.startsWith('digest-')) {
-                    if (plId.includes('-')) {
-                        const [digest, realId] = plId.split('-')
-                        plId = `digest-${digest}__${realId}`
-                    } else {
-                        // 纯数字默认按 digest-8 (推荐歌单) 还原
-                        plId = `digest-8__${plId}`
-                    }
-                }
-
-                try {
-                    const detail: any = await (musicSdk as any)[plSource]?.songList?.getListDetail?.(plId, 1)
-                    const songs: any[] = detail?.list || []
-                    if (songs.length > 0) {
-                        const s = songs[Math.floor(Math.random() * songs.length)]
-                        const songmid = String(s.songmid || s.mid || s.id || s.hash || '')
-                        if (!songmid) return this.sendError(res, 0, 'Playlist radio song missing songmid', format)
-                        const musicInfo: any = {
-                            ...s,
-                            source: s.source || plSource,
-                            songmid,
-                            meta: { ...(s.meta || {}), songId: songmid },
-                        }
-                        const result = await callUserApiGetMusicUrl(plSource as any, musicInfo, quality, username)
-                        const songTitle = `${s.singer || s.artist || 'LX Music'} - ${s.name || s.songname || 'Radio'}`
-                        const stationName = detail?.info?.name || `${plSource.toUpperCase()} Radio`
-                        if (result && result.url) {
-                            return pipeIcyAudioStream(result.url, songTitle, stationName, req, res)
-                        }
-                    }
-                } catch (err) {
-                    subsonicLog.error(`[Subsonic] radio_pl_ ${id} error: ${(err as any)?.message || err}`)
-                }
-                return this.sendError(res, 0, 'Could not resolve playlist radio track', format, 502)
             }
 
             // 下载(download)请求：在所有返回路径(缓存命中/回源/转码)统一附加附件头，
@@ -8309,7 +8033,6 @@ class SubsonicHandler {
 /** 歌单/列表类内存缓存统一失效：回滚等修改权威歌单数据后调用，避免 Subsonic API 在 TTL 内返回陈旧数据 */
 export function invalidateSubsonicPlaylistCache(): void {
   playlistDetailCache.clear()
-  playlistRadioCache = null
   sharedPlaylistCoverCache.clear()
   leaderboardCoverCache.clear()
 }
