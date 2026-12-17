@@ -2409,7 +2409,23 @@ export const batchRenameCacheFiles = async (
 /**
  * Batch update ID3 metadata (title, artist, album, cover) from index to physical files
  */
-export const batchUpdateMetadata = async (filenames: string[], username: string | undefined) => {
+export interface LinkWriteOptions {
+    renameFile?: boolean
+    writeTags?: boolean
+    writeCover?: boolean
+    writeLyric?: boolean
+}
+
+export const batchUpdateMetadata = async (
+    filenames: string[],
+    username: string | undefined,
+    options?: { writeTags?: boolean; writeCover?: boolean }
+) => {
+    const shouldWriteTags = options?.writeTags !== false
+    const shouldWriteCover = options?.writeCover !== false
+    if (!shouldWriteTags && !shouldWriteCover) {
+        return { successCount: 0, failCount: 0, total: 0 }
+    }
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     let successCount = 0
     let failCount = 0
@@ -2438,7 +2454,7 @@ export const batchUpdateMetadata = async (filenames: string[], username: string 
             let imageBuffer: Buffer | undefined
             let imageMime = 'image/jpeg'
             const imageUrl = item.img
-            if (imageUrl && imageUrl.startsWith('http') && !isPlaceholderCoverUrl(imageUrl)) {
+            if (shouldWriteCover && imageUrl && imageUrl.startsWith('http') && !isPlaceholderCoverUrl(imageUrl)) {
                 const chunks: Buffer[] = []
                 const p = imageUrl.startsWith('https') ? https : http
                 imageBuffer = await new Promise<Buffer>((resolveI, rejectI) => {
@@ -2463,10 +2479,12 @@ export const batchUpdateMetadata = async (filenames: string[], username: string 
             try {
                 tagger = new MusicTagger()
                 tagger.loadPath(filePath)
-                tagger.title = item.name || 'Unknown'
-                tagger.artist = item.singer || 'Unknown'
-                if (item.album) tagger.album = item.album
-                if (imageBuffer && imageBuffer.length > 0) {
+                if (shouldWriteTags) {
+                    tagger.title = item.name || 'Unknown'
+                    tagger.artist = item.singer || 'Unknown'
+                    if (item.album) tagger.album = item.album
+                }
+                if (shouldWriteCover && imageBuffer && imageBuffer.length > 0) {
                     tagger.pictures = [new MetaPicture(imageMime, new Uint8Array(imageBuffer), 'Cover')]
                 }
                 tagger.save()
@@ -2511,8 +2529,8 @@ export const batchUpdateMetadata = async (filenames: string[], username: string 
 /**
  * Link an unindexed local file to a specific online song identity
  */
-export const linkLocalFile = (oldFilename: string, songInfo: any, username: string | undefined, targetFolder?: string) => withRatingIdentityLock(username || '_open', () => linkLocalFileUnlocked(oldFilename, songInfo, username, targetFolder))
-const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, username: string | undefined, targetFolder?: string) => {
+export const linkLocalFile = (oldFilename: string, songInfo: any, username: string | undefined, targetFolder?: string, writeOptions?: LinkWriteOptions) => withRatingIdentityLock(username || '_open', () => linkLocalFileUnlocked(oldFilename, songInfo, username, targetFolder, writeOptions))
+const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, username: string | undefined, targetFolder?: string, writeOptions?: LinkWriteOptions) => {
     const releaseBackup = beginCloudBackup()
     try {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
@@ -2545,11 +2563,16 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
         extension: item.ext,
         audioContainer: item.audioContainer,
     }
-    const newBaseName = getFileName(songInfo, quality, folder === 'music', normalizedUsername, undefined, {
-        subPath,
-        inspection: itemInspection,
-    })
-    const newFilename = subPath ? path.join(subPath, newBaseName + ext).replace(/\\/g, '/') : newBaseName + ext
+    const shouldRename = writeOptions?.renameFile !== false
+    const newBaseName = shouldRename
+        ? getFileName(songInfo, quality, folder === 'music', normalizedUsername, undefined, {
+            subPath,
+            inspection: itemInspection,
+        })
+        : path.basename(oldFilename, path.extname(oldFilename))
+    const newFilename = shouldRename
+        ? (subPath ? path.join(subPath, newBaseName + ext).replace(/\\/g, '/') : newBaseName + ext)
+        : oldFilename
     const newPath = path.join(dir, newFilename)
 
     // Check collision
@@ -2615,12 +2638,17 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
     // Add back to index with new identity
     indexManager.update(normalizedUsername, item, folder)
 
-    // 3. Post-link processing: Update ID3 tags, cover, and best-effort lyrics
+    // 3. Post-link processing: Update ID3 tags, cover, and best-effort lyrics according to writeOptions
     require('./subsonicLocal').updateLocalTrackLink(normalizedUsername, dir, oldFilename, newFilename, newId)
-    await batchUpdateMetadata([newFilename], normalizedUsername)
+    if (writeOptions?.writeTags !== false || writeOptions?.writeCover !== false) {
+        await batchUpdateMetadata([newFilename], normalizedUsername, {
+            writeTags: writeOptions?.writeTags !== false,
+            writeCover: writeOptions?.writeCover !== false,
+        })
+    }
     const linkedLrcRel = subPath ? path.join(subPath, newBaseName + '.lrc').replace(/\\/g, '/') : newBaseName + '.lrc'
     const linkedLrcPath = path.join(dir, linkedLrcRel)
-    if (_lyricFetcher && !fs.existsSync(linkedLrcPath)) {
+    if (writeOptions?.writeLyric !== false && _lyricFetcher && !fs.existsSync(linkedLrcPath)) {
         try {
             const lrcText = await _lyricFetcher({
                 source: item.source,

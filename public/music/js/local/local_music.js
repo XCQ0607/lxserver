@@ -2322,6 +2322,50 @@ window.LocalMusicManager = {
         this.deselectAll();
     },
 
+    getManualWriteOptions() {
+        const renameEl = document.getElementById('manual-write-rename');
+        const tagsEl = document.getElementById('manual-write-tags');
+        const coverEl = document.getElementById('manual-write-cover');
+        const lyricEl = document.getElementById('manual-write-lyric');
+        const opts = {
+            renameFile: renameEl ? Boolean(renameEl.checked) : true,
+            writeTags: tagsEl ? Boolean(tagsEl.checked) : true,
+            writeCover: coverEl ? Boolean(coverEl.checked) : true,
+            writeLyric: lyricEl ? Boolean(lyricEl.checked) : true,
+        };
+        try { localStorage.setItem('lx_manual_link_write_options', JSON.stringify(opts)); } catch { /* ignore */ }
+        return opts;
+    },
+
+    syncManualWriteOptions() {
+        let opts = { renameFile: true, writeTags: true, writeCover: true, writeLyric: true };
+        try {
+            const raw = localStorage.getItem('lx_manual_link_write_options');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                opts = {
+                    renameFile: parsed.renameFile !== false,
+                    writeTags: parsed.writeTags !== false,
+                    writeCover: parsed.writeCover !== false,
+                    writeLyric: parsed.writeLyric !== false,
+                };
+            }
+        } catch { /* ignore */ }
+        const map = {
+            'manual-write-rename': opts.renameFile,
+            'manual-write-tags': opts.writeTags,
+            'manual-write-cover': opts.writeCover,
+            'manual-write-lyric': opts.writeLyric,
+        };
+        for (const [id, checked] of Object.entries(map)) {
+            const el = document.getElementById(id);
+            if (el) {
+                el.checked = checked;
+                el.onchange = () => this.getManualWriteOptions();
+            }
+        }
+    },
+
     async openManualIndexModal(indexOrItem) {
         console.log('[ManualIndex] Opening modal for:', indexOrItem);
         let item = (indexOrItem && typeof indexOrItem === 'object') ? indexOrItem : this.displayData[indexOrItem];
@@ -2384,6 +2428,7 @@ window.LocalMusicManager = {
             }
         }
 
+        this.syncManualWriteOptions();
         if (modal) {
             console.log('[ManualIndex] Modifying modal styles for visibility');
             // 确保移除所有可能导致残留隐藏的属性
@@ -2459,6 +2504,7 @@ window.LocalMusicManager = {
             }
         }
 
+        this.syncManualWriteOptions();
         if (modal) {
                 modal.classList.add('hidden');
                 modal.style.display = 'none';
@@ -2733,7 +2779,8 @@ window.LocalMusicManager = {
                 body: JSON.stringify({
                     filename: this.manualIndexTargetItem.filename,
                     folder: this.manualIndexTargetItem.folder,
-                    songInfo: onlineItem
+                    songInfo: onlineItem,
+                    writeOptions: this.getManualWriteOptions()
                 })
             });
 
@@ -3791,6 +3838,7 @@ window.LocalMusicManager = {
             }
         }
 
+        this.syncManualWriteOptions();
         if (modal) {
             modal.classList.add('hidden');
             modal.classList.remove('flex');

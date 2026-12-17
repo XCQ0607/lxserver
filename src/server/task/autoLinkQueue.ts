@@ -24,13 +24,14 @@ interface Dependencies {
   list: (username: string, custom: boolean) => Promise<LinkItem[]>
   identify: (username: string, item: LinkItem) => Promise<any[]>
   search: (keyword: string, source: string, options?: { username?: string; appleCountry?: string }) => Promise<any[]>
-  link: (username: string, item: LinkItem, match: any) => Promise<unknown>
+  link: (username: string, item: LinkItem, match: any, writeOptions?: { renameFile?: boolean; writeTags?: boolean; writeCover?: boolean; writeLyric?: boolean }) => Promise<unknown>
 }
 interface Task {
   id: string; status: string; sources: string[]; custom: boolean; location: string
   total: number; processed: number; linked: number; failed: number
   current: string; phase: string; error: string; results: SongState[]; updatedAt: number; concurrency: number
   appleCountry?: string; allowCrossLangDomestic?: boolean; allowCrossLangExtended?: boolean
+  writeOptions?: { renameFile?: boolean; writeTags?: boolean; writeCover?: boolean; writeLyric?: boolean }
 }
 
 // Only the latest task per account is retained; no auth credentials are stored.
@@ -94,7 +95,7 @@ export class AutoLinkQueue {
   async candidates(user: string, custom: boolean) {
     return (await this.deps.list(user, custom)).filter(isUnlinked).map(item => ({ ...item, key: itemKey(item) }))
   }
-  async start(user: string, keys: unknown, sources: unknown, custom: boolean, location: string, concurrency: unknown = DEFAULT_CONCURRENCY, appleCountry: unknown = 'us', allowCrossLangDomestic?: unknown, allowCrossLangExtended?: unknown) {
+  async start(user: string, keys: unknown, sources: unknown, custom: boolean, location: string, concurrency: unknown = DEFAULT_CONCURRENCY, appleCountry: unknown = 'us', allowCrossLangDomestic?: unknown, allowCrossLangExtended?: unknown, writeOptions?: unknown) {
     if (this.starting.has(user) || ['running', 'cancelling'].includes(this.get(user)?.status || '')) throw new Error('已有智能检测任务正在运行')
     if (!Array.isArray(sources) || !sources.length || sources.some(s => !SOURCES.includes(s))) throw new Error('请至少选择一个有效平台')
     if (!Array.isArray(keys) || !keys.length || keys.length > 10000 || keys.some(k => typeof k !== 'string')) throw new Error('请选择 1 至 10000 首未链接歌曲')
@@ -112,6 +113,7 @@ export class AutoLinkQueue {
         appleCountry: normalizedCountry,
         allowCrossLangDomestic: typeof allowCrossLangDomestic === 'boolean' ? allowCrossLangDomestic : false,
         allowCrossLangExtended: typeof allowCrossLangExtended === 'boolean' ? allowCrossLangExtended : true,
+        writeOptions: writeOptions && typeof writeOptions === 'object' ? writeOptions as any : undefined,
         results: items.map(item => ({ ...item, status: 'waiting', message: '等待识别' })), updatedAt: Date.now()
       }
       this.save(user, task)
@@ -260,7 +262,7 @@ export class AutoLinkQueue {
           if (!current || !isUnlinked(current)) throw new Error('歌曲已被关联或已不存在')
           if (task.status !== 'running') return
           update('linking', '正在链接歌曲并更新元数据……')
-          const linked: any = await this.deps.link(user, item, match)
+          const linked: any = await this.deps.link(user, item, match, task.writeOptions)
           if (linked?.success === false) throw new Error(linked.message || '关联失败')
           row.matchedSource = match.source
           row.source = match.source

@@ -80,6 +80,41 @@ window.AutoLinkPanel = (() => {
         localStorage.setItem('lx_autolink_concurrency', String(val));
     }
 
+    function getSavedWriteOptions() {
+        try {
+            const raw = localStorage.getItem('lx_autolink_write_options');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                return {
+                    renameFile: parsed.renameFile !== false,
+                    writeTags: parsed.writeTags !== false,
+                    writeCover: parsed.writeCover !== false,
+                    writeLyric: parsed.writeLyric !== false,
+                };
+            }
+        } catch { /* ignore */ }
+        return { renameFile: true, writeTags: true, writeCover: true, writeLyric: true };
+    }
+
+    function saveWriteOptionsFromUi() {
+        const opts = {
+            renameFile: Boolean(el('write-rename')?.checked ?? true),
+            writeTags: Boolean(el('write-tags')?.checked ?? true),
+            writeCover: Boolean(el('write-cover')?.checked ?? true),
+            writeLyric: Boolean(el('write-lyric')?.checked ?? true),
+        };
+        localStorage.setItem('lx_autolink_write_options', JSON.stringify(opts));
+        return opts;
+    }
+
+    function syncWriteOptionsUi() {
+        const opts = getSavedWriteOptions();
+        if (el('write-rename')) el('write-rename').checked = opts.renameFile;
+        if (el('write-tags')) el('write-tags').checked = opts.writeTags;
+        if (el('write-cover')) el('write-cover').checked = opts.writeCover;
+        if (el('write-lyric')) el('write-lyric').checked = opts.writeLyric;
+    }
+
     function syncCrossLangToggles() {
         const domCb = el('cross-lang-domestic');
         const extCb = el('cross-lang-extended');
@@ -273,6 +308,32 @@ window.AutoLinkPanel = (() => {
                     </div>
                   </div>
 
+                  <!-- Post-Link Write Options -->
+                  <div class="pt-1.5 border-t t-border-main space-y-1.5">
+                    <div class="text-xs font-bold t-text-main flex items-center gap-1.5">
+                      <i class="fas fa-pen-to-square text-[11px] text-emerald-500"></i>
+                      <span>关联后写入</span>
+                    </div>
+                    <div class="flex flex-wrap gap-1.5 text-[11px]">
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-rename" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>重命名</span>
+                      </label>
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-tags" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>ID3 标签</span>
+                      </label>
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-cover" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>封面</span>
+                      </label>
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-lyric" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>歌词</span>
+                      </label>
+                    </div>
+                  </div>
+
                   <!-- Mini Strategy Hint -->
                   <div class="text-[10px] leading-normal text-emerald-800/90 dark:text-emerald-200/80 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
                     <i class="fas fa-fingerprint text-emerald-500 text-[10px] shrink-0"></i>
@@ -435,6 +496,9 @@ window.AutoLinkPanel = (() => {
         };
 
         el('reload').onclick = () => reload(session).catch(fail);
+        for (const id of ['write-rename', 'write-tags', 'write-cover', 'write-lyric']) {
+            if (el(id)) el(id).onchange = saveWriteOptionsFromUi;
+        }
         el('start').onclick = start;
         el('cancel').onclick = async () => {
             el('cancel').disabled = true;
@@ -760,7 +824,8 @@ window.AutoLinkPanel = (() => {
                 concurrency,
                 appleCountry: window.settings?.appleSearchCountry || 'us',
                 allowCrossLangDomestic: Boolean(el('cross-lang-domestic')?.checked),
-                allowCrossLangExtended: el('cross-lang-extended') ? Boolean(el('cross-lang-extended').checked) : true
+                allowCrossLangExtended: el('cross-lang-extended') ? Boolean(el('cross-lang-extended').checked) : true,
+                writeOptions: saveWriteOptionsFromUi()
             });
             if (token !== session) return;
             taskId = ''; results = []; resultPage = 1;
@@ -926,6 +991,7 @@ window.AutoLinkPanel = (() => {
 
         renderPlatformCheckboxes();
         syncCrossLangToggles();
+        syncWriteOptionsUi();
 
         modal.classList.remove('hidden');
         modal.classList.add('flex');

@@ -1,15 +1,8 @@
-import { after, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {
-    DEFAULT_CONVERT_ORDER,
-    isPlayableSource,
-    normalizeConvertOrder,
-    normalizePlayableSong,
-    convertSongToPlayable,
-} from '../../src/server/discover/songConverter';
 
 const tempDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-discover-test-'));
 const tempUserPath = path.join(tempDataPath, 'users');
@@ -17,6 +10,21 @@ fs.mkdirSync(tempUserPath, { recursive: true });
 fs.writeFileSync(path.join(tempDataPath, 'serverInfo.json'), '{}');
 const prevLx = (globalThis as any).lx;
 (globalThis as any).lx = { ...(prevLx || {}), dataPath: tempDataPath, userPath: tempUserPath, config: prevLx?.config || {} };
+
+let DEFAULT_CONVERT_ORDER: any;
+let isPlayableSource: any;
+let normalizeConvertOrder: any;
+let normalizePlayableSong: any;
+let convertSongToPlayable: any;
+before(async () => {
+    ({
+        DEFAULT_CONVERT_ORDER,
+        isPlayableSource,
+        normalizeConvertOrder,
+        normalizePlayableSong,
+        convertSongToPlayable,
+    } = await import('../../src/server/discover/songConverter'));
+});
 after(() => {
     (globalThis as any).lx = prevLx;
     fs.rmSync(tempDataPath, { recursive: true, force: true });

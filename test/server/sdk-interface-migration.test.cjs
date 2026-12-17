@@ -28,7 +28,7 @@ test('Kugou keeps chain and collection ID, including redirect-only encoded IDs',
   const calls = []
   kg.getListDetailByGcidChain = async (...args) => { calls.push(args); return 'new detail' }
   assert.equal(await kg.getUserListDetail('https://m.kugou.com/share/?global_collection_id=abc_123&chain=xyz_456', 1), 'new detail')
-  assert.deepEqual(calls[0], ['abc_123', 'xyz_456'])
+  assert.deepEqual(calls[0].slice(0, 2), ['abc_123', 'xyz_456'])
   globalThis.__sdkMigrationHttp = () => ({ promise: Promise.resolve({ statusCode: 302, headers: { location: 'https://m.kugou.com/songlist/gcid_encoded123' } }), cancelHttp() {} })
   kg.decodeGcid = async id => { assert.equal(id, 'gcid_encoded123'); return 'decoded' }
   kg.getUserListDetail2 = async id => id

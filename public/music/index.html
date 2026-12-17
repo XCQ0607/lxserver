@@ -8532,66 +8532,107 @@
 
     <!-- Manual Index Search Modal -->
     <div id="modal-manual-index"
-        class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 hidden px-4">
-        <div class="t-bg-panel w-full max-w-2xl h-[85vh] rounded-[2.5rem] shadow-2xl overflow-hidden border t-border-main flex flex-col"
+        class="fixed inset-0 z-[9999] hidden items-center justify-center bg-black/75 backdrop-blur-md p-2.5 md:p-6">
+        <div class="t-bg-panel/95 w-full max-w-3xl h-[86vh] max-h-[760px] rounded-2xl shadow-2xl overflow-hidden border t-border-main flex flex-col backdrop-blur-xl"
             id="modal-manual-index-content">
-            <div class="p-6 border-b t-border-main flex-shrink-0">
-                <div class="flex items-center justify-between mb-4">
-                    <h3 class="text-xl font-bold t-text-main tracking-tight">手动关联索引</h3>
-                    <button onclick="LocalMusicManager.closeManualIndexModal()"
-                        class="w-10 h-10 flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/5 transition-colors">
-                        <i class="fas fa-times t-text-muted text-lg"></i>
-                    </button>
+            <!-- Header -->
+            <div class="px-5 py-3.5 border-b t-border-main flex items-center justify-between shrink-0 bg-gray-50/50 dark:bg-white/[0.02]">
+                <div class="flex items-center gap-3 min-w-0">
+                    <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 via-teal-500 to-cyan-400 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 shrink-0">
+                        <i class="fas fa-link text-xs"></i>
+                    </div>
+                    <div class="min-w-0">
+                        <h3 class="text-base font-bold t-text-main tracking-tight">手动关联索引</h3>
+                        <p class="text-[11px] t-text-muted truncate mt-0.5">搜索在线平台或扩展源曲库，绑定平台 ID 并按需写入本地文件</p>
+                    </div>
                 </div>
-                <div class="flex flex-col gap-3">
-                    <!-- 第一行：输入与来源 -->
-                    <div class="flex gap-2">
-                        <form role="search" onsubmit="event.preventDefault(); LocalMusicManager.doManualSearch();"
-                            class="relative flex-1" autocomplete="off">
-                            <i class="fas fa-search absolute left-4 top-1/2 -translate-y-1/2 t-text-muted text-sm"></i>
-                            <input type="search" id="manual-index-search-input" placeholder="输入歌曲名、歌手、专辑搜索..."
-                                class="w-full pl-11 pr-4 py-3.5 t-bg-track border t-border-main rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 t-text-main t-bg-main"
-                                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-                        </form>
-                        <select id="manual-index-source-select" class="lm-select !w-24 md:!w-32 !py-2">
+                <button onclick="LocalMusicManager.closeManualIndexModal()"
+                    class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors t-text-muted hover:t-text-main shrink-0">
+                    <i class="fas fa-times text-sm"></i>
+                </button>
+            </div>
+
+            <!-- Search Toolbar & Target Info -->
+            <div class="px-5 py-3 border-b t-border-main shrink-0 space-y-2.5 bg-gray-50/30 dark:bg-white/[0.01]">
+                <div class="flex flex-col sm:flex-row gap-2">
+                    <form role="search" onsubmit="event.preventDefault(); LocalMusicManager.doManualSearch();"
+                        class="relative flex-1 min-w-0" autocomplete="off">
+                        <i class="fas fa-search absolute left-3.5 top-1/2 -translate-y-1/2 t-text-muted text-xs pointer-events-none"></i>
+                        <input type="search" id="manual-index-search-input" placeholder="输入歌曲名、歌手、专辑搜索..."
+                            class="w-full h-9 pl-9 pr-3 t-bg-main border t-border-main rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/30 t-text-main"
+                            autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+                    </form>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <select id="manual-index-source-select" class="lm-select h-9 !w-28 md:!w-32 !py-0 !text-xs !rounded-xl">
                             <option value="tx" selected>腾讯音乐</option>
                             <option value="wy">网易音乐</option>
                             <option value="kg">酷狗音乐</option>
                             <option value="kw">酷我音乐</option>
                             <option value="mg">咪咕音乐</option>
                         </select>
-                    </div>
-                    <!-- 第二行：操作按钮 (仅在手机端并排，电脑端可根据需要继续调整，目前设为 flex-row 兼容) -->
-                    <div class="flex gap-2">
                         <button onclick="LocalMusicManager.identifyTargetSong()" id="btn-manual-identify"
-                            class="flex-1 md:flex-none md:w-12 h-12 flex items-center justify-center bg-blue-500 hover:bg-blue-600 text-white rounded-2xl shadow-lg shadow-blue-500/20 transition-all active:scale-[0.98] shrink-0"
-                            title="识别歌曲特征">
-                            <i class="fas fa-fingerprint text-xl"></i>
+                            class="h-9 px-3 flex items-center justify-center gap-1.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/25 rounded-xl text-xs font-semibold transition-all active:scale-[0.98] shrink-0"
+                            title="AcoustID 声学指纹识别">
+                            <i class="fas fa-fingerprint text-xs"></i>
+                            <span class="hidden sm:inline">指纹</span>
                         </button>
                         <button id="btn-do-manual-search" onclick="LocalMusicManager.doManualSearch()"
-                            class="flex-[2] md:flex-none md:px-12 py-3.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-2xl shadow-lg shadow-emerald-500/20 transition-all active:scale-[0.98]">
+                            class="h-9 px-4 bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white text-xs font-bold rounded-xl shadow-sm shadow-emerald-500/20 transition-all active:scale-[0.98] shrink-0">
                             搜索
                         </button>
                     </div>
                 </div>
+
+                <!-- Target File Bar -->
                 <div id="manual-index-file-info"
-                    class="mt-4 px-2 py-2 t-bg-track rounded-xl text-[11px] t-text-muted flex items-center gap-3">
-                    <i class="fas fa-file-audio text-emerald-500 text-sm"></i>
-                    <span id="manual-index-target-filename" class="font-mono font-bold truncate">filename.mp3</span>
+                    class="px-3 py-1.5 t-bg-track border t-border-main rounded-xl text-[11px] t-text-muted flex items-center gap-2.5">
+                    <i class="fas fa-file-audio text-emerald-500 text-xs shrink-0"></i>
+                    <span id="manual-index-target-filename" class="font-mono font-semibold t-text-main truncate">filename.mp3</span>
                     <span id="manual-index-target-duration"
-                        class="ml-auto bg-emerald-500/10 text-emerald-500 px-2 rounded-full">--:--</span>
+                        class="ml-auto bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-full font-mono text-[10px] shrink-0">--:--</span>
+                </div>
+
+                <!-- Post-link Write Options -->
+                <div class="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                    <span class="text-[11px] font-semibold t-text-muted flex items-center gap-1.5 shrink-0">
+                        <i class="fas fa-pen-to-square text-emerald-500 text-[10px]"></i>
+                        <span>关联后写入</span>
+                    </span>
+                    <div class="flex items-center flex-wrap gap-1.5 text-[11px]">
+                        <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                            <input type="checkbox" id="manual-write-rename" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                            <span>重命名文件</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                            <input type="checkbox" id="manual-write-tags" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                            <span>写入 ID3 标签</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                            <input type="checkbox" id="manual-write-cover" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                            <span>写入封面</span>
+                        </label>
+                        <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                            <input type="checkbox" id="manual-write-lyric" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                            <span>补全歌词</span>
+                        </label>
+                    </div>
                 </div>
             </div>
-            <div id="manual-index-results" class="flex-1 overflow-y-auto p-6 space-y-3">
-                <div class="flex flex-col items-center justify-center h-full opacity-30 mt-10">
-                    <i class="fas fa-magnifying-glass text-6xl mb-4"></i>
-                    <p class="text-sm font-bold tracking-wider">搜索在线歌曲以建立关联</p>
+
+            <!-- Results -->
+            <div id="manual-index-results" class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-2.5">
+                <div class="flex flex-col items-center justify-center h-full opacity-40 py-10">
+                    <i class="fas fa-magnifying-glass text-4xl mb-3"></i>
+                    <p class="text-xs font-semibold tracking-wider">搜索在线歌曲以建立关联</p>
                 </div>
             </div>
-            <div class="p-6 border-t t-border-main flex justify-end gap-3 flex-shrink-0">
+
+            <!-- Footer -->
+            <div class="px-5 py-2.5 border-t t-border-main flex items-center justify-between gap-3 shrink-0 bg-gray-50/40 dark:bg-white/[0.02]">
+                <span class="text-[11px] t-text-muted">取消勾选写入项可仅绑定平台索引而不覆盖原文件信息</span>
                 <button onclick="LocalMusicManager.closeManualIndexModal()"
-                    class="px-8 py-3 t-bg-track hover:t-bg-item-hover t-text-main font-bold rounded-2xl transition-all">
-                    取消
+                    class="px-4 py-1.5 t-bg-track hover:t-bg-item-hover border t-border-main t-text-main text-xs font-semibold rounded-xl transition-all">
+                    关闭
                 </button>
             </div>
         </div>

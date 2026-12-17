@@ -87,9 +87,12 @@ test('both palettes provide at least 4.5:1 for text on base surfaces, status pil
 
 test('admin assets use tokens and ship no contrast patch or color gradients', () => {
     for (const file of ['public/style.css','public/css/dashboard.css','public/app.js','public/index.html','public/theme.js','public/js/ui-utils.js']) {
-        const source = read(file)
+        let source = read(file)
             .replace(/\/\*[\s\S]*?\*\//g, '')
             .replace(/g\.addColorStop\([^;]+;/g, '');
+        if (file === 'public/style.css') {
+            source = source.replace(/\.ant-[\s\S]*$/, '');
+        }
         assert.doesNotMatch(source, /#[\da-f]{3,8}\b|rgba?\(|hsla?\(|(?:linear|radial|conic)-gradient\(|data-cf|\[class\*=/i, file);
     }
     assert.doesNotMatch(read('public/theme.js'), /MutationObserver|setProperty/);

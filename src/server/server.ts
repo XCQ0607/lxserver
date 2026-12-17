@@ -174,12 +174,12 @@ const autoLinkQueue = new AutoLinkQueue(() => path.join(global.lx.dataPath, 'run
     const result = await musicSdk[source].musicSearch.search(keyword, 1, 10)
     return Array.isArray(result) ? result : result?.list || []
   },
-  link: async (username, item, match) => {
+  link: async (username, item, match, writeOptions) => {
     if (item.folder === 'custom') {
       if (!getUserConfig(username)?.allowWriteCustomMusicDir) throw new Error('管理员未允许写入自定义目录')
-      return await customMusicManager.linkCustomSong(item.filename, match, username)
+      return await customMusicManager.linkCustomSong(item.filename, match, username, writeOptions)
     }
-    return await fileCache.linkLocalFile(item.filename, match, username, item.folder)
+    return await fileCache.linkLocalFile(item.filename, match, username, item.folder, writeOptions)
   },
 })
 import * as scheduler from './task/scheduler'
@@ -4116,7 +4116,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const body = JSON.parse(await readBody(req))
             const custom = body.custom === true
             if (custom && !getUserConfig(username)?.allowWriteCustomMusicDir) throw new Error('管理员未允许写入自定义目录')
-            data = await autoLinkQueue.start(username, body.keys, body.sources, custom, urlObj.searchParams.get('browseLocation') || fileCache.getUserCacheLocation(username), body.concurrency, body.appleCountry, body.allowCrossLangDomestic, body.allowCrossLangExtended)
+            data = await autoLinkQueue.start(username, body.keys, body.sources, custom, urlObj.searchParams.get('browseLocation') || fileCache.getUserCacheLocation(username), body.concurrency, body.appleCountry, body.allowCrossLangDomestic, body.allowCrossLangExtended, body.writeOptions)
           } else {
             res.writeHead(404, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, message: 'Not Found' }))
@@ -6103,14 +6103,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
         void readBody(req).then(async body => {
           try {
-            const { filename, songInfo } = JSON.parse(body)
+            const { filename, songInfo, writeOptions } = JSON.parse(body)
             if (!filename || !songInfo) {
               res.writeHead(400, { 'Content-Type': 'application/json' })
               res.end(JSON.stringify({ success: false, message: 'Missing params' }))
               return
             }
 
-            const result = await customMusicManager.linkCustomSong(filename, songInfo, verified)
+            const result = await customMusicManager.linkCustomSong(filename, songInfo, verified, writeOptions)
             const finalResult = convertLyricPayloadScript(result, normalizeLyricScript(songInfo.lyricScript))
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify(finalResult))
@@ -6555,14 +6555,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
 
         void readBody(req).then(async body => {
           try {
-            const { filename, songInfo, folder } = JSON.parse(body)
+            const { filename, songInfo, folder, writeOptions } = JSON.parse(body)
             if (!filename || !songInfo) {
               res.writeHead(400)
               res.end('Missing params')
               return
             }
 
-            const result = await fileCache.linkLocalFile(filename, songInfo, verified, folder === 'music' || folder === 'cache' ? folder : undefined)
+            const result = await fileCache.linkLocalFile(filename, songInfo, verified, folder === 'music' || folder === 'cache' ? folder : undefined, writeOptions)
             const finalResult = convertLyricPayloadScript(result, normalizeLyricScript(songInfo.lyricScript))
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify(finalResult))

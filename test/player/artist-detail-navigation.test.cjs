@@ -29,15 +29,17 @@ for (const initiallyVisible of [false, true]) {
         const artist = { id: 'artist', source: 'tx', name: '测试歌手', musicSize: 21, albumSize: 3 };
         let songsLoaded = false;
         const context = vm.createContext({
+            AbortController, setTimeout, clearTimeout,
             document: { getElementById: id => nodes.get(id) || null },
             window: { currentArtistId: 'previous', currentArtistSource: 'tx', viewingPlaylist: [], history: { pushState() {} } },
             API_BASE: '/api', currentSearchScope: 'lib_albums', currentArtistId: null, currentArtistSource: 'wy', currentArtistInfo: null,
             lastSearchType: null, lastSearchResultList: [], artistMiniBarHideTimeout: null,
             handleArtistScrollEvent() {},
             fetch: async url => ({ ok: true, json: async () => url.includes('artistDetail') ? artist : { list: [] } }),
-            hideAlbumDetailHeader() {}, renderAlbumDetailHeader() {}, renderResults() {}, renderNetworkSearchFooter() {}, getImgUrl: () => '',
+            hideAlbumDetailHeader() {}, renderAlbumDetailHeader() {}, renderResults() {}, renderNetworkSearchFooter() {}, getImgUrl: () => '', renderCoverImg: () => '',
+            cancelArtistDetailRequest() {}, cancelAlbumDetailRequest() {}, cleanupArtistSongsStream() {}, hideArtistSongsProgress() {},
             isAlbumFavorited: () => false, isArtistFavorited: () => false, isArtistDisliked: () => false,
-            renderArtistMiniBar() {}, initArtistScrollListener() {},
+            renderArtistMiniBar() {}, initArtistScrollListener() {}, getUserAuthHeaders: () => ({}),
             loadArtistSongs: async () => { songsLoaded = true; },
             showError(message) { assert.fail(message); }, goBackToSearch() { assert.fail('unexpected back navigation'); },
         });
@@ -62,7 +64,7 @@ for (const [scope, handler] of [['lib_artists', 'handleArtistLibraryClick'], ['l
             window: { history: { state: { page: 'search-detail' }, back() { historyBacks++; } },
                 searchDetailOrigin: { scope, list: [], type: 'song' } },
             document: { getElementById: () => null },
-            hideAlbumDetailHeader() {}, hideArtistDetailHeader() {},
+            hideAlbumDetailHeader() {}, hideArtistDetailHeader() {}, cleanupArtistSongsStream() {}, cancelArtistDetailRequest() {}, hideArtistSongsProgress() {},
             [handler]() { restored++; },
             currentSearchScope: 'local_list', lastSearchResultList: ['stale song'], lastSearchType: 'song', currentArtistId: 'artist',
         });

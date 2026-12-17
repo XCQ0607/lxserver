@@ -56,12 +56,14 @@ test('real MP3 and FLAC lyrics roundtrip and download proxy field selection', as
         try {
             tagger.loadPath(file);
             let warnings = 0;
-            const context = vm.createContext({ urlObj: new URL('http://localhost'), embedLyric: true, lyricSource: 'wy', lyricSongmid: 'test', songName: 'Test', artist: 'Test', lyricHash: '', lyricInterval: '', tagger, resolveDownloadLyrics, proxyUser: 'alice', lookupLocalLyrics: () => ({ exists: false }), console: { warn() { warnings++; } },
+            const context = vm.createContext({ urlObj: new URL('http://localhost'), embedLyric: true, lyricSource: 'wy', lyricSongmid: 'test', songName: '__lx_nonexistent_fixture_99999__', artist: '__lx_nonexistent_artist_99999__', lyricHash: '', lyricInterval: '', tagger, resolveDownloadLyrics, proxyUser: 'alice', lookupLocalLyrics: () => ({ exists: false }), console: { warn() { warnings++; } },
                 musicSdk: { wy: { getLyric: () => ({ promise: Promise.reject(new Error('fixture lyric failure')) }) } } });
             await vm.runInContext(`(async () => { ${embedBlock} })()`, context);
             assert.equal(warnings, 1, 'lyric errors must be logged');
             tagger.save();
-        } finally { tagger.dispose(); }
+        } finally {
+            tagger.dispose();
+        }
         const reader = new MusicTagger();
         try {
             reader.loadPath(file);

@@ -71,15 +71,19 @@ test('OpenList backup, restore and synchronization against an HTTP storage serve
   storage.listen(0, '127.0.0.1')
   await once(storage, 'listening')
   base = 'http://127.0.0.1:' + storage.address().port
+  let api
   t.after(async () => {
-    api.stopVerifyScheduler()
-    try { api.flushMetadata() } finally {
-      api.closeBackupDb()
-      storage.closeAllConnections()
-      await new Promise(resolve => storage.close(resolve))
-      fs.rmSync(temp, { recursive: true, force: true })
-      delete global.__openlistTest
-      global.lx = previousLx
+    try {
+      api?.stopVerifyScheduler?.()
+      api?.flushMetadata?.()
+    } finally {
+      try { api?.closeBackupDb?.() } finally {
+        storage.closeAllConnections()
+        await new Promise(resolve => storage.close(resolve))
+        fs.rmSync(temp, { recursive: true, force: true })
+        delete global.__openlistTest
+        global.lx = previousLx
+      }
     }
   })
   // Isolate the music SDK and user spaces; exercise the real manager, SQLite DB and HTTP client.
@@ -93,6 +97,7 @@ test('OpenList backup, restore and synchronization against an HTTP storage serve
         export function getCacheDir(user, music) { return global.__openlistTest.dirs[music ? 'music' : 'cache'] }
         export function getIndexItemByFilename(name) { return global.__openlistTest.items.get(name) }
         export function getUserNamingPattern() { return 'simple' }
+        export function getUserCustomNamingTemplate() { return '' }
         export function findCachedFilesBySongId(user, songId) {
           const test = global.__openlistTest
           const out = []
@@ -114,7 +119,7 @@ test('OpenList backup, restore and synchronization against an HTTP storage serve
       ` }))
     } }],
   })
-  const api = require(path.join(temp, 'manager.cjs'))
+  api = require(path.join(temp, 'manager.cjs'))
   const state = global.__openlistTest = { dirs: { cache: path.join(temp, 'cache'), music: path.join(temp, 'music') }, items: new Map(), registered: [], removed: [] }
   const config = {
     'openlist.enable': true, 'openlist.endpoint': base, 'openlist.token': 'test-token', 'openlist.root': '/root',

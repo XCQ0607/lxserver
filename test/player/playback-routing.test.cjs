@@ -20,6 +20,7 @@ test('Web local-lyrics preference controls read order independently of saving', 
     const song = { id: 'tx_123', source: 'tx', songmid: '123', name: 'Song', singer: 'Singer' }, calls = []
     const context = vm.createContext({ settings: { preferLocalLyrics: prefer, enableServerLyricCache: false }, currentPlayingSong: song, lyricRequestVersion: 0,
       getLyricSongKey: song => song.id, lastLyricSongId: null, currentLyricLines: [], currentRawLrc: '', currentRawTlrc: '', currentRawRlrc: '', currentRawKlrc: '',
+      getActiveLyricScript: () => 'none',
       document: { getElementById: () => ({ innerHTML: '' }) }, localStorage: { getItem: () => browser ? JSON.stringify({ lrc: browser }) : null, setItem() {}, removeItem() {} },
       API_BASE: '/api/music', getUserAuthHeaders: () => ({ 'x-user-name': 'alice' }), console: quiet, URLSearchParams,
       initLyricPlayer() {}, applyLyricUpdate() {}, renderLyric() {}, updateDocumentTitle() {},
@@ -36,7 +37,8 @@ test('Web local-lyrics preference controls read order independently of saving', 
 
 test('Web audio cache requests pass independent LRC, embedding and download-directory settings', async () => {
   let payload
-  const context = vm.createContext({ window: { settings: { enableServerLyricCache: false, embedLyricToFile: true, enableOnlyDownloadMode: true } },
+  const context = vm.createContext({ window: { settings: { enableServerLyricCache: false, embedLyricToFile: true, enableOnlyDownloadMode: true }, LxNamingTemplate: { DEFAULT_CUSTOM_NAMING_TEMPLATE: '{singer} - {name}' } },
+    LxNamingTemplate: { DEFAULT_CUSTOM_NAMING_TEMPLATE: '{singer} - {name}' },
     currentListData: { username: 'alice' }, getUserAuthHeaders: () => ({}), localStorage: { getItem: () => null }, console: quiet,
     fetch: async (_url, options) => { payload = JSON.parse(options.body) },
   })

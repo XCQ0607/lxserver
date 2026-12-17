@@ -637,27 +637,29 @@ export const removeCustomFile = (filename: string, username: string, persist = t
 }
 
 // 手动关联自定义目录歌曲（更新 ID3 标签及 custom_index.json）
-export const linkCustomSong = (filename: string, songInfo: any, username: string) => withRatingIdentityLock(username, () => linkCustomSongUnlocked(filename, songInfo, username))
-const linkCustomSongUnlocked = async (filename: string, songInfo: any, username: string) => {
+export const linkCustomSong = (filename: string, songInfo: any, username: string, writeOptions?: { writeTags?: boolean; writeCover?: boolean; writeLyric?: boolean }) => withRatingIdentityLock(username, () => linkCustomSongUnlocked(filename, songInfo, username, writeOptions))
+const linkCustomSongUnlocked = async (filename: string, songInfo: any, username: string, writeOptions?: { writeTags?: boolean; writeCover?: boolean; writeLyric?: boolean }) => {
     const customDir = getCustomMusicDir(username)
     if (!customDir) throw new Error('用户未启用或未配置自定义目录')
 
     const filePath = resolveSafePath(customDir, filename)
     if (!filePath || !fs.existsSync(filePath)) throw new Error('音频文件未找到: ' + filename)
 
-    // 1. 尝试使用 MusicTagger 写入 ID3 标签
-    let tagger: any
-    try {
-        tagger = new MusicTagger()
-        tagger.loadPath(filePath)
-        if (songInfo.name) tagger.title = songInfo.name
-        if (songInfo.singer) tagger.artist = songInfo.singer
-        if (songInfo.albumName) tagger.album = songInfo.albumName
-        tagger.save()
-    } catch (e: any) {
-        console.warn(`[自定义音乐] 写入音频标签失败: ${e.message}，继续更新索引`)
-    } finally {
-        try { if (tagger) tagger.dispose() } catch { }
+    // 1. 按选项使用 MusicTagger 写入 ID3 标签
+    if (writeOptions?.writeTags !== false) {
+        let tagger: any
+        try {
+            tagger = new MusicTagger()
+            tagger.loadPath(filePath)
+            if (songInfo.name) tagger.title = songInfo.name
+            if (songInfo.singer) tagger.artist = songInfo.singer
+            if (songInfo.albumName || songInfo.album) tagger.album = songInfo.albumName || songInfo.album
+            tagger.save()
+        } catch (e: any) {
+            console.warn(`[自定义音乐] 写入音频标签失败: ${e.message}，继续更新索引`)
+        } finally {
+            try { if (tagger) tagger.dispose() } catch { }
+        }
     }
 
     // 2. 更新 custom_index.json 中的元数据
@@ -670,10 +672,11 @@ const linkCustomSongUnlocked = async (filename: string, songInfo: any, username:
     const normalizedLinkedId = linkedSource !== 'custom' && linkedSource !== 'local'
         ? fileCache.normalizeSongId({ id: songInfo.id, songmid: songInfo.songmid, source: linkedSource })
         : ''
+    const allowCover = writeOptions?.writeCover !== false
     const resolvedCoverType: CustomCacheItem['coverType'] =
         existing?.coverType && existing.coverType !== 'none'
             ? existing.coverType
-            : (songInfo.img ? 'remote' : 'none')
+            : (allowCover && songInfo.img ? 'remote' : 'none')
 
     const updatedItem: CustomCacheItem = {
         ...(existing || {}),
@@ -687,16 +690,38 @@ const linkCustomSongUnlocked = async (filename: string, songInfo: any, username:
         singer: songInfo.singer || existing?.singer || '未知歌手',
         album: songInfo.albumName || songInfo.album || existing?.album || '',
         albumId: songInfo.albumId || existing?.albumId || '',
-        img: songInfo.img || existing?.img || '',
+        img: allowCover ? (songInfo.img || existing?.img || '') : (existing?.img || ''),
         interval: songInfo.interval || existing?.interval || '',
         quality: existing?.quality || '128k',
         size: stats.size,
         mtime: stats.mtimeMs,
         ext: path.extname(filePath).replace('.', ''),
-        hasCover: existing?.hasCover || !!songInfo.img,
+        hasCover: existing?.hasCover || (allowCover && !!songInfo.img),
         coverType: resolvedCoverType,
         hasLyric: existing?.hasLyric || false,
         hasEmbedLyric: existing?.hasEmbedLyric || false
+    }
+
+    if (writeOptions?.writeLyric !== false) {
+        const lrcPath = filePath.replace(/\.[^/.]+$/, '') + '.lrc'
+        const lyricFetcherFn = getLyricFetcher()
+        if (lyricFetcherFn && !fs.existsSync(lrcPath)) {
+            try {
+                const lrcText = await lyricFetcherFn({
+                    source: linkedSource,
+                    songmid: updatedItem.songmid || updatedItem.id,
+                    id: updatedItem.id,
+                    name: updatedItem.name,
+                    singer: updatedItem.singer,
+                    albumName: updatedItem.album,
+                    interval: updatedItem.interval,
+                }, username)
+                if (lrcText && lrcText.trim()) {
+                    fs.writeFileSync(lrcPath, lrcText, 'utf8')
+                    updatedItem.hasLyric = true
+                }
+            } catch { /* best-effort */ }
+        }
     }
 
     customIndexManager.set(username, filename, updatedItem)

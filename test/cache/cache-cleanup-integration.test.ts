@@ -128,7 +128,7 @@ test('production download wrapper keeps file protection through async tagging an
   const guard = new CacheUsageGuard(() => clock)
   const file = path.resolve('cache/alice/song.flac')
   const scopeCode = source.slice(source.indexOf('const cacheWriteScope ='), source.indexOf('const downloadJobs ='))
-  const wrapper = source.slice(source.indexOf('export const downloadAndCache ='), source.indexOf('const downloadAndCacheImpl ='))
+  const wrapper = source.slice(source.indexOf('export const downloadAndCache ='), source.indexOf('export const enrichSongMetadataForDownload'))
   const timers: number[] = []
   let context: any
   context = {

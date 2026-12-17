@@ -182,8 +182,8 @@ test('switchFolder supports music -> cache flattening with collision suffix, orp
   assert.equal(resToMusic.successCount, 1)
   assert.equal(resToMusic.failCount, 0)
 
-  const expectedMusicRel = '周杰伦/魔杰座/稻香.flac'
-  const expectedMusicLrcRel = '周杰伦/魔杰座/稻香.lrc'
+  const expectedMusicRel = '周杰伦/魔杰座/稻香 - 周杰伦 - flac - 魔杰座.flac'
+  const expectedMusicLrcRel = '周杰伦/魔杰座/稻香 - 周杰伦 - flac - 魔杰座.lrc'
   assert.ok(fs.existsSync(path.join(musicDir, expectedMusicRel)), 'audio moved into templated music subdir')
   assert.ok(fs.existsSync(path.join(musicDir, expectedMusicLrcRel)), 'lyric moved into templated music subdir')
   assert.ok(!fs.existsSync(path.join(cacheDir, cacheSongName)))
