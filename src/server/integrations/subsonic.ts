@@ -1573,7 +1573,16 @@ class SubsonicHandler {
             const cached = lookupLocalLyrics(songInfo, user)
             if (cached.exists && (cached.content?.lyric || cached.content?.lrc)) return { ...cached.content, lyric: cached.content.lyric || cached.content.lrc }
         } catch { /* Missing cache must not prevent an online fallback. */ }
-        if (!match || !musicSdk[match[1]]?.getLyric) return { lyric: '' }
+        const tryExtended = async () => {
+            if (global.lx.config['subsonic.publicLyricFallback'] === false) return { lyric: '' }
+            try {
+                const { fetchExtendedLyric } = await import('../discover/extendedLyrics.js')
+                const ext = await withTimeout(fetchExtendedLyric({ ...songInfo, interval: track.duration }), 8000)
+                if (ext?.lyric) return ext
+            } catch { /* ignore */ }
+            return { lyric: '' }
+        }
+        if (!match || !musicSdk[match[1]]?.getLyric) return await tryExtended()
         const key = JSON.stringify([user, track.id, track.mtime, track.platformId])
         const cached = this.localLyricCache.get(key)
         if (cached && Date.now() - cached.at < 5 * 60_000) return cached.data
@@ -1588,13 +1597,16 @@ class SubsonicHandler {
                     copyrightId: m.copyrightId || m.meta?.copyrightId || '', albumId: m.albumId || m.meta?.albumId || '',
                 })
                 const result = await withTimeout(Promise.resolve(request.promise || request), 8000)
-                const data = { ...result, lyric: result?.lyric || result?.lrc || '' }
+                let data: any = { ...result, lyric: result?.lyric || result?.lrc || '' }
+                if (!data.lyric) data = await tryExtended()
                 if (data.lyric) {
                     if (this.localLyricCache.size >= 500) this.localLyricCache.delete(this.localLyricCache.keys().next().value!)
                     this.localLyricCache.set(key, { at: Date.now(), data })
                 }
                 return data
             } catch (err) {
+                const ext = await tryExtended()
+                if (ext.lyric) return ext
                 subsonicLog.warn('[Subsonic] Local lyric fallback failed:', briefErrorText(err))
                 return { lyric: '' }
             }
@@ -8160,7 +8172,20 @@ class SubsonicHandler {
                 lrcUrl: (musicMeta as any).lrcUrl || (musicMeta as any).meta?.lrcUrl || '',
             }
 
-            const lyricInfo = localLyric.exists ? localLyric.content : await musicSdk[source].getLyric(songInfo).promise
+            let lyricInfo: any = localLyric.exists ? localLyric.content : null
+            if (!lyricInfo && musicSdk[source]?.getLyric) {
+                try {
+                    lyricInfo = await musicSdk[source].getLyric(songInfo).promise
+                } catch { /* fallback below */ }
+            }
+            if (!(lyricInfo?.lyric || lyricInfo?.lrc)?.trim() && global.lx.config['subsonic.publicLyricFallback'] !== false) {
+                try {
+                    const { fetchExtendedLyric } = await import('../discover/extendedLyrics.js')
+                    const ext = await fetchExtendedLyric({ ...songInfo, source })
+                    if (ext?.lyric) lyricInfo = ext
+                } catch { /* ignore */ }
+            }
+            lyricInfo = lyricInfo || { lyric: '', tlyric: '' }
 
             const rawLrc = lyricInfo.lyric || ''
             const transLrc = lyricInfo.tlyric || ''

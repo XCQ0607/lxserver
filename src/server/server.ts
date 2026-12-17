@@ -4,7 +4,7 @@ import { ratingVersion, readRatingTasks, retryRatingTasks, ratingIdentityDetails
 import { getOpenlistRuntimeStatus, getOpenlistConnection, probeOpenlistConnection, verifyPending } from './openlist/openlistBackup'
 import * as webdavRestoreTasks from './backup/webdavRestoreTasks'
 import { lookupLocalLyrics } from './music/localLyrics'
-import { resolveDownloadLyrics, resolveSongLyricData } from './music/downloadLyrics'
+import { resolveDownloadLyrics, resolveSongLyricData, normalizeLyricScript, convertLyricPayloadScript, convertLyricTextScript } from './music/downloadLyrics'
 import { getVerifiedAudioSize } from './music/audioProbe'
 import { downloadInRanges } from './music/parallelDownload'
 import { selectPlaybackCache } from './music/playbackCacheSelection'
@@ -158,7 +158,19 @@ const autoLinkQueue = new AutoLinkQueue(() => path.join(global.lx.dataPath, 'run
     if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid music file path')
     return await identifyLocalSong(file)
   },
-  search: async (keyword, source) => {
+  search: async (keyword, source, options) => {
+    const extProvider = getExtendedSearchProvider(source)
+    if (extProvider?.searchSongs) {
+      const result = await extProvider.searchSongs(keyword, 1, 10, {
+        username: options?.username,
+        appleCountry: options?.appleCountry || 'us',
+      })
+      const list = Array.isArray(result?.list) ? result.list : []
+      return list.map((r: any) => ({
+        ...r,
+        songmid: r.songmid || r.songId || (r.id ? String(r.id).replace(new RegExp(`^${source}_`), '') : ''),
+      }))
+    }
     const result = await musicSdk[source].musicSearch.search(keyword, 1, 10)
     return Array.isArray(result) ? result : result?.list || []
   },
@@ -173,6 +185,12 @@ const autoLinkQueue = new AutoLinkQueue(() => path.join(global.lx.dataPath, 'run
 import * as scheduler from './task/scheduler'
 import { getUpdatedListIds, removeUpdatedListId } from './task/networkListTask'
 import { setSongResolver, loadUserData, saveUserData, getSyncDownloadData, saveSyncDownloadData, getPinnedLeaderboards, savePinnedLeaderboards, getNamingPresets, saveNamingPresets, getPlatformTemplates, savePlatformTemplates, getQishuiProfile, saveQishuiProfile, getUserSyncProgress, triggerUserSync, cancelUserSync, getUserSyncStorageLocation, isUserSyncRunning, migrateSyncStorage, reorganizeSyncDownloadFiles } from './task/syncDownloadTask'
+import {
+  applyCachedSingerEnrichment,
+  cacheSingerDetailResult,
+  getExtendedSearchProvider,
+  listExtendedSearchSources,
+} from './search'
 import {
   sanitizeQishuiProfile,
   verifyAndRefreshQishuiProfile,
@@ -3271,6 +3289,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 downloadLyric: syncData.downloadLyric !== false, // 默认 true
                 embedLyric: syncData.embedLyric !== false,       // 默认 true
                 applyDirTemplate: syncData.applyDirTemplate === true, // 默认 false
+                skipExisting: syncData.skipExisting === true, // 默认 false
                 lastSyncTime: syncData.lastSyncTime,
                 lastSyncResult: syncData.lastSyncResult,
               },
@@ -3316,6 +3335,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (typeof payload.downloadLyric === 'boolean') syncData.downloadLyric = payload.downloadLyric
             if (typeof payload.embedLyric === 'boolean') syncData.embedLyric = payload.embedLyric
             if (typeof payload.applyDirTemplate === 'boolean') syncData.applyDirTemplate = payload.applyDirTemplate
+            if (typeof payload.skipExisting === 'boolean') syncData.skipExisting = payload.skipExisting
             if (payload.playlists && typeof payload.playlists === 'object') {
               for (const [id, cfg] of Object.entries(payload.playlists) as any) {
                 if (!syncData.playlists[id]) {
@@ -4096,7 +4116,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const body = JSON.parse(await readBody(req))
             const custom = body.custom === true
             if (custom && !getUserConfig(username)?.allowWriteCustomMusicDir) throw new Error('管理员未允许写入自定义目录')
-            data = await autoLinkQueue.start(username, body.keys, body.sources, custom, urlObj.searchParams.get('browseLocation') || fileCache.getUserCacheLocation(username), body.concurrency)
+            data = await autoLinkQueue.start(username, body.keys, body.sources, custom, urlObj.searchParams.get('browseLocation') || fileCache.getUserCacheLocation(username), body.concurrency, body.appleCountry, body.allowCrossLangDomestic, body.allowCrossLangExtended)
           } else {
             res.writeHead(404, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, message: 'Not Found' }))
@@ -6091,8 +6111,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
 
             const result = await customMusicManager.linkCustomSong(filename, songInfo, verified)
+            const finalResult = convertLyricPayloadScript(result, normalizeLyricScript(songInfo.lyricScript))
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify(result))
+            res.end(JSON.stringify(finalResult))
           } catch (e: any) {
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, message: e.message || 'Linking failed' }))
@@ -6160,7 +6181,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const { MusicTagger: MT } = require('music-tag-native')
           const tagger = new MT()
           tagger.loadPath(filePath)
-          const lrc = tagger.lyrics || ''
+          const lrc = convertLyricTextScript(tagger.lyrics || '', normalizeLyricScript(urlObj.searchParams.get('lyricScript')))
           tagger.dispose()
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: true, lrc }))
@@ -6358,7 +6379,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           const tagger = new MT()
           try {
             tagger.loadPath(filePath)
-            const lrc = tagger.lyrics || ''
+            const lrc = convertLyricTextScript(tagger.lyrics || '', normalizeLyricScript(urlObj.searchParams.get('lyricScript')))
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true, lrc }))
           } finally {
@@ -6542,8 +6563,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
 
             const result = await fileCache.linkLocalFile(filename, songInfo, verified, folder === 'music' || folder === 'cache' ? folder : undefined)
+            const finalResult = convertLyricPayloadScript(result, normalizeLyricScript(songInfo.lyricScript))
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify(result))
+            res.end(JSON.stringify(finalResult))
           } catch (e: any) {
             res.writeHead(500, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: false, message: e.message || 'Linking failed' }))
@@ -6619,8 +6641,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
         const owner = verifyUserAuth(req) || '_open'
         try {
-          const result = await resolveSongLyricData(songInfo, owner, lookupLocalLyrics, musicSdk,
-            urlObj.searchParams.get('preferLocal') !== '0', false)
+          const rawResult = await resolveSongLyricData(songInfo, owner, lookupLocalLyrics, musicSdk,
+            urlObj.searchParams.get('preferLocal') !== '0', false, urlObj.searchParams.get('publicLyricFallback') !== '0')
+          const result = convertLyricPayloadScript(rawResult, normalizeLyricScript(urlObj.searchParams.get('lyricScript')))
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' })
           res.end(JSON.stringify(result))
         } catch (err: any) {
@@ -6673,8 +6696,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
         catch { res.writeHead(400); res.end(JSON.stringify({ success: false, message: '本地歌词路径无效' })); return }
         if (result.exists) {
+          const converted = convertLyricPayloadScript(result.content, normalizeLyricScript(urlObj.searchParams.get('lyricScript')))
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ success: true, data: result.content }))
+          res.end(JSON.stringify({ success: true, data: converted }))
         } else {
           res.writeHead(404, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ success: false, message: 'Not found in cache' }))
@@ -7597,6 +7621,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
+      // [新增] 列出扩展搜索源能力与可用状态
+      if (pathname === '/api/music/search/sources' && req.method === 'GET') {
+        try {
+          const verified = verifyUserAuth(req) || undefined
+          const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
+          const extended = await listExtendedSearchSources({ username: verified, appleCountry })
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify({
+            playable: ['wy', 'tx', 'kg', 'kw', 'mg'],
+            extended,
+          }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || 'Failed to list search sources', code: 500 }))
+        }
+        return
+      }
+
       // [新增] 音乐搜索 API
       if (pathname === '/api/music/search' && req.method === 'GET') {
         const name = urlObj.searchParams.get('name') || ''
@@ -7605,6 +7647,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         const type = urlObj.searchParams.get('type') || 'song' // 新增 type 参数: song, singer, album, playlist
         const limit = parseInt(urlObj.searchParams.get('limit') || '20')
         const page = parseInt(urlObj.searchParams.get('page') || '1')
+        const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
         // 调用方显式要了 N 条时只取够 N 条（如本地音乐匹配一首歌），不传就是取该平台全量
         const requestedLimit = urlObj.searchParams.get('limit') ? parseInt(urlObj.searchParams.get('limit') || '0') : 0
 
@@ -7613,8 +7656,33 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
 
         try {
-          if (!musicSdk[source]) {
+          const extProvider = !musicSdk[source] ? getExtendedSearchProvider(source) : null
+          if (!musicSdk[source] && !extProvider) {
             throw new Error(`Source ${source} is not supported`)
+          }
+
+          if (extProvider) {
+            const verified = verifyUserAuth(req) || undefined
+            const ctx = { username: verified, appleCountry }
+            let extResult: any
+            if (type === 'song') {
+              if (!extProvider.searchSongs) throw new Error(`Source ${source} does not support song search`)
+              extResult = await extProvider.searchSongs(name, page, requestedLimit > 0 ? requestedLimit : 30, ctx)
+            } else if (type === 'singer') {
+              if (!extProvider.searchSingers) throw new Error(`Source ${source} does not support singer search`)
+              extResult = await extProvider.searchSingers(name, page, limit, ctx)
+              if (Array.isArray(extResult?.list)) {
+                applyCachedSingerEnrichment(extResult.list, source, appleCountry)
+              }
+            } else if (type === 'album') {
+              if (!extProvider.searchAlbums) throw new Error(`Source ${source} does not support album search`)
+              extResult = await extProvider.searchAlbums(name, page, limit, ctx)
+            } else {
+              throw new Error(`Source ${source} does not support ${type} search`)
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(rewriteDiscoverCovers(extResult, source)))
+            return
           }
 
           // 搜索结果统一成对象返回：list 是去重后的条目，total/allPage 是平台自报值（可能不可信），
@@ -7708,6 +7776,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             }
             const searchData = await musicSdk[source].extendSearch.searchSinger(name, page, limit)
             const list = searchData.list || []
+            applyCachedSingerEnrichment(list, source)
             const allPage = searchData.allPage || 1
             result = { list, total: searchData.total || 0, allPage, pageSize: limit, fetchedPages: page, hasMore: list.length > 0 && page < allPage, source }
           } else if (type === 'album') {
@@ -7768,11 +7837,16 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/artistDetail' && req.method === 'GET') {
         const id = urlObj.searchParams.get('id')
         const source = urlObj.searchParams.get('source') || 'wy'
+        const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
         if (!id) {
           res.writeHead(400); res.end('Missing id'); return
         }
         try {
-          const data = await musicSdk[source].extendDetail.getArtistDetail(id)
+          const extProvider = !musicSdk[source] ? getExtendedSearchProvider(source) : null
+          const data = extProvider?.getArtistDetail
+            ? rewriteDiscoverCovers(await extProvider.getArtistDetail(id, { username: verifyUserAuth(req) || undefined, appleCountry }), source)
+            : await musicSdk[source].extendDetail.getArtistDetail(id)
+          cacheSingerDetailResult(source, id, data, appleCountry)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(data))
         } catch (err: any) {
@@ -7786,11 +7860,17 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         const id = urlObj.searchParams.get('id')
         const source = urlObj.searchParams.get('source') || 'wy'
         const page = parseInt(urlObj.searchParams.get('page') || '1')
+        const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
         if (!id) {
           res.writeHead(400); res.end('Missing id'); return
         }
         try {
-          const data = await musicSdk[source].extendDetail.getArtistAlbums(id, page)
+          const extProvider = !musicSdk[source] ? getExtendedSearchProvider(source) : null
+          const data = extProvider
+            ? (extProvider.getArtistAlbums
+                ? rewriteDiscoverCovers(await extProvider.getArtistAlbums(id, page, 50, { username: verifyUserAuth(req) || undefined, appleCountry }), source)
+                : { source, list: [], total: 0 })
+            : await musicSdk[source].extendDetail.getArtistAlbums(id, page)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(data))
         } catch (err: any) {
@@ -7799,30 +7879,356 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // [新增] 获取歌手歌曲 API（循环拉取全部，前端分页）
-      if (pathname === '/api/music/artistSongs' && req.method === 'GET') {
+      // 歌手歌曲短时内存缓存（5 分钟 TTL，最多 50 条）
+      const ARTIST_SONGS_CACHE_TTL = 5 * 60 * 1000
+      const getCachedArtistSongs = (key: string) => {
+        const g = globalThis as any
+        const cache: Map<string, { data: any[]; expiresAt: number }> = g.__lxArtistSongsCache || (g.__lxArtistSongsCache = new Map())
+        const hit = cache.get(key)
+        if (!hit) return null
+        if (Date.now() > hit.expiresAt) {
+          cache.delete(key)
+          return null
+        }
+        return hit.data
+      }
+      const setCachedArtistSongs = (key: string, data: any[]) => {
+        if (!Array.isArray(data) || data.length === 0) return
+        const g = globalThis as any
+        const cache: Map<string, { data: any[]; expiresAt: number }> = g.__lxArtistSongsCache || (g.__lxArtistSongsCache = new Map())
+        if (cache.size >= 50) {
+          const oldestKey = cache.keys().next().value
+          if (oldestKey !== undefined) cache.delete(oldestKey)
+        }
+        cache.set(key, { data, expiresAt: Date.now() + ARTIST_SONGS_CACHE_TTL })
+      }
+
+      const fetchArtistSongsPageWithRetry = async (source: string, id: string, page: number, pageSize: number, order: string, maxRetries = 3) => {
+        let lastErr: any
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          try {
+            return await musicSdk[source].extendDetail.getArtistSongs(id, page, pageSize, order)
+          } catch (err: any) {
+            lastErr = err
+            if (attempt < maxRetries) {
+              const backoff = 500 * (attempt + 1) + Math.floor(Math.random() * 250)
+              await new Promise(resolve => setTimeout(resolve, backoff))
+            }
+          }
+        }
+        throw lastErr
+      }
+
+      const fetchAllArtistSongsConcurrent = async (
+        source: string,
+        id: string,
+        order: string,
+        maxPages: number,
+        onEvent?: (evt: { type: 'chunk' | 'progress' | 'warning'; [key: string]: any }) => void,
+        isClosed?: () => boolean,
+      ) => {
+        const PAGE_SIZE = 100
+        const CONCURRENCY = 5
+        onEvent?.({
+          type: 'progress',
+          message: '正在加载歌手歌曲 (第 1 页)...',
+          loaded: 0,
+          total: 0,
+          page: 1,
+          maxPages,
+          percent: 5,
+        })
+        const firstData = await fetchArtistSongsPageWithRetry(source, id, 1, PAGE_SIZE, order, 3)
+        if (isClosed?.()) return { list: [], total: 0, partial: false, failedPages: [] as number[], warning: '' }
+        const firstList: any[] = firstData?.list || []
+        const knownTotal = Number(firstData?.total) || 0
+        const targetTotal = knownTotal > 0 ? Math.min(knownTotal, maxPages * PAGE_SIZE) : 0
+
+        if (firstList.length > 0) {
+          onEvent?.({
+            type: 'chunk',
+            list: firstList,
+            loaded: firstList.length,
+            total: targetTotal || firstList.length,
+            page: 1,
+            percent: targetTotal > 0 ? Math.min(100, Math.round((firstList.length / targetTotal) * 100)) : 100,
+          })
+        }
+
+        if (firstList.length < PAGE_SIZE || (knownTotal > 0 && firstList.length >= knownTotal) || maxPages <= 1) {
+          return { list: firstList, total: knownTotal || firstList.length, partial: false, failedPages: [] as number[], warning: '' }
+        }
+
+        // 若平台未返回 total，则顺序探测后续页；若已知 total，则 2..totalPages 并发 5 拉取
+        if (knownTotal <= 0) {
+          let allSongs = [...firstList]
+          let partial = false
+          const failedPages: number[] = []
+          let warning = ''
+          for (let p = 2; p <= maxPages; p++) {
+            if (isClosed?.()) break
+            try {
+              const data = await fetchArtistSongsPageWithRetry(source, id, p, PAGE_SIZE, order, 3)
+              const pageList: any[] = data?.list || []
+              allSongs = allSongs.concat(pageList)
+              if (pageList.length > 0) {
+                onEvent?.({ type: 'chunk', list: pageList, loaded: allSongs.length, total: allSongs.length, page: p, percent: Math.min(95, Math.round((p / maxPages) * 100)) })
+              }
+              onEvent?.({ type: 'progress', message: `正在加载歌手歌曲 (第 ${p} 页 · 已获取 ${allSongs.length} 首)`, loaded: allSongs.length, total: allSongs.length, page: p, maxPages, percent: Math.min(95, Math.round((p / maxPages) * 100)) })
+              if (pageList.length < PAGE_SIZE) break
+            } catch (err: any) {
+              partial = true
+              failedPages.push(p)
+              warning = `第 ${p} 页拉取受限（${err?.message || '网络异常'}），已保留已加载的 ${allSongs.length} 首歌曲`
+              onEvent?.({ type: 'warning', message: warning, failedPages, loaded: allSongs.length, total: allSongs.length })
+              break
+            }
+          }
+          return { list: allSongs, total: allSongs.length, partial, failedPages, warning }
+        }
+
+        const totalPages = Math.min(maxPages, Math.ceil(knownTotal / PAGE_SIZE))
+        const remainingPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 2)
+        const pageResults = new Map<number, any[]>()
+        pageResults.set(1, firstList)
+        let nextToFlush = 2
+        let loadedCount = firstList.length
+        let partial = false
+        const failedPages: number[] = []
+        let warning = ''
+        let cursor = 0
+
+        onEvent?.({
+          type: 'progress',
+          message: `正在并发加载歌手歌曲 (${loadedCount} / ${targetTotal} 首)`,
+          loaded: loadedCount,
+          total: targetTotal,
+          page: 1,
+          maxPages: totalPages,
+          percent: Math.min(99, Math.round((loadedCount / targetTotal) * 100)),
+        })
+
+        const worker = async () => {
+          while (cursor < remainingPages.length) {
+            if (isClosed?.()) return
+            const p = remainingPages[cursor++]
+            try {
+              const data = await fetchArtistSongsPageWithRetry(source, id, p, PAGE_SIZE, order, 3)
+              if (isClosed?.()) return
+              const pageList: any[] = data?.list || []
+              pageResults.set(p, pageList)
+              loadedCount += pageList.length
+              const pct = Math.min(100, Math.round((loadedCount / targetTotal) * 100))
+              while (pageResults.has(nextToFlush)) {
+                const chunkList = pageResults.get(nextToFlush)!
+                nextToFlush += 1
+                if (chunkList.length > 0) {
+                  onEvent?.({ type: 'chunk', list: chunkList, loaded: loadedCount, total: targetTotal, page: nextToFlush - 1, percent: pct })
+                }
+              }
+              onEvent?.({
+                type: 'progress',
+                message: `正在并发加载歌手歌曲 (${Math.min(loadedCount, targetTotal)} / ${targetTotal} 首)`,
+                loaded: Math.min(loadedCount, targetTotal),
+                total: targetTotal,
+                page: p,
+                maxPages: totalPages,
+                percent: pct,
+              })
+            } catch (err: any) {
+              partial = true
+              failedPages.push(p)
+              pageResults.set(p, [])
+              if (!warning) {
+                warning = `部分分页（第 ${p} 页）拉取受限，已保留其余已加载歌曲`
+                onEvent?.({ type: 'warning', message: warning, failedPages, loaded: loadedCount, total: targetTotal })
+              }
+            }
+          }
+        }
+
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, remainingPages.length) }, () => worker()))
+        failedPages.sort((a, b) => a - b)
+        if (failedPages.length > 0) {
+          warning = `第 ${failedPages.join(', ')} 页拉取受限，已保留其余 ${loadedCount} 首歌曲`
+        }
+        const orderedSongs: any[] = []
+        for (let p = 1; p <= totalPages; p++) {
+          const items = pageResults.get(p)
+          if (items && items.length) orderedSongs.push(...items)
+        }
+        return { list: orderedSongs, total: knownTotal || orderedSongs.length, partial, failedPages, warning }
+      }
+
+      // [新增] 获取歌手歌曲 SSE 流式进度 API（并发拉取 + 边拉边渲染 + 单页重试 + 断页保底）
+      if (pathname === '/api/music/artistSongs/stream' && req.method === 'GET') {
         const id = urlObj.searchParams.get('id')
         const source = urlObj.searchParams.get('source') || 'wy'
         const order = urlObj.searchParams.get('order') || 'hot'
+        const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
         if (!id) {
-          res.writeHead(400); res.end('Missing id'); return
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing id' }))
+          return
         }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+          'Access-Control-Allow-Origin': '*',
+          'X-Accel-Buffering': 'no',
+        })
+        let closed = false
+        req.on('close', () => {
+          closed = true
+        })
+        const sendEvent = (event: string, payload: any) => {
+          if (closed || res.writableEnded || res.destroyed) return
+          try {
+            res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+          } catch {}
+        }
+        const cacheKey = `${source}:${id}:${order}:${appleCountry}`
+        const cached = getCachedArtistSongs(cacheKey)
+        if (cached) {
+          sendEvent('progress', {
+            type: 'progress',
+            message: `已命中缓存 (${cached.length} 首)`,
+            loaded: cached.length,
+            total: cached.length,
+            percent: 100,
+          })
+          sendEvent('done', { list: cached, total: cached.length, cached: true, partial: false })
+          if (!closed && !res.writableEnded) res.end()
+          return
+        }
+
         try {
-          const PAGE_SIZE = 100
+          const extProvider = !musicSdk[source] ? getExtendedSearchProvider(source) : null
+          if (extProvider) {
+            sendEvent('stage', { message: '正在获取歌手歌曲...' })
+            const data = extProvider.getArtistSongs
+              ? await extProvider.getArtistSongs(id, 1, 100, order, { username: verifyUserAuth(req) || undefined, appleCountry })
+              : { source, list: [], total: 0 }
+            const list = rewriteDiscoverCovers(data.list || [], source)
+            setCachedArtistSongs(cacheKey, list)
+            sendEvent('done', { list, total: Number(data.total) || list.length, partial: false })
+            return
+          }
+          if (!musicSdk[source]?.extendDetail?.getArtistSongs) {
+            throw new Error(`Source ${source} does not support artistSongs`)
+          }
+
           const configuredMaxPages = Number((global.lx.config as any)?.['artist.maxFetchPages'])
           const MAX_PAGES = Number.isFinite(configuredMaxPages) && configuredMaxPages > 0
             ? Math.min(Math.floor(configuredMaxPages), 100)
             : 20
-          let allSongs: any[] = []
-          for (let p = 1; p <= MAX_PAGES; p++) {
-            const data = await musicSdk[source].extendDetail.getArtistSongs(id, p, PAGE_SIZE, order)
-            const pageList: any[] = data.list || []
-            allSongs = allSongs.concat(pageList)
-            const total = Number(data.total) || 0
-            if (pageList.length < PAGE_SIZE || (total > 0 && allSongs.length >= total)) break
+
+          const result = await fetchAllArtistSongsConcurrent(
+            source,
+            id,
+            order,
+            MAX_PAGES,
+            evt => sendEvent(evt.type, evt),
+            () => closed,
+          )
+
+          if (!result.partial && !closed) {
+            setCachedArtistSongs(cacheKey, result.list)
+          }
+          sendEvent('done', result)
+        } catch (err: any) {
+          console.error(`[歌手歌曲] 流式获取失败:`, err)
+          sendEvent('error', { error: err?.message || '获取歌手歌曲失败' })
+        } finally {
+          if (!closed && !res.writableEnded) res.end()
+        }
+        return
+      }
+
+      // [新增] 获取歌手歌曲指定失败页重拉 API
+      if (pathname === '/api/music/artistSongs/retryPages' && req.method === 'GET') {
+        const id = urlObj.searchParams.get('id')
+        const source = urlObj.searchParams.get('source') || 'wy'
+        const order = urlObj.searchParams.get('order') || 'hot'
+        const pagesParam = urlObj.searchParams.get('pages') || ''
+        const pages = pagesParam.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isFinite(n) && n >= 1)
+        if (!id || pages.length === 0) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing id or pages' }))
+          return
+        }
+        try {
+          if (!musicSdk[source]?.extendDetail?.getArtistSongs) {
+            throw new Error(`Source ${source} does not support artistSongs`)
+          }
+          const PAGE_SIZE = 100
+          const pageResults = new Map<number, any[]>()
+          const stillFailed: number[] = []
+          let cursor = 0
+          const worker = async () => {
+            while (cursor < pages.length) {
+              const p = pages[cursor++]
+              try {
+                const data = await fetchArtistSongsPageWithRetry(source, id, p, PAGE_SIZE, order, 3)
+                pageResults.set(p, data?.list || [])
+              } catch {
+                stillFailed.push(p)
+              }
+            }
+          }
+          await Promise.all(Array.from({ length: Math.min(3, pages.length) }, () => worker()))
+          stillFailed.sort((a, b) => a - b)
+          const list: any[] = []
+          for (const p of pages) {
+            const items = pageResults.get(p)
+            if (items && items.length) list.push(...items)
           }
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify(allSongs))
+          res.end(JSON.stringify({ list, failedPages: stillFailed, partial: stillFailed.length > 0 }))
+        } catch (err: any) {
+          res.writeHead(500, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: err?.message || '重试失败' }))
+        }
+        return
+      }
+
+      // [新增] 获取歌手歌曲 API（并发拉取全部，前端分页）
+      if (pathname === '/api/music/artistSongs' && req.method === 'GET') {
+        const id = urlObj.searchParams.get('id')
+        const source = urlObj.searchParams.get('source') || 'wy'
+        const order = urlObj.searchParams.get('order') || 'hot'
+        const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
+        if (!id) {
+          res.writeHead(400); res.end('Missing id'); return
+        }
+        try {
+          const cacheKey = `${source}:${id}:${order}:${appleCountry}`
+          const cached = getCachedArtistSongs(cacheKey)
+          if (cached) {
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(cached))
+            return
+          }
+          const extProvider = !musicSdk[source] ? getExtendedSearchProvider(source) : null
+          if (extProvider) {
+            const data = extProvider.getArtistSongs
+              ? await extProvider.getArtistSongs(id, 1, 100, order, { username: verifyUserAuth(req) || undefined, appleCountry })
+              : { source, list: [], total: 0 }
+            const list = rewriteDiscoverCovers(data.list || [], source)
+            setCachedArtistSongs(cacheKey, list)
+            res.writeHead(200, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(list))
+            return
+          }
+          const configuredMaxPages = Number((global.lx.config as any)?.['artist.maxFetchPages'])
+          const MAX_PAGES = Number.isFinite(configuredMaxPages) && configuredMaxPages > 0
+            ? Math.min(Math.floor(configuredMaxPages), 100)
+            : 20
+          const result = await fetchAllArtistSongsConcurrent(source, id, order, MAX_PAGES)
+          if (!result.partial) setCachedArtistSongs(cacheKey, result.list)
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(result.list))
         } catch (err: any) {
           res.writeHead(500); res.end(err.message)
         }
@@ -7837,10 +8243,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             const rawSingers = Array.isArray(parsed?.singers) ? parsed.singers : []
             const targets: Array<{ key: string; source: string; id: string }> = []
             const seenKeys = new Set<string>()
+            const verified = verifyUserAuth(req) || undefined
+            const appleCountry = String(parsed?.appleCountry || 'us')
             for (const item of rawSingers) {
               const source = String(item?.source || '').trim()
               const id = String(item?.id || '').trim()
-              if (!source || !id || !musicSdk[source]?.extendDetail?.getArtistSongs) continue
+              const hasSdk = Boolean(musicSdk[source]?.extendDetail?.getArtistSongs)
+              const hasExt = Boolean(!hasSdk && getExtendedSearchProvider(source)?.getArtistSongs)
+              if (!source || !id || (!hasSdk && !hasExt)) continue
               const key = `${source}:${id}`
               if (seenKeys.has(key)) continue
               seenKeys.add(key)
@@ -7871,8 +8281,13 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               while (cursor < missing.length) {
                 const current = missing[cursor++]
                 try {
+                  const extProvider = !musicSdk[current.source]?.extendDetail?.getArtistSongs
+                    ? getExtendedSearchProvider(current.source)
+                    : null
                   const data: any = await Promise.race([
-                    musicSdk[current.source].extendDetail.getArtistSongs(current.id, 1, 15, 'hot'),
+                    extProvider?.getArtistSongs
+                      ? extProvider.getArtistSongs(current.id, 1, 15, 'hot', { username: verified, appleCountry })
+                      : musicSdk[current.source].extendDetail.getArtistSongs(current.id, 1, 15, 'hot'),
                     new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
                   ])
                   const list: any[] = Array.isArray(data?.list) ? data.list : (Array.isArray(data) ? data : [])
@@ -7920,11 +8335,15 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       if (pathname === '/api/music/albumSongs' && req.method === 'GET') {
         const id = urlObj.searchParams.get('id')
         const source = urlObj.searchParams.get('source') || 'wy'
+        const appleCountry = urlObj.searchParams.get('appleCountry') || 'us'
         if (!id) {
           res.writeHead(400); res.end('Missing id'); return
         }
         try {
-          const data = await musicSdk[source].extendDetail.getAlbumSongs(id)
+          const extProvider = !musicSdk[source] ? getExtendedSearchProvider(source) : null
+          const data = extProvider?.getAlbumSongs
+            ? rewriteDiscoverCovers(await extProvider.getAlbumSongs(id, { username: verifyUserAuth(req) || undefined, appleCountry }), source)
+            : await musicSdk[source].extendDetail.getAlbumSongs(id)
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(data))
         } catch (err: any) {
@@ -8226,16 +8645,21 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         return
       }
 
-      // [新增] 单曲跨平台转换 API（用于汽水音乐等无内置 SDK 来源）
+      // [新增] 单曲跨平台转换 API（用于汽水音乐及扩展搜索源，支持可选本地 NAS 曲库兜底）
       if (pathname === '/api/music/discover/convert' && req.method === 'POST') {
         try {
+          const verified = verifyUserAuth(req) || undefined
           const parsed = JSON.parse(await readBody(req, 256 * 1024) || '{}')
           if (!parsed.song?.name) {
             res.writeHead(400, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ error: 'Missing song.name', code: 400 }))
             return
           }
-          const converted = await convertSingleSong(parsed.song, parsed.convertOrder, Boolean(parsed.skipCache))
+          const converted = await convertSingleSong(parsed.song, parsed.convertOrder, Boolean(parsed.skipCache), {
+            username: verified,
+            fallbackLocal: parsed.fallbackLocal !== false,
+            matchOptions: parsed.matchOptions,
+          })
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify({ song: rewriteDiscoverCovers(converted) }))
         } catch (err: any) {
@@ -8960,13 +9384,24 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               throw new Error('Invalid songInfo')
             }
             const source = songInfo.source
-            if (!musicSdk[source] || !musicSdk[source].getLyric) {
+            const allowPublicFallback = songInfo.publicLyricFallback !== false
+            let result: any = null
+            if (musicSdk[source]?.getLyric) {
+              try {
+                const request = musicSdk[source].getLyric(songInfo)
+                result = await (request.promise || request)
+              } catch { /* fallback below */ }
+            }
+            if (!(result?.lyric || result?.lrc)?.trim() && allowPublicFallback) {
+              const { fetchExtendedLyric } = await import('./discover/extendedLyrics.js')
+              result = await fetchExtendedLyric(songInfo)
+            }
+            if (!(result?.lyric || result?.lrc)?.trim()) {
               throw new Error(`Source ${source} not supported`)
             }
-            const request = musicSdk[source].getLyric(songInfo)
-            const result = await (request.promise || request)
+            const finalResult = convertLyricPayloadScript(result, normalizeLyricScript(songInfo.lyricScript))
             res.writeHead(200, { 'Content-Type': 'application/json' })
-            res.end(JSON.stringify(result))
+            res.end(JSON.stringify(finalResult))
           } catch (err: any) {
             console.error(err)
             res.writeHead(500)
@@ -9043,6 +9478,99 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
         }
         return
       }
+      // 歌单详情短时内存缓存（5 分钟 TTL，最多 50 条）
+      const SONG_LIST_CACHE_TTL = 5 * 60 * 1000
+      const getCachedSongListDetail = (key: string) => {
+        const g = globalThis as any
+        const cache: Map<string, { data: any; expiresAt: number }> = g.__lxSongListDetailCache || (g.__lxSongListDetailCache = new Map())
+        const hit = cache.get(key)
+        if (!hit) return null
+        if (Date.now() > hit.expiresAt) {
+          cache.delete(key)
+          return null
+        }
+        return hit.data
+      }
+      const setCachedSongListDetail = (key: string, data: any) => {
+        if (!data || !Array.isArray(data.list) || data.list.length === 0) return
+        const g = globalThis as any
+        const cache: Map<string, { data: any; expiresAt: number }> = g.__lxSongListDetailCache || (g.__lxSongListDetailCache = new Map())
+        if (cache.size >= 50) {
+          const oldestKey = cache.keys().next().value
+          if (oldestKey !== undefined) cache.delete(oldestKey)
+        }
+        cache.set(key, { data, expiresAt: Date.now() + SONG_LIST_CACHE_TTL })
+      }
+
+      // [新增] 歌单详情 SSE 流式进度 API
+      if (pathname === '/api/music/songList/detail/stream' && req.method === 'GET') {
+        const source = urlObj.searchParams.get('source') || 'wy'
+        const id = urlObj.searchParams.get('id')
+        const page = parseInt(urlObj.searchParams.get('page') || '1')
+        if (!id) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing id' }))
+          return
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+          'Access-Control-Allow-Origin': '*',
+          'X-Accel-Buffering': 'no',
+        })
+        let closed = false
+        req.on('close', () => {
+          closed = true
+        })
+        const sendEvent = (event: string, payload: any) => {
+          if (closed || res.writableEnded || res.destroyed) return
+          try {
+            res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+          } catch {}
+        }
+        const cacheKey = `${source}:${id}:${page}`
+        const cached = getCachedSongListDetail(cacheKey)
+        if (cached) {
+          if (cached.info) {
+            sendEvent('meta', { type: 'meta', source, total: cached.total ?? cached.list?.length ?? 0, info: cached.info })
+          }
+          sendEvent('progress', { type: 'progress', stage: 'done', message: '已命中缓存，加载完成', loaded: cached.list?.length ?? 0, total: cached.total ?? cached.list?.length ?? 0, percent: 100 })
+          sendEvent('done', { ...cached, cached: true })
+          if (!closed && !res.writableEnded) res.end()
+          return
+        }
+        try {
+          if (!musicSdk[source] || !musicSdk[source].songList) {
+            throw new Error(`Source ${source} does not support songList`)
+          }
+          sendEvent('stage', { type: 'stage', stage: 'resolving', message: '正在连接平台解析歌单...' })
+          const onProgress = (evt: any) => {
+            if (!evt || closed) return
+            if (evt.type === 'chunk' && Array.isArray(evt.list)) {
+              sendEvent('chunk', {
+                ...evt,
+                list: evt.list.map(normalizeSongInfo),
+              })
+              return
+            }
+            sendEvent(evt.type || 'progress', evt)
+          }
+          const result = await musicSdk[source].songList.getListDetail(id, page, { onProgress })
+          if (result && result.list) {
+            result.list = result.list.map(normalizeSongInfo)
+          }
+          setCachedSongListDetail(cacheKey, result)
+          sendEvent('done', result)
+        } catch (err: any) {
+          console.error(`[歌单服务] 流式获取歌单详情失败:`, err)
+          sendEvent('error', { error: err?.message || '获取歌单详情失败' })
+        } finally {
+          if (!closed && !res.writableEnded) res.end()
+        }
+        return
+      }
+
       // [新增] 歌单详情 API
       if (pathname === '/api/music/songList/detail' && req.method === 'GET') {
         const source = urlObj.searchParams.get('source') || 'wy'
@@ -9057,9 +9585,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           if (!musicSdk[source] || !musicSdk[source].songList) {
             throw new Error(`Source ${source} does not support songList`)
           }
-          const result = await musicSdk[source].songList.getListDetail(id, page)
-          if (result && result.list) {
+          const cacheKey = `${source}:${id}:${page}`
+          const cached = getCachedSongListDetail(cacheKey)
+          const result = cached || await musicSdk[source].songList.getListDetail(id, page)
+          if (!cached && result && result.list) {
             result.list = result.list.map(normalizeSongInfo)
+            setCachedSongListDetail(cacheKey, result)
           }
           res.writeHead(200, { 'Content-Type': 'application/json' })
           res.end(JSON.stringify(result))
@@ -9544,6 +10075,9 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
       }
       if (pathname === '/api/custom-source/update' && req.method === 'POST') {
         return customSourceHandlers.handleUpdate(req, res)
+      }
+      if (pathname === '/api/custom-source/check-updates' && req.method === 'POST') {
+        return customSourceHandlers.handleCheckUpdates(req, res)
       }
       if (pathname === '/api/custom-source/list' && req.method === 'GET') {
         const username = urlObj.searchParams.get('username') || 'default'

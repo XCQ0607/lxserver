@@ -16,6 +16,10 @@ export interface SyncDownloadPlaylistConfig {
   enabled: boolean
   lastSyncTime: number | null
   failedSongs: SyncFailedSong[]
+  /** 记录每首已处理歌曲对应的目标音质（songId -> 请求过的 preferredQuality），避免音质降级/格式纠正后每次同步重复请求音源 */
+  resolvedQualities?: Record<string, string>
+  /** 记录跨平台换源后的本地歌曲 ID 映射（原歌单 songId -> 实际落盘 songId），避免下次同步误删并重下 */
+  altSongIds?: Record<string, string>
 }
 
 export interface SyncFailedSong {
@@ -37,6 +41,7 @@ export interface SyncDownloadData {
   downloadLyric?: boolean // 同步下载时是否下载 .lrc 歌词文件，默认 true
   embedLyric?: boolean   // 同步下载时是否将歌词写入音频文件的 USLT 标签，默认 true
   applyDirTemplate?: boolean // 同步下载歌单时是否在歌单目录下再叠加目录模板子目录，默认 false
+  skipExisting?: boolean // 本地已有歌曲直接跳过（不检查音质升级、不请求音源），默认 false
   playlists: Record<string, SyncDownloadPlaylistConfig>
   lastSyncTime: number | null
   lastSyncResult: string | null
@@ -267,6 +272,7 @@ export const getSyncDownloadData = (username: string): SyncDownloadData => {
   return data.syncDownload ?? {
     enabled: false,
     applyDirTemplate: false,
+    skipExisting: false,
     playlists: {},
     lastSyncTime: null,
     lastSyncResult: null,
@@ -834,12 +840,18 @@ export const migrateSyncStorage = async (
 }
 
 
+export interface DownloadSongMeta {
+  resolvedSongId?: string
+  resolvedQuality?: string
+}
+
 export const downloadSongToSubPath = async (
   songInfo: any,
   quality: string,
   username: string,
   subPath: string,
   signal?: AbortSignal,
+  metaOut?: DownloadSongMeta,
 ): Promise<'ok' | 'exists' | Error> => {
   if (!_resolver) return new Error('Sync download resolver not initialized')
 
@@ -857,6 +869,10 @@ export const downloadSongToSubPath = async (
     const effectiveLoc = getEffectiveCacheLocation(username)
     const songId = fileCache.normalizeSongId(finalSongInfo)
     const finalQuality = resolved.quality || quality || '320k'
+    if (metaOut) {
+      metaOut.resolvedSongId = songId
+      metaOut.resolvedQuality = finalQuality
+    }
     const syncData = getSyncDownloadData(username)
     const shouldCacheLyric = syncData.downloadLyric !== false // 默认 true
     const shouldEmbedLyric = syncData.embedLyric !== false    // 默认 true
@@ -869,6 +885,21 @@ export const downloadSongToSubPath = async (
     if (effectiveLoc === CACHE_LOCATION_CUSTOM) {
       const customDir = getCustomSyncDir(username)
       if (!customDir) throw new Error('custom 目录不可用，无法写入歌曲')
+
+      // 若自定义目录索引中已存在相同歌曲与实际音质且物理文件存在，直接跳过下载
+      const existingCustomIndex = loadCustomSyncIndex(customDir, username)
+      for (const item of Array.from(existingCustomIndex.values())) {
+        const itemNormId = fileCache.normalizeSongId(item) || item.id
+        if (
+          itemNormId === songId &&
+          item.quality === finalQuality &&
+          matchesPlaylistSubPath(item.subPath, subPath) &&
+          item.filename &&
+          fs.existsSync(path.join(customDir, item.filename))
+        ) {
+          return 'exists'
+        }
+      }
 
       const targetDir = path.join(customDir, subPath)
       if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
@@ -1010,13 +1041,14 @@ const downloadWithRetry = async (
   subPath: string,
   maxRetries: number = 3,
   signal?: AbortSignal,
-): Promise<{ status: 'ok' | 'exists' | 'failed'; reason?: string }> => {
+): Promise<{ status: 'ok' | 'exists' | 'failed'; reason?: string; resolvedSongId?: string; resolvedQuality?: string }> => {
   let lastErr: Error | undefined
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) return { status: 'failed', reason: 'Aborted' }
-    const result = await downloadSongToSubPath(song, quality, username, subPath, signal)
-    if (result === 'ok') return { status: 'ok' }
-    if (result === 'exists') return { status: 'exists' }
+    const metaOut: DownloadSongMeta = {}
+    const result = await downloadSongToSubPath(song, quality, username, subPath, signal, metaOut)
+    if (result === 'ok') return { status: 'ok', ...metaOut }
+    if (result === 'exists') return { status: 'exists', ...metaOut }
     lastErr = result instanceof Error ? result : new Error(String(result))
     if (attempt < maxRetries) {
       await new Promise(r => setTimeout(r, 1000 * attempt)) // 递增等待
@@ -1032,7 +1064,20 @@ const matchesPlaylistSubPath = (itemSubPath: string | undefined, playlistSubPath
   return itemSubPath === playlistSubPath || Boolean(itemSubPath && itemSubPath.startsWith(playlistSubPath + '/'))
 }
 
-const getLocalSongsMap = (username: string, subPath: string, cacheLocation: string): Map<string, fileCache.CacheItem> => {
+const pickPreferredCacheItem = (
+  prev: fileCache.CacheItem | undefined,
+  next: fileCache.CacheItem,
+  preferredQuality?: string,
+): fileCache.CacheItem => {
+  if (!prev) return next
+  if (preferredQuality) {
+    if (next.quality === preferredQuality && prev.quality !== preferredQuality) return next
+    if (prev.quality === preferredQuality && next.quality !== preferredQuality) return prev
+  }
+  return getQualityRank(next.quality) > getQualityRank(prev.quality) ? next : prev
+}
+
+const getLocalSongsMap = (username: string, subPath: string, cacheLocation: string, preferredQuality?: string): Map<string, fileCache.CacheItem> => {
   if (cacheLocation === CACHE_LOCATION_CUSTOM) {
     const customDir = getCustomSyncDir(username)
     if (!customDir) return new Map()
@@ -1040,7 +1085,7 @@ const getLocalSongsMap = (username: string, subPath: string, cacheLocation: stri
     for (const item of Array.from(loadCustomSyncIndex(customDir, username).values())) {
       if (matchesPlaylistSubPath(item.subPath, subPath)) {
         const normId = fileCache.normalizeSongId(item) || item.id
-        map.set(normId, item)
+        map.set(normId, pickPreferredCacheItem(map.get(normId), item, preferredQuality))
       }
     }
     return map
@@ -1049,7 +1094,7 @@ const getLocalSongsMap = (username: string, subPath: string, cacheLocation: stri
   const map = new Map<string, fileCache.CacheItem>()
   for (const item of items) {
     if (matchesPlaylistSubPath(item.subPath, subPath)) {
-      map.set(item.id, item)
+      map.set(item.id, pickPreferredCacheItem(map.get(item.id), item, preferredQuality))
     }
   }
   return map
@@ -1199,12 +1244,38 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
 
     if (targetLists.length === 0) return
 
+    const skipExisting = syncData.skipExisting === true
+
+    const findExistingLocalSong = (
+      songId: string,
+      localSongsMap: Map<string, fileCache.CacheItem>,
+      listCfg?: SyncDownloadPlaylistConfig,
+    ): fileCache.CacheItem | undefined => {
+      const direct = localSongsMap.get(songId)
+      if (direct) return direct
+      const altId = listCfg?.altSongIds?.[songId]
+      return altId ? localSongsMap.get(altId) : undefined
+    }
+
+    const shouldDownloadPlaylistSong = (
+      oldExisting: fileCache.CacheItem | undefined,
+      songId: string,
+      listCfg?: SyncDownloadPlaylistConfig,
+    ): { needDownload: boolean; isUpgrade: boolean } => {
+      if (!oldExisting) return { needDownload: true, isUpgrade: false }
+      if (skipExisting) return { needDownload: false, isUpgrade: false }
+      if (oldExisting.quality === quality) return { needDownload: false, isUpgrade: false }
+      if (listCfg?.resolvedQualities?.[songId] === quality) return { needDownload: false, isUpgrade: false }
+      return { needDownload: true, isUpgrade: true }
+    }
+
     // 预扫描所有需下载和需删除的歌曲
     let overallTotal = 0
     const plans: Array<{
       list: any
       subPath: string
       remoteSongs: any[]
+      remoteSongIds: Set<string>
       toDownload: any[]   // 真正需要下载（本地没有或音质需升级）的歌曲子集
       toDelete: string[]
       localSongsMap: Map<string, fileCache.CacheItem>
@@ -1212,25 +1283,28 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
 
     for (const list of targetLists) {
       const subPath = sanitizeDirName(list.name || list.id)
+      const listCfg = syncData.playlists[list.id]
       const remoteSongs: any[] = Array.isArray(list.list) ? list.list : []
-      const remoteSongIds = new Set<string>(remoteSongs.map((s: any) => {
-        const id = String(s.songmid || s.id || '')
-        const src = s.source || 'unknown'
-        return id.includes('_') ? id : `${src}_${id}`
-      }))
-      const localSongsMap = getLocalSongsMap(username, subPath, cacheLocation)
+      const remoteSongIds = new Set<string>(remoteSongs.map((s: any) => fileCache.normalizeSongId(s)))
+      const protectedAltIds = new Set<string>()
+      if (listCfg?.altSongIds) {
+        for (const [origId, altId] of Object.entries(listCfg.altSongIds)) {
+          if (remoteSongIds.has(origId) && altId) protectedAltIds.add(altId)
+        }
+      }
+      const localSongsMap = getLocalSongsMap(username, subPath, cacheLocation, quality)
       const localSongIds = new Set<string>(localSongsMap.keys())
-      const toDelete = Array.from(localSongIds).filter(id => !remoteSongIds.has(id))
+      const toDelete = Array.from(localSongIds).filter(id => !remoteSongIds.has(id) && !protectedAltIds.has(id))
 
       // 预计算真正需要下载的歌曲（本地无缓存 或 音质需升级）
       const toDownload = remoteSongs.filter((s: any) => {
         const songId = fileCache.normalizeSongId(s)
-        const existing = localSongsMap.get(songId)
-        return !existing || existing.quality !== quality
+        const existing = findExistingLocalSong(songId, localSongsMap, listCfg)
+        return shouldDownloadPlaylistSong(existing, songId, listCfg).needDownload
       })
 
       overallTotal += toDownload.length  // 进度总数只统计实际需要下载的
-      plans.push({ list, subPath, remoteSongs, toDownload, toDelete, localSongsMap })
+      plans.push({ list, subPath, remoteSongs, remoteSongIds, toDownload, toDelete, localSongsMap })
     }
 
     progress.isPaused = false
@@ -1256,9 +1330,19 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
 
     for (const plan of plans) {
       if (currentSignal.aborted) break
-      const { list, subPath, remoteSongs, toDownload, toDelete, localSongsMap } = plan
+      const { list, subPath, remoteSongs, remoteSongIds, toDownload, toDelete, localSongsMap } = plan
       const listCfg = syncData.playlists[list.id] ?? {
         enabled: true, lastSyncTime: null, failedSongs: []
+      }
+      if (listCfg.resolvedQualities) {
+        for (const id of Object.keys(listCfg.resolvedQualities)) {
+          if (!remoteSongIds.has(id)) delete listCfg.resolvedQualities[id]
+        }
+      }
+      if (listCfg.altSongIds) {
+        for (const id of Object.keys(listCfg.altSongIds)) {
+          if (!remoteSongIds.has(id)) delete listCfg.altSongIds[id]
+        }
       }
 
       progress.currentListId = list.id
@@ -1284,13 +1368,12 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
         if (currentSignal.aborted) break
         const song = remoteSongs[i]
         const songId = fileCache.normalizeSongId(song)
-        const oldExisting = localSongsMap.get(songId)
+        const oldExisting = findExistingLocalSong(songId, localSongsMap, listCfg)
 
-        const isUpgrade = oldExisting && oldExisting.quality !== quality
-        const needDownload = !oldExisting || isUpgrade
+        const { needDownload, isUpgrade } = shouldDownloadPlaylistSong(oldExisting, songId, listCfg)
 
         if (!needDownload) {
-          // 本地已有且音质相符，直接跳过，不占用进度计数
+          // 本地已有且无需重新下载，直接跳过，不请求音源、不占用下载进度计数
           progress.successCount++
           continue
         }
@@ -1305,22 +1388,23 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
         const result = await downloadWithRetry(song, quality, username, subPath, 3, currentSignal)
 
         if (result.status === 'ok') {
+          const targetLookupId = result.resolvedSongId || songId
+          const targetLookupQuality = result.resolvedQuality || quality
           // 如果是音质变更重新下载成功，先做体积校验再清理旧文件
           if (isUpgrade && oldExisting && oldExisting.filename) {
             // 体积缩水保护：获取新下载文件的大小，防止音源返回假高音质文件覆盖本地高质量文件
-            const songId = fileCache.normalizeSongId(song)
             const effectiveLoc = getEffectiveCacheLocation(username)
             const isCustomLoc = effectiveLoc === CACHE_LOCATION_CUSTOM
             const customDirForUpgrade = isCustomLoc ? getCustomSyncDir(username) : null
             const newItem = isCustomLoc
               ? (customDirForUpgrade
                   ? Array.from(loadCustomSyncIndex(customDirForUpgrade, username).values()).find(it =>
-                      (fileCache.normalizeSongId(it) || it.id) === songId &&
+                      (fileCache.normalizeSongId(it) || it.id) === targetLookupId &&
                       matchesPlaylistSubPath(it.subPath, subPath) &&
                       it.filename !== oldExisting.filename
                     )
                   : undefined)
-              : fileCache.indexManager.get(username, songId, 'music', quality, false, effectiveLoc)
+              : fileCache.indexManager.get(username, targetLookupId, 'music', targetLookupQuality, false, effectiveLoc)
             const oldSize = oldExisting.size ?? 0
             const newSize = newItem?.size ?? 0
             const isTargetHigher = getQualityRank(quality) > getQualityRank(oldExisting.quality)
@@ -1379,10 +1463,24 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
               }
             } catch { }
           }
+          if (!listCfg.resolvedQualities) listCfg.resolvedQualities = {}
+          listCfg.resolvedQualities[songId] = quality
+          if (result.resolvedSongId && result.resolvedSongId !== songId) {
+            if (!listCfg.altSongIds) listCfg.altSongIds = {}
+            listCfg.altSongIds[songId] = result.resolvedSongId
+          } else if (listCfg.altSongIds?.[songId]) {
+            delete listCfg.altSongIds[songId]
+          }
           progress.successCount++
           progress.addCount++
           totalAdded++
         } else if (result.status === 'exists') {
+          if (!listCfg.resolvedQualities) listCfg.resolvedQualities = {}
+          listCfg.resolvedQualities[songId] = quality
+          if (result.resolvedSongId && result.resolvedSongId !== songId) {
+            if (!listCfg.altSongIds) listCfg.altSongIds = {}
+            listCfg.altSongIds[songId] = result.resolvedSongId
+          }
           progress.successCount++
         } else {
           progress.failCount++

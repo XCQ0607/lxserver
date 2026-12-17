@@ -2615,9 +2615,32 @@ const linkLocalFileUnlocked = async (oldFilename: string, songInfo: any, usernam
     // Add back to index with new identity
     indexManager.update(normalizedUsername, item, folder)
 
-    // 3. Post-link processing: Update ID3 tags and cover
+    // 3. Post-link processing: Update ID3 tags, cover, and best-effort lyrics
     require('./subsonicLocal').updateLocalTrackLink(normalizedUsername, dir, oldFilename, newFilename, newId)
     await batchUpdateMetadata([newFilename], normalizedUsername)
+    const linkedLrcRel = subPath ? path.join(subPath, newBaseName + '.lrc').replace(/\\/g, '/') : newBaseName + '.lrc'
+    const linkedLrcPath = path.join(dir, linkedLrcRel)
+    if (_lyricFetcher && !fs.existsSync(linkedLrcPath)) {
+        try {
+            const lrcText = await _lyricFetcher({
+                source: item.source,
+                songmid: item.songmid || item.id,
+                id: item.id,
+                name: item.name,
+                singer: item.singer,
+                albumName: item.album,
+                interval: item.interval,
+            }, normalizedUsername)
+            if (lrcText && lrcText.trim()) {
+                fs.writeFileSync(linkedLrcPath, lrcText, 'utf8')
+                item.lyricFilename = linkedLrcRel
+                item.hasLyric = true
+                indexManager.update(normalizedUsername, item, folder)
+            }
+        } catch {
+            // Best-effort only; never fail linking if lyrics are unavailable
+        }
+    }
     require('./subsonicLocal').invalidateLocalCatalog(normalizedUsername)
 
     if (mutationItems.length > 0) {

@@ -310,3 +310,42 @@ function renderErrorState(options = {}) {
 }
 window.renderErrorState = renderErrorState;
 
+/**
+ * 将底层异常或英文网络错误转换为可读的中文失败原因
+ * @param {Error|string|unknown} error
+ * @param {string} [fallback='请检查网络连接或稍后重试']
+ * @returns {string}
+ */
+function formatErrorReason(error, fallback = '请检查网络连接或稍后重试') {
+    const raw = typeof error === 'string'
+        ? error
+        : (error && typeof error.message === 'string' ? error.message : '');
+    const msg = String(raw || '').trim();
+    if (!msg) return fallback;
+
+    const lower = msg.toLowerCase();
+    if (
+        lower === 'failed to fetch' ||
+        lower === 'load failed' ||
+        lower.includes('networkerror') ||
+        lower.includes('fetch failed') ||
+        lower.includes('err_network') ||
+        lower.includes('econnrefused')
+    ) {
+        return '网络连接失败，请检查网络或服务状态后重试';
+    }
+    if (
+        (error && error.name === 'AbortError') ||
+        lower.includes('timeout') ||
+        lower.includes('timed out') ||
+        lower.includes('aborted')
+    ) {
+        return '请求超时，请检查网络连接或稍后重试';
+    }
+    if (/^failed to fetch\b/i.test(msg)) {
+        return '服务请求失败，请检查网络连接或稍后重试';
+    }
+    return msg;
+}
+window.formatErrorReason = formatErrorReason;
+

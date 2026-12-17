@@ -9,6 +9,35 @@ export const createSignature = (time, str) => {
   return { sign, deviceId }
 }
 
+const normalizeMiguV1Item = item => {
+  const imgs = Array.isArray(item.imgItems) ? item.imgItems : []
+  const audioFormats = Array.isArray(item.newRateFormats)
+    ? item.newRateFormats.map(f => ({
+        formatType: f.formatType === 'ZQ' ? 'ZQ24' : f.formatType,
+        asize: f.size ?? f.androidSize,
+        isize: f.androidSize ?? f.size,
+      }))
+    : []
+  const albumInfo = Array.isArray(item.albums) && item.albums.length ? item.albums[0] : {}
+  return {
+    songId: item.songId || item.id,
+    copyrightId: item.copyrightId,
+    name: item.name,
+    singerList: item.singers,
+    album: albumInfo.name || '',
+    albumId: albumInfo.id || '',
+    duration: Number(item.duration || 0),
+    img3: imgs[0]?.img || null,
+    img2: imgs[1]?.img || null,
+    img1: imgs[2]?.img || null,
+    lrcUrl: item.lyricUrl || null,
+    mrcurl: item.mrcurl || null,
+    trcUrl: item.trcUrl || null,
+    mvList: item.mvList,
+    audioFormats,
+  }
+}
+
 export default {
   // 每页条数：2026-10-09 实测（关键词「周杰伦」）。咪咕不按请求给数：请求 20 返回 37 条，
   // 请求 50/100/200/300 都返回 174 条左右，所以这里保持 20 只是请求占位，
@@ -112,7 +141,7 @@ export default {
   //   return list
   // },
 
-  musicSearch(str, page, limit) {
+  async requestSearchV3(str, page, limit) {
     const time = Date.now().toString()
     const signData = createSignature(time, str)
     const searchRequest = httpFetch(`https://jadeite.migu.cn/music_search/v3/search/searchAll?isCorrect=0&isCopyright=1&searchSwitch=%7B%22song%22%3A1%2C%22album%22%3A0%2C%22singer%22%3A0%2C%22tagSong%22%3A1%2C%22mvSong%22%3A1%2C%22bestShow%22%3A1%2C%22songlist%22%3A0%2C%22lyricSong%22%3A0%7D&pageSize=${limit}&text=${encodeURIComponent(str)}&pageNo=${page}&sort=0&sid=USS`, {
@@ -125,7 +154,53 @@ export default {
         'User-Agent': 'Mozilla/5.0 (Linux; U; Android 11.0.0; zh-cn; MI 11 Build/OPR1.170623.032) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30',
       },
     })
-    return searchRequest.promise.then(({ body }) => body)
+    const { body } = await searchRequest.promise
+    return typeof body === 'string' ? JSON.parse(body) : body
+  },
+  async requestSearchV1(baseUrl, str, page, limit, headers = {}) {
+    const searchSwitch = encodeURIComponent(JSON.stringify({ song: 1, album: 0, singer: 0, tagSong: 1, mvSong: 0, bestShow: 1 }))
+    const searchRequest = httpFetch(`${baseUrl}?text=${encodeURIComponent(str)}&pageNo=${page}&pageSize=${limit}&isCopyright=1&isCorrect=1&sort=1&searchSwitch=${searchSwitch}`, {
+      headers,
+    })
+    const { body } = await searchRequest.promise
+    const parsed = typeof body === 'string' ? JSON.parse(body) : body
+    if (!parsed || parsed.code !== '000000' || !parsed.songResultData) return parsed
+    const rawItems = Array.isArray(parsed.songResultData.result) ? parsed.songResultData.result : []
+    return {
+      ...parsed,
+      songResultData: {
+        ...parsed.songResultData,
+        resultList: rawItems.length ? [rawItems.map(normalizeMiguV1Item)] : [],
+      },
+    }
+  },
+  async musicSearch(str, page, limit) {
+    const strategies = [
+      () => this.requestSearchV3(str, page, limit),
+      () => this.requestSearchV1('https://c.musicapp.migu.cn/v1.0/content/search_all.do', str, page, limit, {
+        Origin: 'https://h5.nf.migu.cn',
+        Referer: 'https://h5.nf.migu.cn/',
+        ua: 'Android_migu',
+        version: '6.8.8',
+        channel: '014021I',
+      }),
+      () => this.requestSearchV1('https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/search_all.do', str, page, limit),
+    ]
+    let lastBody = null
+    let lastErr = null
+    for (const run of strategies) {
+      try {
+        const body = await run()
+        if (body && body.code === '000000' && Array.isArray(body.songResultData?.resultList) && body.songResultData.resultList.length > 0) {
+          return body
+        }
+        lastBody = body
+      } catch (err) {
+        lastErr = err
+      }
+    }
+    if (lastBody) return lastBody
+    throw lastErr || new Error('mg musicSearch failed')
   },
   filterData(rawData) {
     // console.log(rawData)

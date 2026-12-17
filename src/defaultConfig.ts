@@ -121,6 +121,7 @@ const config: LX.Config = {
   'subsonic.dislikeRequireSinger': true, // 歌曲/专辑级别都要求歌手同时匹配(关闭则纯歌名规则可单独命中, 会误杀同名)
   'subsonic.recommendPoolSize': 100, // 推荐池容量: 专辑列表可翻页数 ≈ 容量 / size
   'subsonic.lyricTranslation': true, // 是否在 Subsonic 歌词中包含翻译
+  'subsonic.publicLyricFallback': true, // 是否在 Subsonic 歌词未命中时启用公开词库兜底 (LyricsPlus / LRCLIB)
   'subsonic.cacheOnPlay': false, // 是否在 Subsonic 播放时触发服务器缓存保存（落盘）
   'subsonic.addToDefaultList': true, // 是否开启 Subsonic 播放加入默认列表权限（默认开启；关闭后前端隐藏对应开关且不自动收录）
   'subsonic.saveDownload': false, // Subsonic 下载请求是否保存到服务器 music 下载目录（默认否：仅投递给客户端，服务器不留档、不占缓存、不触发备份；识别能力内建，不受此开关影响）

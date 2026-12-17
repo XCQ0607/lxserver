@@ -101,6 +101,7 @@ function normalizeQishuiTrack(raw: any): DiscoverSong | null {
 const ephemeralDeviceId = createDeviceId()
 const tokenCacheByDevice = new Map<string, { value: string; pending?: Promise<string> }>()
 const sceneSelectTimeMap = new Map<string, number>()
+const expiredAccountBackoff = new Map<string, number>()
 const pendingQrSessions = new Map<string, {
   username: string
   token: string
@@ -442,7 +443,9 @@ async function postCarPlatform(
   options: { username?: string; requireAccount?: boolean } = {}
 ): Promise<any> {
   const { username, requireAccount = false } = options
-  if (username) {
+  const backoffUntil = username ? (expiredAccountBackoff.get(username) || 0) : 0
+  const skipExpiredAccount = !requireAccount && backoffUntil > Date.now()
+  if (username && !skipExpiredAccount) {
     let { profile } = await refreshUserCredentialIfNeeded(username, getQishuiProfile(username), false)
     if (profile.enabled && profile.mode === 'account' && profile.credential) {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -461,16 +464,21 @@ async function postCarPlatform(
           }),
         })
         const code = Number(data?.err_no ?? data?.data?.error_code ?? 0)
-        if (!code) return data?.data || {}
+        if (!code) {
+          expiredAccountBackoff.delete(username)
+          return data?.data || {}
+        }
         if (AUTH_ERROR_CODES.has(code) && attempt === 0) {
           // Try refreshing ticket first; NEVER wipe stored credential from data.json automatically
           const refreshed = await refreshUserCredentialIfNeeded(username, profile, true)
           if (refreshed.refreshed && refreshed.profile.credential) {
+            expiredAccountBackoff.delete(username)
             profile = refreshed.profile
             continue
           }
         }
         if (AUTH_ERROR_CODES.has(code)) {
+          expiredAccountBackoff.set(username, Date.now() + 5 * 60 * 1000)
           if (requireAccount) throw new Error('汽水账号登录已失效，请在设置中重新扫码')
           break
         }

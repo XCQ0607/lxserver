@@ -66,9 +66,13 @@ export default {
     }
     return { id, cookie }
   },
-  async getListDetail(rawId, page, tryNum = 0) { // 获取歌曲列表内的音乐
+  async getListDetail(rawId, page, tryNumOrOpts = 0) { // 获取歌曲列表内的音乐
+    const isOpts = tryNumOrOpts && typeof tryNumOrOpts === 'object'
+    const tryNum = isOpts ? (tryNumOrOpts.tryNum || 0) : (tryNumOrOpts || 0)
+    const onProgress = isOpts ? tryNumOrOpts.onProgress : undefined
     if (tryNum > 2) return Promise.reject(new Error('try max num'))
 
+    onProgress?.({ type: 'stage', stage: 'resolving', message: '正在获取网易云歌单信息...' })
     const { id, cookie } = await this.getListId(rawId)
     if (cookie) this.cookie = cookie
 
@@ -85,16 +89,33 @@ export default {
       }),
     })
     const { statusCode, body } = await requestObj_listDetail.promise
-    if (statusCode !== 200 || body.code !== this.successCode) return this.getListDetail(id, page, ++tryNum)
+    if (statusCode !== 200 || body.code !== this.successCode) return this.getListDetail(id, page, { tryNum: tryNum + 1, onProgress })
     const limit = 1000
     const rangeStart = (page - 1) * limit
     const { trackIds, tracks } = body.playlist
+    onProgress?.({
+      type: 'meta',
+      source: 'wy',
+      total: trackIds.length,
+      info: {
+        play_count: formatPlayCount(body.playlist.playCount),
+        name: body.playlist.name,
+        img: body.playlist.coverImgUrl,
+        desc: body.playlist.description,
+        author: body.playlist.creator.nickname,
+      },
+    })
     const pageTrackIds = trackIds.slice(rangeStart, rangeStart + limit)
     let list = []
     if (page === 1 && trackIds.length <= limit &&
         trackIds.length === tracks.length && tracks.length === body.privileges.length) {
       list = this.filterListDetail(body)
     } else if (pageTrackIds.length > 0) {
+      onProgress?.({
+        type: 'stage',
+        stage: 'fetching_songs',
+        message: `正在拉取歌曲详情 (${pageTrackIds.length} 首)...`,
+      })
       try {
         list = (await musicDetailApi.getList(pageTrackIds.map(trackId => trackId.id))).list
       } catch (err) {
@@ -102,7 +123,7 @@ export default {
         if (err.message == 'try max num') {
           throw err
         } else {
-          return this.getListDetail(id, page, ++tryNum)
+          return this.getListDetail(id, page, { tryNum: tryNum + 1, onProgress })
         }
       }
     }

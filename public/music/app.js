@@ -140,6 +140,16 @@ const DEFAULT_SETTINGS = {
     switchPlaylistOnSearchPlay: true, // 播放搜索歌曲时切换歌单 (默认开启)
     mergeAggregatedSearch: true, // 聚合搜索合并各平台的同一首歌 (默认开启)
     mergeSourcePriority: ['kw', 'kg', 'tx', 'wy', 'mg'], // 聚合搜索主平台显示优先级
+    enableExtendedSearch: true, // 启用额外搜索源（扩展资料库）
+    extendedSearchAutoConvert: true, // 搜索扩展源歌曲后自动后台匹配可播源并显示进度条
+    extendedSearchEnabledSources: { local: true, apple: true, deezer: true, ytm: true, qishui: true, spotify: true },
+    extendedSearchAggregateSources: { local: false, apple: false, deezer: false, ytm: false, qishui: false, spotify: false },
+    appleSearchCountry: 'us', // Apple Music 搜索地区（默认美区曲库更全）
+    extendedSearchLocalFallback: true, // 扩展源歌曲国内无版权时自动兜底匹配本地/NAS音乐库播放
+    convertMatchMode: 'balanced', // 跨平台转源匹配严格度: 'strict' | 'balanced' | 'loose'
+    convertDurationTolerance: 5, // 转源时长允许误差（秒）
+    convertAllowCrossLangArtist: true, // 仅允许跨语种歌手名放宽（如 Jay Chou ↔ 周杰伦）
+    convertAllowVariant: false, // 是否允许原曲匹配到古筝版/钢琴版/Live/DJ/翻唱等变体
     switchPlaylistOnSongListPlay: true, // 播放歌单/排行榜歌曲时切换歌单 (默认开启)
     discoverSongSources: ['kg', 'tx', 'wy', 'qishui'], // 发现页新歌推荐来源
     discoverPlaylistSources: ['tx', 'wy', 'kg', 'kw', 'qishui'], // 发现页歌单推荐来源
@@ -185,6 +195,9 @@ const DEFAULT_SETTINGS = {
     // Cache Settings
     enableServerCache: true, // 开启服务器缓存
     preferLocalLyrics: true, // 先读取服务器 music/cache/自定义曲库的 LRC
+    enablePublicLyricFallback: true, // 在线/本地未命中歌词时启用公开词库兜底 (LyricsPlus / LRCLIB)
+    lyricConvertToSimplified: false, // 简体中文歌词（作用于歌词与翻译，与繁体互斥）
+    lyricConvertToTraditional: false, // 繁体中文歌词（作用于歌词与翻译，与简体互斥）
     enableServerLyricCache: true, // 开启服务器歌词文件缓存
     embedLyricToFile: true, // 下载时将歌词嵌入文件（标签+.lrc）
     serverCacheLocation: 'root', // 缓存位置: 'data' (synced) or 'root' (local)
@@ -1934,7 +1947,11 @@ function switchTab(tabId) {
     const activeView = document.getElementById(`view-${tabId}`);
     if (!activeView) return;
     window.PlayerNavigation?.record({ tab: tabId });
-    if (tabId !== 'search') window.SearchRequests?.cancel();
+    if (tabId !== 'search') {
+        window.SearchRequests?.cancel();
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
+        window.ExtendedSearch?.cancelSingerEnrich?.();
+    }
 
     activeView.classList.remove('hidden');
     window.refreshSearchStatusVisibility?.();
@@ -2320,10 +2337,7 @@ function renderQueue() {
                  onclick="playSongFromQueue(${index})">
                 
                 <div class="w-10 h-10 rounded-lg overflow-hidden flex-shrink-0 relative">
-                    <img src="${getThumbnailUrl(song)}"
-                         onerror="this.src='/music/assets/logo.svg'" 
-                         loading="lazy" fetchpriority="low"
-                         class="w-full h-full object-cover">
+                    ${renderCoverImg({ src: getThumbnailUrl(song), title: song.name || song.singer || 'LX Music', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover', attrs: 'fetchpriority="low"' })}
                     ${isActive ? '<div class="absolute inset-0 bg-emerald-500/20 flex items-center justify-center"><div class="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping"></div></div>' : ''}
                 </div>
                 
@@ -2621,8 +2635,9 @@ function handleSearchTypeChange() {
     const sourceSelect = document.getElementById('search-source');
     if (!typeSelect || !sourceSelect) return;
 
-    // 所有音源（wy/tx/kg/kw/mg 及聚合）均已支持歌曲/歌手/专辑搜索
+    // 所有国内音源（wy/tx/kg/kw/mg 及聚合）均支持歌曲/歌手/专辑搜索；扩展源按各自能力启用/禁用
     Array.from(sourceSelect.options).forEach(opt => { opt.disabled = false; });
+    window.ExtendedSearch?.syncSearchSourceDropdown?.();
     doSearch();
 }
 window.handleSearchTypeChange = handleSearchTypeChange;
@@ -2664,8 +2679,11 @@ function renderNetworkSearchFooter(visible) {
 }
 
 async function searchNetworkSongs(keyword, source, headers, request, append = false) {
+    const activeSources = source === 'all'
+        ? (window.ExtendedSearch ? window.ExtendedSearch.getActiveAggregateSources(SOURCES, 'song') : SOURCES)
+        : [source];
     const search = append ? window.networkSongSearch : window.PagedMusicSearch.create({
-        keyword, sources: source === 'all' ? SOURCES : [source], limit: 30,
+        keyword, sources: activeSources, limit: 30,
         merge: source === 'all' && settings.mergeAggregatedSearch !== false,
         preferredSources: typeof getMergeSourcePriority === 'function' ? getMergeSourcePriority() : undefined,
     });
@@ -2676,7 +2694,11 @@ async function searchNetworkSongs(keyword, source, headers, request, append = fa
     window.lastSearchMeta = null;
     const loading = search.load({
         current,
-        fetchPage: (provider, page, limit) => request.json(`${API_BASE}/search?name=${encodeURIComponent(keyword)}&source=${provider}&page=${page}&limit=${limit}&type=song`, headers, 10000),
+        fetchPage: (provider, page, limit) => {
+            const extra = window.ExtendedSearch?.buildExtraQueryParams?.(provider) || '';
+            const timeoutMs = (provider === 'spotify' || provider === 'ytm') ? 35000 : 14000;
+            return request.json(`${API_BASE}/search?name=${encodeURIComponent(keyword)}&source=${provider}&page=${page}&limit=${limit}&type=song${extra}`, headers, timeoutMs);
+        },
         progress: (done, total) => window.setSearchStatus(`正在加载：${done}/${total} 个音源已完成`, true),
     });
     renderNetworkSearchFooter(append);
@@ -2704,16 +2726,45 @@ async function searchNetworkSongs(keyword, source, headers, request, append = fa
     if (!state.list.length && failed.length && container) {
         const header = document.getElementById('search-results-header');
         if (header) header.classList.add('hidden');
-        container.innerHTML = '<div class="dislike-empty-state"><i class="fas fa-exclamation-circle" aria-hidden="true"></i><p>暂未获得结果</p><small>部分音源加载失败，可点击下方按钮重试失败音源</small></div>';
+        const firstReason = typeof window.formatErrorReason === 'function'
+            ? window.formatErrorReason(failed[0].error, '请检查网络连接或稍后重试')
+            : (failed[0].error || '请检查网络连接或稍后重试');
+        const reason = failed.length === 1
+            ? firstReason
+            : `${failed.map(p => getSourceName(p.source)).join('、')} 音源加载失败（${firstReason}）`;
+        container.innerHTML = typeof window.renderErrorState === 'function'
+            ? window.renderErrorState({
+                title: '搜索失败',
+                subtitle: reason,
+                retryOnClick: 'window.loadMoreNetworkSongs()',
+                retryText: '重试获取',
+                wrapperClass: 'py-16 px-4'
+            })
+            : `<div class="dislike-empty-state"><i class="fas fa-exclamation-circle text-4xl text-amber-500/80 mb-2" aria-hidden="true"></i><p>搜索失败</p><small class="t-text-muted">${escapeHtmlText(reason)}</small></div>`;
     }
     if (append && container) container.scrollTop = scrollTop;
     renderNetworkSearchFooter(true);
+    if (window.ExtendedSearch?.runSearchAutoConvert && state.list.some(s => (window.ExtendedSearch.needsDomesticMatch || window.ExtendedSearch.isExtendedNonPlayable)(s))) {
+        void window.ExtendedSearch.runSearchAutoConvert(state.list, {
+            onUpdate: () => {
+                if (window.viewingPlaylist === state.list) renderResults(state.list);
+            },
+        });
+    } else {
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
+    }
 }
 
 window.loadMoreNetworkSongs = async function ({ navigation = false } = {}) {
     const search = window.networkSongSearch;
     if (!search || search.state.loading || (search.navigating && !navigation) || !isPagedNetworkResult(window.viewingPlaylist)) return;
     if (document.getElementById('search-input')?.value.trim() !== search.state.keyword) return;
+    if (!search.state.list.length) {
+        const container = document.getElementById('search-results');
+        if (container) {
+            container.innerHTML = '<div class="dislike-empty-state py-12"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i><p>正在重试获取搜索结果...</p></div>';
+        }
+    }
     const request = window.SearchRequests.begin();
     const headers = { ...getUserAuthHeaders() };
     if (typeof authToken !== 'undefined' && authToken) headers['x-user-token'] = authToken;
@@ -2772,6 +2823,7 @@ async function doSearch(page = 1, append = false) {
         return;
     }
     const request = window.SearchRequests.begin();
+    window.ExtendedSearch?.cancelSearchAutoConvert?.();
     window.setSearchStatus();
     renderNetworkSearchFooter(false);
     const typeEl = document.getElementById('search-type');
@@ -2867,8 +2919,11 @@ async function doSearch(page = 1, append = false) {
     }
 
     const sourceName = typeof getSourceName === 'function' ? getSourceName(source) : source;
+    const activeAggregateSources = source === 'all'
+        ? (window.ExtendedSearch ? window.ExtendedSearch.getActiveAggregateSources(SOURCES, type) : SOURCES)
+        : [source];
     if (source === 'all') {
-        window.setSearchStatus(`已完成 0/${SOURCES.length} 个音源，找到 0 条结果`, true);
+        window.setSearchStatus(`已完成 0/${activeAggregateSources.length} 个音源，找到 0 条结果`, true);
     } else {
         window.setSearchStatus(`正在搜索 ${sourceName}...`, true);
     }
@@ -2911,10 +2966,12 @@ async function doSearch(page = 1, append = false) {
                 return window.sortSearchResults ? window.sortSearchResults(items, input, false) : items;
             };
 
-            const promises = SOURCES.map(async provider => {
+            const promises = activeAggregateSources.map(async provider => {
                 try {
                     const limitParam = isEntitySearch ? '&limit=20' : '';
-                    const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${provider}&page=${page}${limitParam}&type=${type}`, headers, 12000);
+                    const extra = window.ExtendedSearch?.buildExtraQueryParams?.(provider) || '';
+                    const timeoutMs = (provider === 'spotify' || provider === 'ytm') ? 35000 : 14000;
+                    const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${provider}&page=${page}${limitParam}&type=${type}${extra}`, headers, timeoutMs);
                     const arr = Array.isArray(data) ? data : (Array.isArray(data?.list) ? data.list : null);
                     if (!arr || data?.error) throw new Error('音源返回错误');
                     const items = arr.map(item => ({ ...item, source: provider }));
@@ -2936,13 +2993,13 @@ async function doSearch(page = 1, append = false) {
                     if (request.current()) {
                         const count = (shouldMergeEntities ? mergedList : partial).length;
                         const countLabel = shouldMergeEntities ? `聚合后 ${count} 条结果` : `找到 ${count} 条结果`;
-                        window.setSearchStatus(`已完成 ${completed}/${SOURCES.length} 个音源，${countLabel}`, true);
+                        window.setSearchStatus(`已完成 ${completed}/${activeAggregateSources.length} 个音源，${countLabel}`, true);
                     }
                 }
             });
             await Promise.all(promises);
             if (!request.current()) return;
-            if (failures.length === SOURCES.length) throw new Error('所有音源请求失败或超时，请重试或切换音源');
+            if (failures.length === activeAggregateSources.length) throw new Error('所有音源请求失败或超时，请重试或切换音源');
             if (type === 'singer' && shouldMergeEntities && typeof window.EntityMerge.getHomonymCandidates === 'function') {
                 const homonymTargets = window.EntityMerge.getHomonymCandidates(partial, 80);
                 if (homonymTargets.length > 0) {
@@ -2976,7 +3033,9 @@ async function doSearch(page = 1, append = false) {
             list = rankEntitiesOrFallback(shouldMergeEntities ? mergedList : partial);
         } else {
             if (pageInfoEl && type === 'song') pageInfoEl.innerText = `正在取${sourceName}全部结果...`;
-            const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${source}&type=${type}&page=${page}`, headers);
+            const extra = window.ExtendedSearch?.buildExtraQueryParams?.(source) || '';
+            const timeoutMs = (source === 'spotify' || source === 'ytm') ? 35000 : 15000;
+            const data = await request.json(`${API_BASE}/search?name=${encodeURIComponent(input)}&source=${source}&type=${type}&page=${page}${extra}`, headers, timeoutMs);
             if (!request.current()) return;
 
             const songList = Array.isArray(data) ? data : (data && Array.isArray(data.list) ? data.list : null);
@@ -3001,14 +3060,14 @@ async function doSearch(page = 1, append = false) {
         const totalCount = list ? list.length : 0;
         let completionMsg = '';
         if (source === 'all') {
-            const successCount = SOURCES.length - failures.length;
+            const successCount = activeAggregateSources.length - failures.length;
             const unitLabel = type === 'singer' ? '位歌手' : (type === 'album' ? '张专辑' : '条结果');
             const summaryPart = shouldMergeEntities ? `聚合后共 ${totalCount} ${unitLabel}` : `找到 ${totalCount} ${unitLabel}`;
             if (failures.length === 0) {
-                completionMsg = `全部 ${SOURCES.length}/${SOURCES.length} 个音源成功，${summaryPart}`;
+                completionMsg = `全部 ${activeAggregateSources.length}/${activeAggregateSources.length} 个音源成功，${summaryPart}`;
             } else {
                 const failedNames = failures.map(s => (typeof getSourceName === 'function' ? getSourceName(s) : s)).join('、');
-                completionMsg = `已完成 ${successCount}/${SOURCES.length} 个音源，${summaryPart}，${failedNames}源失败`;
+                completionMsg = `已完成 ${successCount}/${activeAggregateSources.length} 个音源，${summaryPart}，${failedNames}源失败`;
             }
         } else {
             completionMsg = `找到 ${totalCount} 条结果`;
@@ -3063,18 +3122,28 @@ async function doSearch(page = 1, append = false) {
         }
     } catch (e) {
         if (!request.current()) return;
-        window.setSearchStatus(e.message || '搜索失败，请重试或切换音源', false);
+        const reason = typeof window.formatErrorReason === 'function'
+            ? window.formatErrorReason(e, '请检查网络连接或尝试切换其他音源')
+            : (e.message || '请检查网络连接或尝试切换其他音源');
+        window.setSearchStatus(reason, false);
         console.error('[Search] 搜索失败:', e);
         if (append) {
             try {
-                showError(`搜索追加出错: ${e.message}`);
+                showError(`搜索追加出错: ${reason}`);
             } catch (err) {
-                showError(`搜索追加出错: ${e.message}`);
+                showError(`搜索追加出错: ${reason}`);
             }
         } else {
             const hasExistingRows = resultsContainer.querySelector('table, tbody tr, .grid');
             if (!hasExistingRows) {
-                resultsContainer.innerHTML = `<div class="text-center text-red-500 p-8">搜索出错: ${escapeHtmlText(e.message)}</div>`;
+                resultsContainer.innerHTML = typeof window.renderErrorState === 'function'
+                    ? window.renderErrorState({
+                        title: '搜索失败',
+                        subtitle: reason,
+                        retryOnClick: `doSearch(${Number(page) || 1})`,
+                        wrapperClass: 'py-16 px-4'
+                    })
+                    : `<div class="text-center text-red-500 p-8">搜索出错: ${escapeHtmlText(reason)}</div>`;
             }
         }
     }
@@ -3427,30 +3496,63 @@ function getSourceTag(source) {
         wy: 't-badge-red border-red-200 dark:border-red-500/30',
         mg: 't-badge-pink border-pink-200 dark:border-pink-500/30',
         apple: 't-badge-slate border-slate-300 dark:border-slate-500/30',
-        deezer: 't-badge-purple border-purple-200 dark:border-purple-500/30'
+        deezer: 't-badge-purple border-purple-200 dark:border-purple-500/30',
+        ytm: 't-badge-red border-red-200 dark:border-red-500/30',
+        qishui: 't-badge-cyan border-cyan-200 dark:border-cyan-500/30',
+        spotify: 't-badge-green border-emerald-200 dark:border-emerald-500/30',
+        local: 't-badge-amber border-amber-200 dark:border-amber-500/30',
     };
-    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', apple: 'Apple', deezer: 'Deezer' };
+    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', apple: 'Apple', deezer: 'Deezer', ytm: 'YT Music', qishui: '汽水', spotify: 'Spotify', local: '本地' };
     const color = colors[source] || 't-bg-main t-text-muted t-border-main';
     const name = names[source] || (source ? source.toUpperCase() : '未知');
     return `<span class="song-tag ${color}">${name}</span>`;
 }
 window.getSourceTag = getSourceTag;
 
+function getSongOriginPrefix(song) {
+    const isLocalEntry = Boolean(
+        song?.isLocal
+        || song?._localLibraryItem
+        || song?._localFilename
+        || song?._discoverSource === 'local'
+    );
+    const originSource = song?._discoverSource && song._discoverSource !== song?.source ? song._discoverSource : '';
+    const localPrefix = isLocalEntry && song?.source !== 'local' ? getSourceTag('local') : '';
+    if (originSource) {
+        if (originSource === 'local') {
+            return getSourceTag('local');
+        }
+        return `${localPrefix}${getSourceTag(originSource)}<span class="text-[10px] t-text-muted opacity-70" title="已自动匹配可播音源">→</span>`;
+    }
+    return localPrefix;
+}
+
 // 聚合搜索合并出来的歌曲在多个平台都有：把各平台的标签都列出来，点击可查看全部平台版本
 function getSourceTags(song, options = {}) {
     const members = window.SongMerge ? window.SongMerge.sources(song) : [song];
-    if (members.length <= 1) return getSourceTag(members[0]?.source);
+    const originPrefix = getSongOriginPrefix(song);
+    const statusSuffix = song?._converting
+        ? `<span class="song-tag t-bg-main t-text-muted t-border-main"><i class="fas fa-circle-notch fa-spin text-[9px] mr-0.5"></i>匹配中</span>`
+        : (song?._convertFailed && song?.needsConvert
+            ? `<span class="song-tag t-bg-main t-text-muted t-border-main opacity-75" title="当前规则下未匹配到可播源，可在「设置 → 逻辑」调整匹配宽度">未匹配</span>`
+            : '');
+
+    if (members.length <= 1) {
+        const primarySource = members[0]?.source;
+        const primaryTag = primarySource ? getSourceTag(primarySource) : (originPrefix ? '' : getSourceTag(primarySource));
+        return `${originPrefix}${primaryTag}${statusSuffix}`;
+    }
     const compact = !!options.compact || (members.length > 2 && window.innerWidth < 768);
     const innerHtml = compact
         ? getSourceTag(members[0].source) +
         `<span class="song-tag t-bg-main t-text-muted t-border-main">+${members.length - 1}</span>`
         : members.map(member => getSourceTag(member.source)).join('');
-    if (options.interactive === false) return innerHtml;
+    if (options.interactive === false) return `${originPrefix}${innerHtml}${statusSuffix}`;
     const names = members.map(member => getSourceName(member.source)).join('、');
     const queueAttr = Number.isInteger(options.queueIndex)
         ? ` onclick="event.stopPropagation(); openMergedSourcesModal(currentPlaylist[${options.queueIndex}], ${options.queueIndex}, { fromQueue: true })"`
         : '';
-    return `<button type="button" class="merged-sources-trigger inline-flex items-center gap-1 flex-shrink-0 cursor-pointer hover:opacity-80 transition-opacity" title="点击查看全部 ${members.length} 个平台：${names}"${queueAttr}>${innerHtml}</button>`;
+    return `${originPrefix}<button type="button" class="merged-sources-trigger inline-flex items-center gap-1 flex-shrink-0 cursor-pointer hover:opacity-80 transition-opacity" title="点击查看全部 ${members.length} 个平台：${names}"${queueAttr}>${innerHtml}</button>${statusSuffix}`;
 }
 window.getSourceTags = getSourceTags;
 
@@ -3660,7 +3762,7 @@ function openMergedSourcesModal(song, index = -1, options = {}) {
         delete single._alternates;
         const row = document.createElement('div');
         row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover transition-colors cursor-pointer';
-        const thumbUrl = escapeHtmlText(getThumbnailUrl(single));
+        const thumbUrl = getThumbnailUrl(single);
         const albumName = escapeHtmlText(getSongAlbumName(single) || '-');
         const duration = escapeHtmlText(single.interval || '--:--');
         const hostBadge = memberIdx === 0
@@ -3669,13 +3771,14 @@ function openMergedSourcesModal(song, index = -1, options = {}) {
 
         row.innerHTML = `
             <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-lg overflow-hidden flex-shrink-0">
-                <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+                ${renderCoverImg({ src: thumbUrl, title: single.name || song.name || 'LX Music', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })}
             </div>
             <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-1 flex-wrap">
                     ${getSourceTag(single.source)}
                     ${hostBadge}
                     ${getQualityTags(single)}
+                    ${window.SongMvManager ? window.SongMvManager.renderBadge(single) : ''}
                 </div>
                 <div class="text-xs t-text-muted truncate mt-1">
                     <span>${albumName}</span>
@@ -3725,6 +3828,7 @@ function openMergedSourcesModal(song, index = -1, options = {}) {
 
     modal.classList.remove('hidden');
     modal.classList.add('flex');
+    window.SongMvManager?.hydrateContainer(listEl);
 }
 window.openMergedSourcesModal = openMergedSourcesModal;
 
@@ -3767,7 +3871,7 @@ function openMergedEntityModal(entity, type = 'singer') {
         const mSource = member.source || 'wy';
         const row = document.createElement('div');
         row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover hover:border-emerald-500/40 transition-all cursor-pointer';
-        const thumbUrl = escapeHtmlText(member.picUrl || info.picUrl || '/music/assets/logo.svg');
+        const thumbUrl = member.picUrl || info.picUrl || '';
         const avatarCls = type === 'singer' ? 'rounded-full' : 'rounded-lg';
         const hostBadge = memberIdx === 0
             ? '<span class="song-tag t-badge-green border-emerald-200 dark:border-emerald-500/30">主显示</span>'
@@ -3801,7 +3905,7 @@ function openMergedEntityModal(entity, type = 'singer') {
 
         row.innerHTML = `
             <div class="w-11 h-11 sm:w-12 sm:h-12 ${avatarCls} overflow-hidden flex-shrink-0 border t-border-main">
-                <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+                ${renderCoverImg({ src: thumbUrl, title: member.name || entity.name || 'LX Music', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })}
             </div>
             <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -3851,6 +3955,7 @@ function openMergedEntityModal(entity, type = 'singer') {
 
     modal.classList.remove('hidden');
     modal.classList.add('flex');
+    window.SongMvManager?.hydrateContainer(listEl);
 }
 window.openMergedEntityModal = openMergedEntityModal;
 
@@ -3935,9 +4040,7 @@ function renderSingerResults(list) {
 
             <div class="relative mb-3 md:mb-4 mt-3">
                 <div class="w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 rounded-full overflow-hidden shadow-md ring-4 ring-black/5 dark:ring-white/5 group-hover:ring-emerald-500/40 group-hover:shadow-emerald-500/20 transition-all duration-500">
-                    <img src="${escapeHtmlText(info.picUrl || '/music/assets/logo.svg')}"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" alt="">
+                    ${renderCoverImg({ src: info.picUrl || '', title: singer.name || '歌手', width: 200, height: 200, compact: true, className: 'w-full h-full object-cover group-hover:scale-110 transition-transform duration-500', attrs: 'data-singer-avatar' })}
                 </div>
             </div>
 
@@ -3986,6 +4089,10 @@ function renderSingerResults(list) {
 
         grid.appendChild(div);
     });
+
+    if (window.ExtendedSearch?.enrichSingerCards) {
+        void window.ExtendedSearch.enrichSingerCards(list);
+    }
 }
 
 function renderAlbumResults(list) {
@@ -4031,9 +4138,7 @@ function renderAlbumResults(list) {
 
         div.innerHTML = `
             <div class="relative aspect-square rounded-xl overflow-hidden shadow-md mb-3 group-hover:shadow-emerald-500/10 transition-all">
-                <img src="${escapeHtmlText(info.picUrl || '/music/assets/logo.svg')}"
-                     onerror="this.src='/music/assets/logo.svg'"
-                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt="">
+                ${renderCoverImg({ src: info.picUrl || '', title: item.name || '专辑', subtitle: info.artistName || '', badge: '专辑', width: 240, height: 240, className: 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-500' })}
 
                 ${topBadgeHtml}
 
@@ -4103,6 +4208,10 @@ function renderAlbumResults(list) {
 
         grid.appendChild(div);
     });
+
+    if (window.ExtendedSearch?.enrichSingerCards) {
+        void window.ExtendedSearch.enrichSingerCards(list);
+    }
 }
 
 function formatPlayCount(count) {
@@ -4130,7 +4239,18 @@ window.currentArtistId = null;
 window.currentArtistSource = 'wy';
 window.currentArtistOrder = 'hot';
 
-async function enterArtist(id, source = 'wy', order = 'hot', tab = 'songs', isBack = false) {
+let artistDetailAbortController = null;
+
+function cancelArtistDetailRequest() {
+    if (artistDetailAbortController) {
+        try {
+            artistDetailAbortController.abort();
+        } catch (_) {}
+        artistDetailAbortController = null;
+    }
+}
+
+async function enterArtist(id, source = 'wy', order = 'hot', tab = 'songs', isBack = false, initialInfo = null) {
     if (!['wy', 'tx', 'kg', 'mg'].includes(String(source || '').toLowerCase())) order = 'hot';
     window.SearchRequests?.cancel();
     renderNetworkSearchFooter(false);
@@ -4150,9 +4270,12 @@ async function enterArtist(id, source = 'wy', order = 'hot', tab = 'songs', isBa
     const isDifferentArtist = String(currentArtistId || '') !== String(id) || currentArtistSource !== source;
     const isDifferentOrder = previousArtistOrder !== order;
     if (isDifferentArtist || (tab === 'songs' && isDifferentOrder)) {
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
         window.currentArtistSongsCache = null;
         window.artistSongsPage = 1;
         if (window.ListSearch) window.ListSearch.resetState();
+    } else if (tab === 'albums') {
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
     }
     if (isDifferentArtist) {
         window.currentArtistAlbumsCache = null;
@@ -4177,17 +4300,63 @@ async function enterArtist(id, source = 'wy', order = 'hot', tab = 'songs', isBa
 
     // 只有在没有缓存或者 ID 变化时才获取详情
     if (!currentArtistInfo || String(currentArtistInfo.id) !== String(id) || currentArtistInfo.source !== source) {
-        // 如果还没有头部，显示加载
-        if (!document.getElementById('artist-detail-header')) {
-            resultsContainer.innerHTML = '<div class="flex items-center justify-center h-full"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i></div>';
+        cancelArtistDetailRequest();
+        const controller = new AbortController();
+        artistDetailAbortController = controller;
+        let timedOut = false;
+        const timeoutId = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, 25000);
+
+        const artistHeaderEl = document.getElementById('artist-detail-header');
+        if (initialInfo && initialInfo.name) {
+            renderArtistHeader({
+                id,
+                source,
+                name: initialInfo.name,
+                avatar: initialInfo.avatar || initialInfo.picUrl || initialInfo.img || '',
+                musicSize: initialInfo.musicSize || 0,
+                albumSize: initialInfo.albumSize || 0,
+                desc: initialInfo.desc || '正在加载歌手详情...',
+            }, tab, order);
+        } else if (!artistHeaderEl || artistHeaderEl.classList.contains('hidden')) {
+            resultsContainer.innerHTML = `
+                <div class="flex flex-col items-center justify-center h-full gap-3 py-16 t-text-muted">
+                    <i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i>
+                    <span class="text-sm font-medium">正在加载歌手详情...</span>
+                    <button onclick="goBackToSearch()" class="mt-1 px-3.5 py-1.5 rounded-xl border t-border-main t-bg-main hover:t-bg-track t-text-muted hover:t-text-main text-xs font-medium flex items-center gap-1.5 transition-all active:scale-95">
+                        <i class="fas fa-arrow-left text-[10px]"></i>
+                        <span>返回</span>
+                    </button>
+                </div>
+            `;
         }
 
         try {
-            const detailRes = await fetch(`${API_BASE}/artistDetail?id=${id}&source=${source}`);
+            const extra = window.ExtendedSearch?.buildExtraQueryParams?.(source) || '';
+            const detailRes = await fetch(`${API_BASE}/artistDetail?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}${extra}`, {
+                headers: getUserAuthHeaders(),
+                signal: controller.signal,
+            });
+            clearTimeout(timeoutId);
+            if (artistDetailAbortController !== controller) return;
+            artistDetailAbortController = null;
             if (!detailRes.ok) throw new Error('Failed to fetch artist detail');
             currentArtistInfo = await detailRes.json();
+            if (currentArtistInfo && !currentArtistInfo.name && initialInfo?.name) {
+                currentArtistInfo.name = initialInfo.name;
+            }
         } catch (e) {
-            showError(`获取歌手详情失败: ${e.message}`);
+            clearTimeout(timeoutId);
+            if (artistDetailAbortController === controller) {
+                artistDetailAbortController = null;
+            }
+            if (e.name === 'AbortError' && !timedOut) {
+                return;
+            }
+            const errMsg = timedOut ? '请求超时，请稍后重试' : e.message;
+            showError(`获取歌手详情失败: ${errMsg}`);
             goBackToSearch();
             return;
         }
@@ -4340,6 +4509,7 @@ function initArtistScrollListener() {
 }
 
 function hideArtistDetailHeader() {
+    cancelArtistDetailRequest();
     if (artistMiniBarHideTimeout) {
         clearTimeout(artistMiniBarHideTimeout);
         artistMiniBarHideTimeout = null;
@@ -4419,10 +4589,7 @@ function renderArtistMiniBar(info, activeTab, order) {
             <!-- Left: Mini Avatar + Name + Stats -->
             <div class="flex items-center gap-2.5 min-w-0 flex-1">
                 <div class="relative w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-full overflow-hidden shadow-md flex-shrink-0 ring-2 ring-emerald-500/30">
-                    <img src="${info.avatar || '/music/assets/logo.svg'}" 
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover" 
-                         alt="${escapeHtmlText(info.name)}">
+                    ${renderCoverImg({ src: info.avatar || '', title: info.name || '歌手', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })}
                 </div>
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
@@ -4434,7 +4601,7 @@ function renderArtistMiniBar(info, activeTab, order) {
                         </span>
                     </div>
                     <div class="text-[10px] md:text-[11px] t-text-muted truncate flex items-center gap-2">
-                        <span><i class="fas fa-music text-emerald-500/80 mr-0.5"></i>${info.musicSize || 0} 歌曲</span>
+                        ${Number(info.musicSize) > 0 ? `<span><i class="fas fa-music text-emerald-500/80 mr-0.5"></i>${info.musicSize} 歌曲</span>` : ''}
                         <span><i class="fas fa-compact-disc text-blue-500/80 mr-0.5"></i>${info.albumSize || 0} 专辑</span>
                     </div>
                 </div>
@@ -4600,19 +4767,18 @@ function renderArtistHeader(info, activeTab, order) {
 
             <div id="artist-main-layout" class="flex flex-col md:flex-row gap-6 md:gap-8 items-center md:items-start text-center md:text-left transition-all duration-500">
                 <div id="artist-avatar-container" class="w-32 h-32 md:w-40 md:h-40 rounded-full overflow-hidden shadow-2xl ring-4 ring-emerald-500/20 flex-shrink-0 transition-all duration-500 origin-center">
-                    <img src="${info.avatar || '/music/assets/logo.svg'}" 
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover">
+                    ${renderCoverImg({ src: info.avatar || '', title: info.name || '歌手', width: 240, height: 240, compact: true, className: 'w-full h-full object-cover' })}
                 </div>
                 <div class="flex-1 min-w-0">
                     <h2 id="artist-name-display" class="text-3xl md:text-4xl font-black t-text-main mb-2 transition-all duration-500 origin-left">${info.name}</h2>
                     <div id="artist-collapsible-section" class="transition-all duration-500 opacity-100 max-h-[500px]">
                         <div id="artist-stats-bar" class="flex flex-wrap justify-center md:justify-start gap-3 mb-3 text-sm font-medium transition-all duration-500">
+                            ${Number(info.musicSize) > 0 ? `
                             <span class="px-3 py-1 rounded-full t-bg-main t-text-muted border t-border-main">
                                 <i class="fas fa-music mr-1.5 text-emerald-500"></i>${info.musicSize} 歌曲
-                            </span>
+                            </span>` : ''}
                             <span class="px-3 py-1 rounded-full t-bg-main t-text-muted border t-border-main">
-                                <i class="fas fa-compact-disc mr-1.5 text-blue-500"></i>${info.albumSize} 专辑
+                                <i class="fas fa-compact-disc mr-1.5 text-blue-500"></i>${info.albumSize || 0} 专辑
                             </span>
                         </div>
                         <div class="relative group">
@@ -4657,9 +4823,36 @@ function renderArtistHeader(info, activeTab, order) {
     artistHeader.innerHTML = headerHtml;
 
     container.innerHTML = `
+        <div id="artist-songs-progress-wrap"
+            class="hidden px-4 py-2.5 mb-2 rounded-xl border t-border-main bg-emerald-500/5 dark:bg-emerald-500/10">
+            <div class="flex items-center justify-between gap-2 text-xs mb-1.5">
+                <div class="flex items-center gap-2 min-w-0">
+                    <i id="artist-songs-progress-icon" class="fas fa-circle-notch fa-spin text-emerald-500 flex-shrink-0"></i>
+                    <span id="artist-songs-progress-text" class="t-text-main font-medium truncate">正在加载歌手歌曲...</span>
+                    <span id="artist-songs-progress-elapsed" class="text-[11px] font-mono t-text-muted flex-shrink-0">0.0s</span>
+                </div>
+                <div class="flex items-center gap-2 flex-shrink-0">
+                    <span id="artist-songs-progress-percent" class="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">--</span>
+                    <button id="artist-songs-retry-partial-btn" type="button" onclick="retryArtistPartialLoad()"
+                        class="hidden px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold transition-colors flex items-center gap-1 shadow-sm">
+                        <i class="fas fa-redo text-[10px]"></i><span>重试失败部分</span>
+                    </button>
+                    <button id="artist-songs-progress-close-btn" type="button" onclick="hideArtistSongsProgress()"
+                        class="hidden p-1 t-text-muted hover:t-text-main transition-colors" title="关闭提示">
+                        <i class="fas fa-times text-xs"></i>
+                    </button>
+                </div>
+            </div>
+            <div id="artist-songs-progress-track" class="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                <div id="artist-songs-progress-bar"
+                    class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-300 ease-out"
+                    style="width: 8%"></div>
+            </div>
+        </div>
         <div id="artist-detail-content" class="min-h-[calc(100vh-160px)] pb-60">
-            <div class="flex items-center justify-center py-10">
-                <i class="fas fa-spinner fa-spin text-2xl text-emerald-500"></i>
+            <div class="flex items-center justify-center py-12 t-text-muted">
+                <i class="fas fa-spinner fa-spin text-2xl text-emerald-500 mr-3"></i>
+                <span class="text-sm font-medium">正在加载歌手详情...</span>
             </div>
         </div>
     `;
@@ -4668,45 +4861,435 @@ function renderArtistHeader(info, activeTab, order) {
     initArtistScrollListener();
 }
 
-async function loadArtistSongs(id, source, order, forceFetch = false) {
-    // Check if we can use cache to speed up UI transitions (like batch mode toggle)
-    if (!forceFetch && window.currentArtistSongsCache && window.currentArtistId === id && window.currentArtistOrder === order && window.currentArtistSource === source) {
-        renderArtistSongsUI(window.currentArtistSongsCache);
+let activeArtistSongsEventSource = null;
+let activeArtistSongsElapsedTimer = null;
+let artistSongsLoadStartTime = 0;
+let activeArtistAlbumsController = null;
+let pendingArtistPartialState = null;
+
+function showArtistSongsProgress(text, percent = null) {
+    pendingArtistPartialState = null;
+    const wrap = document.getElementById('artist-songs-progress-wrap');
+    if (!wrap) return;
+    wrap.classList.remove('hidden', 'bg-amber-500/10', 'border-amber-500/30');
+    wrap.classList.add('bg-emerald-500/5', 'dark:bg-emerald-500/10');
+    const iconEl = document.getElementById('artist-songs-progress-icon');
+    const textEl = document.getElementById('artist-songs-progress-text');
+    const pctEl = document.getElementById('artist-songs-progress-percent');
+    const barEl = document.getElementById('artist-songs-progress-bar');
+    const trackEl = document.getElementById('artist-songs-progress-track');
+    const retryBtn = document.getElementById('artist-songs-retry-partial-btn');
+    const closeBtn = document.getElementById('artist-songs-progress-close-btn');
+    if (iconEl) iconEl.className = 'fas fa-circle-notch fa-spin text-emerald-500 flex-shrink-0';
+    if (retryBtn) retryBtn.classList.add('hidden');
+    if (closeBtn) closeBtn.classList.add('hidden');
+    if (trackEl) trackEl.classList.remove('hidden');
+    if (pctEl) pctEl.classList.remove('hidden');
+    if (textEl && text) textEl.textContent = text;
+    if (typeof percent === 'number' && Number.isFinite(percent)) {
+        const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+        if (pctEl) pctEl.textContent = `${clamped}%`;
+        if (barEl) barEl.style.width = `${Math.max(4, clamped)}%`;
+    } else {
+        if (pctEl) pctEl.textContent = '加载中';
+        if (barEl && (!barEl.style.width || barEl.style.width === '0%')) {
+            barEl.style.width = '10%';
+        }
+    }
+    if (!activeArtistSongsElapsedTimer) {
+        artistSongsLoadStartTime = Date.now();
+        const elapsedEl = document.getElementById('artist-songs-progress-elapsed');
+        if (elapsedEl) elapsedEl.textContent = '0.0s';
+        activeArtistSongsElapsedTimer = setInterval(() => {
+            const el = document.getElementById('artist-songs-progress-elapsed');
+            if (el) el.textContent = `${((Date.now() - artistSongsLoadStartTime) / 1000).toFixed(1)}s`;
+        }, 100);
+    }
+}
+
+function showArtistPartialWarning(state) {
+    pendingArtistPartialState = state;
+    if (activeArtistSongsElapsedTimer) {
+        clearInterval(activeArtistSongsElapsedTimer);
+        activeArtistSongsElapsedTimer = null;
+    }
+    const wrap = document.getElementById('artist-songs-progress-wrap');
+    if (!wrap) return;
+    wrap.classList.remove('hidden', 'bg-emerald-500/5', 'dark:bg-emerald-500/10');
+    wrap.classList.add('bg-amber-500/10', 'border-amber-500/30');
+    const iconEl = document.getElementById('artist-songs-progress-icon');
+    const textEl = document.getElementById('artist-songs-progress-text');
+    const pctEl = document.getElementById('artist-songs-progress-percent');
+    const trackEl = document.getElementById('artist-songs-progress-track');
+    const retryBtn = document.getElementById('artist-songs-retry-partial-btn');
+    const closeBtn = document.getElementById('artist-songs-progress-close-btn');
+    if (iconEl) iconEl.className = 'fas fa-exclamation-triangle text-amber-500 flex-shrink-0';
+    if (textEl) textEl.textContent = state.message || '部分分页加载失败，已保留已获取内容';
+    if (pctEl) pctEl.classList.add('hidden');
+    if (trackEl) trackEl.classList.add('hidden');
+    if (retryBtn) retryBtn.classList.remove('hidden');
+    if (closeBtn) closeBtn.classList.remove('hidden');
+}
+
+function hideArtistSongsProgress() {
+    pendingArtistPartialState = null;
+    if (activeArtistSongsElapsedTimer) {
+        clearInterval(activeArtistSongsElapsedTimer);
+        activeArtistSongsElapsedTimer = null;
+    }
+    const wrap = document.getElementById('artist-songs-progress-wrap');
+    if (wrap) wrap.classList.add('hidden');
+}
+
+async function retryArtistPartialLoad() {
+    const state = pendingArtistPartialState;
+    if (!state) return;
+    if (state.type === 'albums') {
+        await loadArtistAlbums(state.id, state.source, true, state.failedPage || 1);
         return;
     }
-
-    renderArtistSongsLoading();
-
+    const { id, source, order, failedPages } = state;
+    if (!Array.isArray(failedPages) || failedPages.length === 0) {
+        await loadArtistSongs(id, source, order, true);
+        return;
+    }
+    showArtistSongsProgress(`正在重试失败分页 (第 ${failedPages.join(', ')} 页)...`, null);
     try {
-        const res = await fetch(`${API_BASE}/artistSongs?id=${id}&source=${source}&order=${order}`);
-        if (!res.ok) throw new Error('Failed to fetch songs');
-        const list = await res.json();
-
-        const isCurrentRequest = String(window.currentArtistId) === String(id)
+        const res = await fetch(`${API_BASE}/artistSongs/retryPages?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}&order=${encodeURIComponent(order)}&pages=${encodeURIComponent(failedPages.join(','))}`, {
+            headers: getUserAuthHeaders(),
+        });
+        if (!res.ok) throw new Error('重试请求失败');
+        const data = await res.json();
+        const stillCurrent = String(window.currentArtistId) === String(id)
             && window.currentArtistSource === source
             && window.currentArtistOrder === order
             && window.currentArtistTab === 'songs';
-        if (!isCurrentRequest) return;
+        if (!stillCurrent) return;
 
-        // [Fix] 唯一 ID
-        list.forEach((item, idx) => {
-            if (!item.id || item.id === 'undefined') {
-                item.id = item.songmid || item.songId || item.hash || item.copyrightId || item.mid || item.mediaMid || `art_${id}_${idx}`;
-            }
+        const existing = Array.isArray(window.currentArtistSongsCache) ? window.currentArtistSongsCache : [];
+        const existingKeys = new Set(existing.map(s => String(s.songmid || s.songId || s.hash || s.id || '')).filter(Boolean));
+        const newItems = (data.list || []).filter(s => {
+            const k = String(s.songmid || s.songId || s.hash || s.id || '');
+            if (k && existingKeys.has(k)) return false;
+            if (k) existingKeys.add(k);
+            return true;
         });
+        const merged = existing.concat(newItems);
+        const stillFailed = Array.isArray(data.failedPages) ? data.failedPages : [];
+        finalizeArtistSongsLoad(merged, id, source, order, stillFailed.length > 0);
+        renderArtistSongsUI(merged, window.artistSongsPage || 1);
+        if (stillFailed.length > 0) {
+            showArtistPartialWarning({
+                type: 'songs',
+                id,
+                source,
+                order,
+                failedPages: stillFailed,
+                message: `第 ${stillFailed.join(', ')} 页仍受限，已保留 ${merged.length} 首歌曲`,
+            });
+        } else {
+            hideArtistSongsProgress();
+            if (window.showToast) window.showToast('success', `补全成功，共 ${merged.length} 首歌曲`);
+        }
+    } catch (e) {
+        showArtistPartialWarning({
+            type: 'songs',
+            id,
+            source,
+            order,
+            failedPages,
+            message: `重试失败（${e?.message || '网络异常'}），可再次点击重试`,
+        });
+    }
+}
+window.retryArtistPartialLoad = retryArtistPartialLoad;
+window.hideArtistSongsProgress = hideArtistSongsProgress;
 
-        // 缓存当前结果
-        window.currentArtistSongsCache = list;
+function getArtistCacheEntry(mapKey, key) {
+    const map = window[mapKey];
+    if (!(map instanceof Map)) return null;
+    const entry = map.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+        map.delete(key);
+        return null;
+    }
+    return entry.data;
+}
+
+function setArtistCacheEntry(mapKey, key, data) {
+    if (!Array.isArray(data) || data.length === 0) return;
+    if (!(window[mapKey] instanceof Map)) {
+        window[mapKey] = new Map();
+    }
+    const map = window[mapKey];
+    if (map.size >= 20) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) map.delete(oldestKey);
+    }
+    map.set(key, { data, expiresAt: Date.now() + 5 * 60 * 1000 });
+}
+
+function cleanupArtistSongsStream() {
+    if (activeArtistSongsEventSource) {
+        try { activeArtistSongsEventSource.close(); } catch {}
+        activeArtistSongsEventSource = null;
+    }
+    if (activeArtistAlbumsController) {
+        try { activeArtistAlbumsController.abort(); } catch {}
+        activeArtistAlbumsController = null;
+    }
+    if (activeArtistSongsElapsedTimer) {
+        clearInterval(activeArtistSongsElapsedTimer);
+        activeArtistSongsElapsedTimer = null;
+    }
+}
+
+
+
+function normalizeArtistSongsList(list, id) {
+    (list || []).forEach((item, idx) => {
+        if (!item.id || item.id === 'undefined') {
+            item.id = item.songmid || item.songId || item.hash || item.copyrightId || item.mid || item.mediaMid || `art_${id}_${idx}`;
+        }
+    });
+    return list || [];
+}
+
+function finalizeArtistSongsLoad(list, id, source, order, isPartial = false) {
+    normalizeArtistSongsList(list, id);
+    window.currentArtistSongsCache = list;
+    window.currentArtistId = id;
+    window.currentArtistSource = source;
+    window.currentArtistOrder = order;
+    if (!isPartial) {
+        setArtistCacheEntry('__artistSongsCacheMap', `${source}:${id}:${order}`, list);
+    }
+
+    if (currentArtistInfo && (!Number(currentArtistInfo.musicSize) || Number(currentArtistInfo.musicSize) <= 0) && list.length > 0) {
+        currentArtistInfo.musicSize = list.length;
+        const statsBar = document.getElementById('artist-stats-bar');
+        if (statsBar) {
+            statsBar.innerHTML = `
+                <span class="px-3 py-1 rounded-full t-bg-main t-text-muted border t-border-main">
+                    <i class="fas fa-music mr-1.5 text-emerald-500"></i>${currentArtistInfo.musicSize} 歌曲
+                </span>
+                <span class="px-3 py-1 rounded-full t-bg-main t-text-muted border t-border-main">
+                    <i class="fas fa-compact-disc mr-1.5 text-blue-500"></i>${currentArtistInfo.albumSize || 0} 专辑
+                </span>`;
+        }
+        renderArtistMiniBar(currentArtistInfo, window.currentArtistTab, order);
+    }
+
+    if (window.ExtendedSearch?.runSearchAutoConvert && list.some(s => (window.ExtendedSearch.needsDomesticMatch || window.ExtendedSearch.isExtendedNonPlayable)(s))) {
+        void window.ExtendedSearch.runSearchAutoConvert(list, {
+            onUpdate: () => {
+                if (window.currentArtistSongsCache === list && window.currentArtistTab === 'songs') {
+                    renderArtistSongsUI(list, window.artistSongsPage || 1);
+                }
+            },
+        });
+    } else {
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
+    }
+}
+
+async function loadArtistSongs(id, source, order, forceFetch = false) {
+    const cacheKey = `${source}:${id}:${order}`;
+    const mapCached = !forceFetch ? getArtistCacheEntry('__artistSongsCacheMap', cacheKey) : null;
+    const activeCached = (!forceFetch && window.currentArtistSongsCache && String(window.currentArtistId) === String(id) && window.currentArtistOrder === order && window.currentArtistSource === source)
+        ? window.currentArtistSongsCache
+        : null;
+    const cachedList = mapCached || activeCached;
+    if (cachedList) {
+        cleanupArtistSongsStream();
+        hideArtistSongsProgress();
+        window.currentArtistSongsCache = cachedList;
         window.currentArtistId = id;
         window.currentArtistSource = source;
         window.currentArtistOrder = order;
-        window.artistSongsPage = 1; // 重置到第1页
-
-        renderArtistSongsUI(list, 1);
-    } catch (e) {
-        showError(`加载歌曲失败: ${e.message}`);
-        goBackToSearch();
+        window.artistSongsPage = 1;
+        renderArtistSongsUI(cachedList, 1);
+        if (window.ExtendedSearch?.runSearchAutoConvert && cachedList.some(s => window.ExtendedSearch.isExtendedNonPlayable(s) && !s._convertDone && !s._convertFailed)) {
+            void window.ExtendedSearch.runSearchAutoConvert(cachedList, {
+                onUpdate: () => {
+                    if (window.currentArtistSongsCache === cachedList && window.currentArtistTab === 'songs') {
+                        renderArtistSongsUI(cachedList, window.artistSongsPage || 1);
+                    }
+                },
+            });
+        } else {
+            window.ExtendedSearch?.cancelSearchAutoConvert?.();
+        }
+        return;
     }
+
+    cleanupArtistSongsStream();
+    renderArtistSongsLoading();
+    showArtistSongsProgress('正在连接平台加载歌手歌曲...', null);
+
+    const extra = window.ExtendedSearch?.buildExtraQueryParams?.(source) || '';
+
+    const isStillCurrent = () => String(window.currentArtistId) === String(id)
+        && window.currentArtistSource === source
+        && window.currentArtistOrder === order
+        && window.currentArtistTab === 'songs';
+
+    const fallbackFetchArtistSongs = async () => {
+        try {
+            const res = await fetch(`${API_BASE}/artistSongs?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}&order=${encodeURIComponent(order)}${extra}`, {
+                headers: getUserAuthHeaders(),
+            });
+            if (!res.ok) throw new Error('Failed to fetch songs');
+            const list = await res.json();
+            if (!isStillCurrent()) return;
+
+            window.artistSongsPage = 1;
+            finalizeArtistSongsLoad(list, id, source, order);
+            renderArtistSongsUI(list, 1);
+            hideArtistSongsProgress();
+        } catch (e) {
+            hideArtistSongsProgress();
+            const reason = typeof window.formatErrorReason === 'function'
+                ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+                : (e.message || '请检查网络连接或稍后重试');
+            const content = document.getElementById('artist-detail-content');
+            if (content && typeof window.renderErrorState === 'function') {
+                content.innerHTML = window.renderErrorState({
+                    title: '加载歌手歌曲失败',
+                    subtitle: reason,
+                    retryOnClick: `loadArtistSongs(${JSON.stringify(String(id))}, ${JSON.stringify(String(source))}, ${JSON.stringify(String(order))})`,
+                    wrapperClass: 'py-12 px-4'
+                });
+            } else {
+                showError(`加载歌曲失败: ${reason}`);
+                goBackToSearch();
+            }
+        }
+    };
+
+    const isDomesticStreamSource = ['wy', 'tx', 'kg', 'kw', 'mg'].includes(String(source || '').toLowerCase());
+    if (isDomesticStreamSource && typeof window.EventSource === 'function') {
+        const streamUrl = `${API_BASE}/artistSongs/stream?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}&order=${encodeURIComponent(order)}${extra}`;
+        let receivedAnyEvent = false;
+        let receivedChunks = false;
+        let finished = false;
+        let streamSongs = [];
+        const es = new EventSource(streamUrl);
+        activeArtistSongsEventSource = es;
+
+        const isStale = () => activeArtistSongsEventSource !== es || !isStillCurrent();
+
+        es.addEventListener('stage', (e) => {
+            if (isStale()) return;
+            receivedAnyEvent = true;
+            try {
+                const payload = JSON.parse(e.data);
+                showArtistSongsProgress(payload.message || '正在加载歌手歌曲...', null);
+            } catch {}
+        });
+
+        es.addEventListener('progress', (e) => {
+            if (isStale()) return;
+            receivedAnyEvent = true;
+            try {
+                const payload = JSON.parse(e.data);
+                showArtistSongsProgress(payload.message || '正在加载歌手歌曲...', payload.percent);
+            } catch {}
+        });
+
+        es.addEventListener('warning', (e) => {
+            if (isStale()) return;
+            receivedAnyEvent = true;
+            try {
+                const payload = JSON.parse(e.data);
+                if (payload.message && window.showToast) {
+                    window.showToast('warning', payload.message);
+                }
+            } catch {}
+        });
+
+        es.addEventListener('chunk', (e) => {
+            if (isStale()) return;
+            receivedAnyEvent = true;
+            try {
+                const payload = JSON.parse(e.data);
+                const chunkList = Array.isArray(payload.list) ? payload.list : [];
+                if (!chunkList.length) return;
+                const isFirstChunk = !receivedChunks;
+                receivedChunks = true;
+                streamSongs = streamSongs.concat(chunkList);
+                normalizeArtistSongsList(streamSongs, id);
+                window.currentArtistSongsCache = streamSongs;
+                if (isFirstChunk) window.artistSongsPage = 1;
+                renderArtistSongsUI(streamSongs, window.artistSongsPage || 1);
+            } catch (err) {
+                console.warn('[ArtistSongs] Chunk parse error:', err);
+            }
+        });
+
+        es.addEventListener('done', (e) => {
+            if (isStale()) return;
+            receivedAnyEvent = true;
+            finished = true;
+            cleanupArtistSongsStream();
+            try {
+                const data = JSON.parse(e.data);
+                const finalList = Array.isArray(data.list) && data.list.length >= streamSongs.length
+                    ? data.list
+                    : streamSongs;
+                if (!receivedChunks) window.artistSongsPage = 1;
+                finalizeArtistSongsLoad(finalList, id, source, order, Boolean(data.partial));
+                renderArtistSongsUI(finalList, window.artistSongsPage || 1);
+                if (data.partial && Array.isArray(data.failedPages) && data.failedPages.length > 0) {
+                    showArtistPartialWarning({
+                        type: 'songs',
+                        id,
+                        source,
+                        order,
+                        failedPages: data.failedPages,
+                        message: data.warning || `第 ${data.failedPages.join(', ')} 页加载受限，已保留 ${finalList.length} 首歌曲`,
+                    });
+                    return;
+                }
+            } catch (err) {
+                console.error('[ArtistSongs] Done parse error:', err);
+            }
+            hideArtistSongsProgress();
+        });
+
+        es.addEventListener('error', (e) => {
+            if (isStale() || finished) return;
+            cleanupArtistSongsStream();
+            let errMsg = '';
+            if (e && e.data) {
+                try { errMsg = JSON.parse(e.data).error || ''; } catch {}
+            }
+            if (!receivedAnyEvent && !errMsg) {
+                fallbackFetchArtistSongs();
+                return;
+            }
+            hideArtistSongsProgress();
+            if (streamSongs.length > 0) {
+                finalizeArtistSongsLoad(streamSongs, id, source, order, true);
+                renderArtistSongsUI(streamSongs, window.artistSongsPage || 1);
+                if (window.showToast) window.showToast('warning', errMsg || `部分页面加载失败，已保留已获取的 ${streamSongs.length} 首歌曲`);
+            } else {
+                const content = document.getElementById('artist-detail-content');
+                if (content && typeof window.renderErrorState === 'function') {
+                    content.innerHTML = window.renderErrorState({
+                        title: '加载歌手歌曲失败',
+                        subtitle: errMsg || '请检查网络连接或稍后重试',
+                        retryOnClick: `loadArtistSongs(${JSON.stringify(String(id))}, ${JSON.stringify(String(source))}, ${JSON.stringify(String(order))})`,
+                        wrapperClass: 'py-12 px-4'
+                    });
+                }
+            }
+        });
+        return;
+    }
+
+    await fallbackFetchArtistSongs();
 }
 
 function renderArtistSongsLoading() {
@@ -4768,7 +5351,7 @@ function renderArtistSongsUI(list, page) {
         if (isSelected) rowClass += 'row-selected ring-1 ring-emerald-500/30 ';
 
         return `
-                <div class="${rowClass}" data-song-id="${item.id}" data-artist-song-index="${index}" onclick="window.batchMode ? handleBatchSelect('${item.id}', !window.selectedItems.has('${item.id}')) : playFromView(${index})">
+                <div id="gl-row-${index}" class="${rowClass}" data-song-id="${item.id}" data-artist-song-index="${index}" onclick="window.batchMode ? handleBatchSelect('${item.id}', !window.selectedItems.has('${item.id}')) : playFromView(${index})">
                     <!-- Index -->
                     <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center flex items-center justify-center font-mono text-[11px] sm:text-xs t-text-muted group-hover:t-text-main">
                         ${window.batchMode ? `
@@ -4783,9 +5366,7 @@ function renderArtistSongsUI(list, page) {
                     <!-- Title -->
                     <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center gap-2.5 sm:gap-3 pr-1 sm:pr-2">
                         <div class="w-11 h-11 sm:w-10 sm:h-10 md:w-12 md:h-12 rounded-lg overflow-hidden flex-shrink-0 shadow-sm relative">
-                            <img src="${item.img || '/music/assets/logo.svg'}" 
-                                 onerror="this.src='/music/assets/logo.svg'" 
-                                 class="w-full h-full object-cover">
+                            ${renderCoverImg({ src: item.img || '', title: item.name || '歌曲', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })}
                             <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
                                 <i class="fas fa-play text-white text-xs"></i>
                             </div>
@@ -4799,7 +5380,7 @@ function renderArtistSongsUI(list, page) {
                                 <span class="text-[11px] t-text-muted truncate">${item.singer || ''}</span>
                             </div>
                             <div data-rating-badges class="flex items-center gap-1 mt-0.5 md:mt-1 overflow-hidden whitespace-nowrap">
-                                ${getSourceTag ? getSourceTag(item.source) : ''}
+                                ${getSourceTags ? getSourceTags(item) : ''}
                                 ${getQualityTags ? getQualityTags(item) : ''}
                                 <span class="flex-shrink-0 inline-flex items-center" data-server-badge="${window.ServerFileState ? window.ServerFileState.songKey(item) : ''}"></span>
                             </div>
@@ -4870,10 +5451,24 @@ function renderArtistSongsUI(list, page) {
     if (window.applyMarqueeChecks) applyMarqueeChecks();
     if (typeof initArtistScrollListener === 'function') initArtistScrollListener();
     content.querySelectorAll('[data-artist-song-index]').forEach(row => {
-        const songItem = list[Number(row.dataset.artistSongIndex)];
+        const idx = Number(row.dataset.artistSongIndex);
+        const songItem = list[idx];
         const actions = row.querySelector('.artist-song-actions');
         if (songItem && actions) {
-            actions.appendChild(createSongQueueActionsMenu(songItem, { actionsContainer: actions, includeRating: true }));
+            const mergedCount = Array.isArray(songItem._alternates) && songItem._alternates.length ? songItem._alternates.length + 1 : 0;
+            actions.appendChild(createSongQueueActionsMenu(songItem, {
+                mergedCount,
+                onMergedSources: () => openMergedSourcesModal(songItem, idx),
+                actionsContainer: actions,
+                includeRating: true
+            }));
+        }
+        const mergedSourcesTrigger = row.querySelector('.merged-sources-trigger');
+        if (mergedSourcesTrigger && songItem) {
+            mergedSourcesTrigger.addEventListener('click', event => {
+                event.stopPropagation();
+                openMergedSourcesModal(songItem, idx);
+            });
         }
     });
     window.ServerFileState?.paintBadges(content);
@@ -4934,17 +5529,46 @@ function renderArtistAlbumsLoading(loaded = 0, total = 0) {
     content.replaceChildren(wrapper);
 }
 
-async function fetchAllArtistAlbums(id, source, signal, onProgress) {
-    const albums = [];
-    const albumKeys = new Set();
+async function fetchAllArtistAlbums(id, source, signal, onProgress, startPage = 1, seedAlbums = []) {
+    const albums = [...seedAlbums];
+    const albumKeys = new Set(albums.map((album, idx) => {
+        const albumId = album.id ?? album.mid;
+        return albumId !== undefined && albumId !== null && albumId !== '' ? `${source}:${albumId}` : `${source}:seed:${idx}`;
+    }));
     let total = 0;
+    let partial = false;
+    let failedPage = null;
 
-    for (let page = 1; page <= ARTIST_ALBUM_MAX_PAGES; page++) {
+    for (let page = startPage; page <= ARTIST_ALBUM_MAX_PAGES; page++) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const query = new URLSearchParams({ id: String(id), source, page: String(page) });
-        const res = await fetch(API_BASE + '/artistAlbums?' + query.toString(), { signal });
-        if (!res.ok) throw new Error('Failed to fetch artist albums page ' + page);
+        if (source === 'apple' && settings.appleSearchCountry) {
+            query.set('appleCountry', settings.appleSearchCountry);
+        }
+        let data;
+        let lastErr;
+        for (let attempt = 0; attempt <= 2; attempt++) {
+            try {
+                const res = await fetch(API_BASE + '/artistAlbums?' + query.toString(), { signal, headers: getUserAuthHeaders() });
+                if (!res.ok) throw new Error('Failed to fetch artist albums page ' + page);
+                data = await res.json();
+                lastErr = null;
+                break;
+            } catch (err) {
+                if (err?.name === 'AbortError') throw err;
+                lastErr = err;
+                if (attempt < 2) {
+                    await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+                }
+            }
+        }
+        if (lastErr) {
+            if (page === 1 || albums.length === 0) throw lastErr;
+            partial = true;
+            failedPage = page;
+            break;
+        }
 
-        const data = await res.json();
         const pageList = Array.isArray(data.list) ? data.list : [];
         const previousCount = albums.length;
         total = Math.max(total, Number(data.total) || 0);
@@ -4959,7 +5583,7 @@ async function fetchAllArtistAlbums(id, source, signal, onProgress) {
             albums.push({ ...album, source: album.source || source });
         });
 
-        if (typeof onProgress === 'function') onProgress(albums.length, total);
+        if (typeof onProgress === 'function') onProgress(albums.length, total, albums);
 
         const reachedTotal = total > 0 && albums.length >= total;
         const pageExhausted = pageList.length < ARTIST_ALBUM_PAGE_SIZE;
@@ -4967,41 +5591,91 @@ async function fetchAllArtistAlbums(id, source, signal, onProgress) {
         if (pageList.length === 0 || reachedTotal || pageExhausted || noNewAlbums) break;
     }
 
-    return { list: albums, total: total || albums.length };
+    return { list: albums, total: total || albums.length, partial, failedPage };
 }
 
 
 
-async function loadArtistAlbums(id, source, forceFetch = false) {
-    if (!forceFetch && window.currentArtistAlbumsCache && String(window.currentArtistId) === String(id) && window.currentArtistSource === source) {
-        renderArtistAlbumsUI(window.currentArtistAlbumsCache);
+async function loadArtistAlbums(id, source, forceFetch = false, startPage = 1) {
+    const albumCacheKey = `${source}:${id}`;
+    const mapCached = !forceFetch ? getArtistCacheEntry('__artistAlbumsCacheMap', albumCacheKey) : null;
+    const activeCached = (!forceFetch && window.currentArtistAlbumsCache && String(window.currentArtistId) === String(id) && window.currentArtistSource === source)
+        ? window.currentArtistAlbumsCache
+        : null;
+    const cachedAlbums = mapCached || activeCached;
+    if (cachedAlbums) {
+        cleanupArtistSongsStream();
+        hideArtistSongsProgress();
+        window.currentArtistAlbumsCache = cachedAlbums;
+        renderArtistAlbumsUI(cachedAlbums);
         return;
     }
 
-    renderArtistAlbumsLoading();
+    const seedAlbums = (startPage > 1 && Array.isArray(window.currentArtistAlbumsCache)) ? window.currentArtistAlbumsCache : [];
+    cleanupArtistSongsStream();
+    if (seedAlbums.length === 0) renderArtistAlbumsLoading();
+    showArtistSongsProgress(startPage > 1 ? `正在从第 ${startPage} 页重试专辑...` : '正在加载全部专辑...', null);
+    const controller = new AbortController();
+    activeArtistAlbumsController = controller;
 
     try {
-        const data = await fetchAllArtistAlbums(id, source, undefined, (loaded, total) => {
+        const data = await fetchAllArtistAlbums(id, source, controller.signal, (loaded, total, currentList) => {
             const stillViewingArtist = String(window.currentArtistId) === String(id) && window.currentArtistSource === source;
             if (window.currentArtistTab === 'albums' && stillViewingArtist) {
-                renderArtistAlbumsLoading(loaded, total);
+                const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : null;
+                showArtistSongsProgress(`正在加载全部专辑 (${loaded}${total > 0 ? ' / ' + total : ''} 张)`, pct);
+                if (Array.isArray(currentList) && currentList.length > 0) {
+                    window.currentArtistAlbumsCache = currentList;
+                    renderArtistAlbumsUI(currentList);
+                } else {
+                    renderArtistAlbumsLoading(loaded, total);
+                }
             }
-        });
+        }, startPage, seedAlbums);
         const list = data.list;
         const stillViewingArtist = String(window.currentArtistId) === String(id) && window.currentArtistSource === source;
         if (!stillViewingArtist) return;
 
         window.currentArtistAlbumsCache = list;
         window.currentArtistAlbumsTotal = data.total;
+        if (!data.partial) {
+            setArtistCacheEntry('__artistAlbumsCacheMap', albumCacheKey, list);
+        }
 
         if (window.currentArtistTab === 'albums') {
             renderArtistAlbumsUI(list);
         }
+        if (data.partial && data.failedPage) {
+            showArtistPartialWarning({
+                type: 'albums',
+                id,
+                source,
+                failedPage: data.failedPage,
+                message: `第 ${data.failedPage} 页专辑加载受限，已保留 ${list.length} 张专辑`,
+            });
+        } else {
+            hideArtistSongsProgress();
+        }
     } catch (e) {
+        if (e?.name === 'AbortError') return;
+        hideArtistSongsProgress();
         const stillViewingArtist = String(window.currentArtistId) === String(id) && window.currentArtistSource === source;
         if (stillViewingArtist) {
-            showError(`加载专辑失败: ${e.message}`);
-            goBackToSearch();
+            const reason = typeof window.formatErrorReason === 'function'
+                ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+                : (e.message || '请检查网络连接或稍后重试');
+            const content = document.getElementById('artist-detail-content');
+            if (content && typeof window.renderErrorState === 'function') {
+                content.innerHTML = window.renderErrorState({
+                    title: '加载歌手专辑失败',
+                    subtitle: reason,
+                    retryOnClick: `loadArtistAlbums(${JSON.stringify(String(id))}, ${JSON.stringify(String(source))}, true)`,
+                    wrapperClass: 'py-12 px-4'
+                });
+            } else {
+                showError(`加载专辑失败: ${reason}`);
+                goBackToSearch();
+            }
         } else {
             console.warn('[ArtistAlbums] 已离开歌手页，忽略专辑加载失败:', e);
         }
@@ -5028,9 +5702,7 @@ function renderArtistAlbumsUI(list) {
         return `
                 <div class="artist-album-card group flex flex-col p-3 rounded-2xl transition-all hover:t-bg-panel hover:shadow-lg cursor-pointer border border-transparent hover:border-emerald-500/20" data-album-index="${index}">
                     <div class="aspect-square rounded-xl overflow-hidden shadow-md mb-3 relative bg-gray-100 dark:bg-gray-800">
-                        <img src="${escapeHtmlText(getImgUrl(album))}"
-                             onerror="this.src='/music/assets/logo.svg'" 
-                             class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                        ${renderCoverImg({ src: getImgUrl(album), title: albumName, subtitle: artistName, badge: '专辑', width: 240, height: 240, className: 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-500' })}
                         <div class="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                              <div class="w-12 h-12 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg transform translate-y-4 group-hover:translate-y-0 transition-transform duration-300">
                                 <i class="fas fa-play"></i>
@@ -5274,6 +5946,7 @@ function cleanupAlbumScrollListener() {
 }
 
 function hideAlbumDetailHeader() {
+    cancelAlbumDetailRequest();
     if (typeof hideArtistMiniBar === 'function') {
         hideArtistMiniBar();
     }
@@ -5420,10 +6093,7 @@ function renderAlbumMiniBar(info) {
             <!-- Left: Mini Cover + Title + Singer -->
             <div class="flex items-center gap-2.5 min-w-0 flex-1">
                 <div class="relative w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 rounded-xl overflow-hidden shadow-md flex-shrink-0 ring-1 ring-black/10 dark:ring-white/10">
-                    <img src="${escapeHtmlText(info.picUrl || '/music/assets/logo.svg')}" 
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover" 
-                         alt="${escapeHtmlText(info.name)}">
+                    ${renderCoverImg({ src: info.picUrl || '', title: info.name || '专辑', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })}
                 </div>
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
@@ -5521,10 +6191,7 @@ function renderAlbumDetailHeader(info) {
             <div class="flex flex-col md:flex-row gap-4 md:gap-6 items-center md:items-start text-center md:text-left relative z-10">
                 <!-- Album Cover -->
                 <div class="relative w-28 h-28 md:w-36 md:h-36 rounded-2xl overflow-hidden shadow-xl ring-2 ring-black/5 dark:ring-white/10 flex-shrink-0 group/cover">
-                    <img src="${escapeHtmlText(info.picUrl || '/music/assets/logo.svg')}" 
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover transition-transform duration-500 group-hover/cover:scale-105"
-                         alt="${escapeHtmlText(info.name)}">
+                    ${renderCoverImg({ src: info.picUrl || '', title: info.name || '专辑', subtitle: info.artistName || '', badge: '专辑', width: 240, height: 240, className: 'w-full h-full object-cover transition-transform duration-500 group-hover/cover:scale-105' })}
                     <div class="absolute inset-0 bg-black/30 opacity-0 group-hover/cover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer" onclick="playAlbumAll()">
                         <div class="w-11 h-11 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg transform translate-y-2 group-hover/cover:translate-y-0 transition-transform duration-300">
                             <i class="fas fa-play text-sm ml-0.5"></i>
@@ -5700,7 +6367,7 @@ async function navigateToAlbumArtist(singerName, source, artistId) {
             initialInfo: window.currentAlbumInfo ? { ...window.currentAlbumInfo } : null
         };
         hideAlbumDetailHeader();
-        enterArtist(targetArtistId, targetSource);
+        enterArtist(targetArtistId, targetSource, 'hot', 'songs', false, { name: singerName });
         return;
     }
 
@@ -5716,6 +6383,17 @@ async function navigateToAlbumArtist(singerName, source, artistId) {
 }
 window.navigateToAlbumArtist = navigateToAlbumArtist;
 window.searchSingerByName = navigateToAlbumArtist;
+
+let albumDetailAbortController = null;
+
+function cancelAlbumDetailRequest() {
+    if (albumDetailAbortController) {
+        try {
+            albumDetailAbortController.abort();
+        } catch (_) {}
+        albumDetailAbortController = null;
+    }
+}
 
 async function enterAlbum(id, source = 'wy', initialInfo = null, isBack = false) {
     window.SearchRequests?.cancel();
@@ -5744,6 +6422,7 @@ async function enterAlbum(id, source = 'wy', initialInfo = null, isBack = false)
 
     // This header is a permanent layout node required when reopening an artist.
     hideArtistDetailHeader();
+    window.ExtendedSearch?.cancelSearchAutoConvert?.();
 
     const resultsContainer = document.getElementById('search-results');
     resultsContainer.innerHTML = '<div class="flex items-center justify-center h-full"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i></div>';
@@ -5763,10 +6442,27 @@ async function enterAlbum(id, source = 'wy', initialInfo = null, isBack = false)
         });
     }
 
+    cancelAlbumDetailRequest();
+    const controller = new AbortController();
+    albumDetailAbortController = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, 25000);
+
     try {
-        const res = await fetch(`${API_BASE}/albumSongs?id=${id}&source=${source}`);
+        const extra = window.ExtendedSearch?.buildExtraQueryParams?.(source) || '';
+        const res = await fetch(`${API_BASE}/albumSongs?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}${extra}`, {
+            headers: getUserAuthHeaders(),
+            signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+        if (albumDetailAbortController !== controller) return;
         if (!res.ok) throw new Error('Failed to fetch album songs');
         const data = await res.json();
+        if (albumDetailAbortController !== controller) return;
+        albumDetailAbortController = null;
         const rawSongs = data.list || (Array.isArray(data) ? data : []);
 
         const songList = rawSongs.map((song, idx) => {
@@ -5809,6 +6505,13 @@ async function enterAlbum(id, source = 'wy', initialInfo = null, isBack = false)
 
         // 渲染歌曲列表
         renderResults(songList);
+        if (window.ExtendedSearch?.runSearchAutoConvert && songList.some(s => (window.ExtendedSearch.needsDomesticMatch || window.ExtendedSearch.isExtendedNonPlayable)(s))) {
+            void window.ExtendedSearch.runSearchAutoConvert(songList, {
+                onUpdate: () => {
+                    if (window.currentAlbumSongs === songList) renderResults(songList);
+                },
+            });
+        }
         const pageInfoEl = document.getElementById('page-info');
         if (pageInfoEl) pageInfoEl.innerText = `专辑「${albumName}」共 ${songList.length} 首`;
 
@@ -5820,7 +6523,15 @@ async function enterAlbum(id, source = 'wy', initialInfo = null, isBack = false)
         const backBtn = document.getElementById('search-back-btn');
         if (backBtn) backBtn.classList.add('hidden'); // 专辑详情有大卡片顶部的返回按钮，隐藏表头内多余的返回按键
     } catch (e) {
-        showError(`获取专辑歌曲失败: ${e.message}`);
+        clearTimeout(timeoutId);
+        if (albumDetailAbortController === controller) {
+            albumDetailAbortController = null;
+        }
+        if (e.name === 'AbortError' && !timedOut) {
+            return;
+        }
+        const errMsg = timedOut ? '请求超时，请稍后重试' : e.message;
+        showError(`获取专辑歌曲失败: ${errMsg}`);
         hideAlbumDetailHeader();
         goBackToSearch();
     }
@@ -5838,8 +6549,11 @@ function goBackToSearch(fromPopState = false) {
     }
 
     // 隐藏专辑与歌手详情头部及浮动栏
+    cleanupArtistSongsStream();
+    hideArtistSongsProgress();
     hideAlbumDetailHeader();
     hideArtistDetailHeader();
+    window.ExtendedSearch?.cancelSearchAutoConvert?.();
 
     // 1. 如果有暂存的专辑上下文（从专辑点击歌手进入歌手页后返回），恢复专辑页
     if (window.tempAlbumContext) {
@@ -5988,7 +6702,7 @@ function getImgUrl(item) {
         }
         if ((window.lx_config?.['proxy.cover.auto'] !== false) && /^https?:\/\//i.test(rawUrl)) {
             const src = String(s._discoverSource || s.source || '').toLowerCase();
-            let shouldProxy = ['ytm', 'deezer', 'apple', 'listenbrainz'].includes(src);
+            let shouldProxy = ['ytm', 'deezer', 'apple', 'listenbrainz', 'spotify'].includes(src);
             if (!shouldProxy) {
                 try {
                     const host = new URL(rawUrl).hostname.toLowerCase();
@@ -7373,8 +8087,8 @@ function timeToSeconds(timeStr) {
  * 辅助：获取源名称
  */
 function getSourceName(source) {
-    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕' };
-    return names[source] || source.toUpperCase();
+    const names = { kw: '酷我', kg: '酷狗', tx: 'QQ', wy: '网易', mg: '咪咕', local: '本地歌曲', apple: 'Apple', deezer: 'Deezer', ytm: 'YT Music', qishui: '汽水', spotify: 'Spotify' };
+    return names[source] || window.ExtendedSearch?.getSourceName?.(source) || String(source || '').toUpperCase();
 }
 
 /**
@@ -9862,6 +10576,24 @@ async function runRecoveryFlow(error, savedResumeTime, state = currentRecoverySt
 }
 
 async function playSong(song, index, forceQuality = null, noPlay = false, isRetry = false, shouldAddToDefault = null, preparedResult = null) {
+    // 0. 扩展搜索源按需转源（优先国内 5 源，其次兜底本地 NAS 曲库）
+    if (!isRetry && window.ExtendedSearch?.isExtendedNonPlayable?.(song)) {
+        const origLabel = getSourceName(song._discoverSource || song.source);
+        showInfo(`正在为「${song.name}」(${origLabel}) 匹配可播音源...`);
+        const converted = await window.ExtendedSearch.ensurePlayableForPlayback(song);
+        if (!converted) {
+            showError(`暂未在国内音源或本地曲库中找到《${song.name}》，该条目仅支持元数据浏览`);
+            return;
+        }
+        if (Array.isArray(currentPlaylist) && index >= 0 && index < currentPlaylist.length) {
+            currentPlaylist[index] = converted;
+        }
+        if (converted._convertedFromLocal) {
+            showSuccess(`国内源无版权，已自动命中本地歌曲播放《${converted.name}》`);
+        }
+        song = converted;
+    }
+
     // 1. Debounce / Lock: If already loading this song, ignore click
     // [Fix] Allow retry to bypass this check; avoid false match when song.id is undefined
     const thisRequestSongId = song.id ?? song._localFilename ?? song.url ?? null;
@@ -10673,6 +11405,16 @@ window.setImg = (id, src, fallbackOpts) => {
     };
 };
 
+function renderCoverImg({ src = '', title = 'LX Music', subtitle = '', badge = '', width = 300, height = 300, compact = false, className = 'w-full h-full object-cover', attrs = '' } = {}) {
+    if (window.CoverPlaceholder?.renderImg) {
+        return window.CoverPlaceholder.renderImg({ src, title, subtitle, badge, width, height, compact, className, attrs });
+    }
+    const safeSrc = escapeHtmlText(src || '/music/assets/logo.svg');
+    const safeTitle = escapeHtmlText(title || '');
+    const extra = attrs ? ` ${attrs}` : '';
+    return `<img src="${safeSrc}" alt="${safeTitle}" loading="lazy" onerror="this.src='/music/assets/logo.svg'" class="${escapeHtmlText(className)}"${extra}>`;
+}
+
 function updateDocumentTitle() {
     const song = currentPlayingSong;
     let nextTitle = DEFAULT_DOCUMENT_TITLE;
@@ -10725,14 +11467,16 @@ function updatePlayerInfo(song, actualQuality) {
     // Bottom Player - 更新来源标签
     const sourceEl = document.getElementById('player-source');
     if (sourceEl) {
-        if (song.source) {
+        const originPrefix = getSongOriginPrefix(song);
+        const sourceTagHtml = song.source ? getSourceTag(song.source) : '';
+        if (originPrefix || sourceTagHtml) {
             // Without an explicitly resolved quality, only show the source.
             // This prevents the player's badge from claiming a higher advertised quality.
             const resolvedQuality = actualQuality === undefined
                 ? (song === currentPlayingSong ? currentQuality : null)
                 : actualQuality;
             const qualityTags = resolvedQuality ? getQualityTags({ quality: resolvedQuality }) : '';
-            sourceEl.innerHTML = getSourceTag(song.source) + qualityTags;
+            sourceEl.innerHTML = originPrefix + sourceTagHtml + qualityTags;
             sourceEl.className = 'flex-shrink-0 flex items-center gap-1.5';
             sourceEl.classList.remove('hidden');
         } else {
@@ -11902,6 +12646,9 @@ function loadSettings() {
     if (typeof syncServerNetworkListUpdates === 'function') {
         syncServerNetworkListUpdates();
     }
+    if (window.ExtendedSearch?.refreshSources) {
+        void window.ExtendedSearch.refreshSources();
+    }
 }
 
 // ========== 键盘快捷键逻辑 ==========
@@ -12198,7 +12945,14 @@ async function updateSetting(key, value) {
     }
     // 实时同步 UI 并应用效果
     syncSettingsUI(key, value);
-    if (key === 'preferLocalLyrics' && currentPlayingSong) { lastLyricSongId = null; void fetchLyric(currentPlayingSong, currentQuality); }
+    if (key === 'lyricConvertToSimplified' && value) {
+        settings.lyricConvertToTraditional = false;
+        syncSettingsUI('lyricConvertToTraditional', false);
+    } else if (key === 'lyricConvertToTraditional' && value) {
+        settings.lyricConvertToSimplified = false;
+        syncSettingsUI('lyricConvertToSimplified', false);
+    }
+    if ((key === 'preferLocalLyrics' || key === 'enablePublicLyricFallback' || key === 'lyricConvertToSimplified' || key === 'lyricConvertToTraditional') && currentPlayingSong) { lastLyricSongId = null; void fetchLyric(currentPlayingSong, currentQuality); }
     if (key === 'networkListAutoCheckInterval' || key === 'autoUpdateNetworkList') {
         setupNetworkListAutoCheck();
         if (typeof refreshTaskScheduleStatus === 'function') {
@@ -12257,6 +13011,64 @@ const SETTINGS_UI_MAP = {
         type: 'custom',
         normalize: normalizeMergeSourcePriority,
         action: () => renderMergeSourcePriorityTags()
+    },
+    enableExtendedSearch: {
+        id: 'setting-enable-extended-search',
+        type: 'checkbox',
+        action: () => {
+            window.ExtendedSearch?.renderSettingsPanel?.();
+            window.ExtendedSearch?.syncSearchSourceDropdown?.();
+        }
+    },
+    extendedSearchAutoConvert: {
+        id: 'setting-extended-auto-convert',
+        type: 'checkbox',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
+    },
+    appleSearchCountry: {
+        id: 'setting-apple-search-country',
+        type: 'value',
+        action: () => {
+            window.ExtendedSearch?.renderSettingsPanel?.();
+        }
+    },
+    extendedSearchLocalFallback: {
+        id: 'setting-extended-local-fallback',
+        type: 'checkbox',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
+    },
+    convertMatchMode: {
+        id: 'setting-convert-match-mode',
+        type: 'value',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
+    },
+    convertDurationTolerance: {
+        id: 'setting-convert-duration-tolerance',
+        type: 'value',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
+    },
+    convertAllowCrossLangArtist: {
+        id: 'setting-convert-allow-cross-lang',
+        type: 'checkbox',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
+    },
+    convertAllowVariant: {
+        id: 'setting-convert-allow-variant',
+        type: 'checkbox',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
+    },
+    extendedSearchEnabledSources: {
+        id: 'extended-search-sources-list',
+        type: 'custom',
+        action: () => {
+            window.ExtendedSearch?.renderSettingsPanel?.();
+            window.ExtendedSearch?.syncSearchSourceDropdown?.();
+        }
+    },
+    extendedSearchAggregateSources: {
+        id: 'extended-search-sources-list',
+        type: 'custom',
+        action: () => window.ExtendedSearch?.renderSettingsPanel?.()
     },
     switchPlaylistOnSongListPlay: { id: 'setting-switch-playlist-songlist', type: 'checkbox' },
     discoverAutoConvert: { id: 'setting-discover-auto-convert', type: 'checkbox' },
@@ -12451,6 +13263,9 @@ const SETTINGS_UI_MAP = {
     enableSongUrlCache: { id: 'setting-enable-url-cache', type: 'checkbox' },
     enableServerCache: { id: 'setting-enable-server-cache', type: 'checkbox' },
     preferLocalLyrics: { id: 'setting-prefer-local-lyrics', type: 'checkbox' },
+    enablePublicLyricFallback: { id: 'setting-enable-public-lyric-fallback', type: 'checkbox' },
+    lyricConvertToSimplified: { id: 'setting-lyric-convert-simplified', type: 'checkbox' },
+    lyricConvertToTraditional: { id: 'setting-lyric-convert-traditional', type: 'checkbox' },
     enableServerLyricCache: { id: 'setting-enable-server-lyric-cache', type: 'checkbox' },
     embedLyricToFile: { id: 'setting-embed-lyric-to-file', type: 'checkbox' },
     preferServerCache: { id: 'setting-prefer-server-cache', type: 'checkbox' },
@@ -13063,7 +13878,17 @@ async function refreshCacheList() {
             throw new Error(data.message || '加载列表失败');
         }
     } catch (e) {
-        container.innerHTML = `<div class="p-10 text-center t-text-muted text-sm">${e.message}</div>`;
+        const reason = typeof window.formatErrorReason === 'function'
+            ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+            : (e.message || '请检查网络连接或稍后重试');
+        container.innerHTML = typeof window.renderErrorState === 'function'
+            ? window.renderErrorState({
+                title: '加载缓存列表失败',
+                subtitle: reason,
+                retryOnClick: 'refreshCacheList()',
+                wrapperClass: 'py-12 px-4'
+            })
+            : `<div class="p-10 text-center t-text-muted text-sm">${escapeHtmlText(reason)}</div>`;
     }
 }
 
@@ -13134,9 +13959,7 @@ function renderCacheList() {
                 ` : ''}
 
                 <div class="relative w-12 h-12 flex-shrink-0 group-hover:scale-105 transition-transform duration-500">
-                    <img class="w-full h-full object-cover rounded-xl shadow-md bg-gray-100" 
-                         src="${coverUrl}" 
-                         onerror="this.src='/music/assets/logo.svg'">
+                    ${renderCoverImg({ src: item.hasCover ? coverUrl : '', title: item.name || item.singer || '缓存歌曲', width: 120, height: 120, compact: true, className: 'w-full h-full object-cover rounded-xl shadow-md bg-gray-100' })}
                     <div class="absolute inset-0 bg-black/5 rounded-xl"></div>
                 </div>
 
@@ -13720,6 +14543,8 @@ async function fetchEmbedLyricForLocalSong(song, silent = false, isCurrent = () 
                 apiUrl += `&browseLocation=${encodeURIComponent(song._localLocation)}`;
             }
         }
+        const activeScript = getActiveLyricScript();
+        if (activeScript) apiUrl += `&lyricScript=${activeScript}`;
 
         const res = await fetch(apiUrl, { headers });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -13758,6 +14583,12 @@ async function fetchEmbedLyricForLocalSong(song, silent = false, isCurrent = () 
     }
 }
 
+function getActiveLyricScript() {
+    if (settings.lyricConvertToSimplified) return 's';
+    if (settings.lyricConvertToTraditional) return 't';
+    return '';
+}
+
 async function fetchLyric(song, quality = null) {
     if (!song) {
         return;
@@ -13785,6 +14616,8 @@ async function fetchLyric(song, quality = null) {
         try {
             const params = new URLSearchParams({ filename: song._localFilename, folder: song._isCustomDir ? 'custom' : (song._localFolder || song.folder || 'cache') });
             if (['root', 'data'].includes(song._localLocation)) params.set('browseLocation', song._localLocation);
+            const activeScript = getActiveLyricScript();
+            if (activeScript) params.set('lyricScript', activeScript);
             const response = await fetch(`${API_BASE}/cache/lyric?${params}`, { headers: getUserAuthHeaders() });
             if (!isCurrent()) return;
             if (response.ok) {
@@ -13798,16 +14631,22 @@ async function fetchLyric(song, quality = null) {
         } catch (error) { if (!isCurrent()) return; console.warn('[Lyric] 本地同名 LRC 读取失败:', error); }
     }
 
-    // 如果还是没有必要的数据，检查是否为本地文件（可尝试读取内嵌歌词）
+    // 如果还是没有必要的数据，检查是否为本地文件（可尝试读取内嵌歌词，未命中再按开关兜底公开词库）
     if (!songmid || !source) {
-        // [新增] 本地未关联歌曲：优先尝试读取音频文件内嵌歌词
         if (song.isLocal && song._localFilename) {
             console.log('[Lyric] 本地未关联歌曲，尝试读取内嵌歌词:', song._localFilename);
-            await fetchEmbedLyricForLocalSong(song, false, isCurrent);
+            const embedOk = await fetchEmbedLyricForLocalSong(song, false, isCurrent);
+            if (!isCurrent() || embedOk) return;
+            if (settings.enablePublicLyricFallback !== false && song.name && song.name !== '未知歌曲') {
+                source = 'local';
+                songmid = String(song.id || song._localFilename);
+            } else {
+                return;
+            }
         } else {
             console.warn('[Lyric] 歌曲缺少必要的字段 songmid/songId 或 source:', song);
+            return;
         }
-        return;
     }
 
     // [Optimize] 如果歌曲未变化且已有歌词，跳过完整加载流程逻辑
@@ -13830,12 +14669,13 @@ async function fetchLyric(song, quality = null) {
     currentRawKlrc = '';
     lastLyricSongId = null;
 
-    const cacheKey = `lx_lyric_${source}_${songmid}`;
+    const activeScript = getActiveLyricScript();
+    const cacheKey = `lx_lyric_${source}_${songmid}${activeScript ? '_' + activeScript : ''}`;
     const headers = { ...getUserAuthHeaders() };
     // ===== 1. 优先读取服务器本地 LRC（独立于保存开关） =====
     if (settings.preferLocalLyrics !== false) {
         try {
-            const serverCacheUrl = `${API_BASE}/cache/lyric?source=${source}&songmid=${songmid}&songId=${encodeURIComponent(song.id || '')}&name=${encodeURIComponent(song.name || '')}&singer=${encodeURIComponent(song.singer || '')}`;
+            const serverCacheUrl = `${API_BASE}/cache/lyric?source=${source}&songmid=${songmid}&songId=${encodeURIComponent(song.id || '')}&name=${encodeURIComponent(song.name || '')}&singer=${encodeURIComponent(song.singer || '')}${activeScript ? '&lyricScript=' + activeScript : ''}`;
             const scRes = await fetch(serverCacheUrl, { headers });
             if (!isCurrent()) return;
             if (scRes.ok) {
@@ -13909,6 +14749,11 @@ async function fetchLyric(song, quality = null) {
         });
 
         params.set('preferLocal', settings.preferLocalLyrics !== false ? '1' : '0');
+        params.set('publicLyricFallback', settings.enablePublicLyricFallback !== false ? '1' : '0');
+        if (activeScript) params.set('lyricScript', activeScript);
+        if (song.albumName || song.album || meta.albumName) {
+            params.set('albumName', song.albumName || song.album || meta.albumName);
+        }
         const url = `${API_BASE}/lyric?${params.toString()}`;
         // [优化] 使用低优先级 fetch 获取歌词，避免阻塞主进程加载和 PWA 安装按钮出现
         const res = await fetch(url, { headers, priority: 'low' });
@@ -15215,9 +16060,7 @@ function renderLibraryArtists(list, isDislike = false) {
         div.innerHTML = `
             <div class="relative mb-2 md:mb-3">
                 <div class="w-[4.5rem] h-[4.5rem] sm:w-24 sm:h-24 md:w-32 md:h-32 rounded-full overflow-hidden shadow-md ring-2 ring-white/60 dark:ring-white/10">
-                    <img src="${singer.picUrl || '/music/assets/logo.svg'}"
-                         onerror="this.src='/music/assets/logo.svg'"
-                         class="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500">
+                    ${renderCoverImg({ src: singer.picUrl || '', title: singer.name || '歌手', width: 200, height: 200, compact: true, className: 'w-full h-full object-cover group-hover:scale-110 transition-transform duration-500' })}
                 </div>
                 <div class="lib-batch-check absolute inset-0 bg-black/40 hidden items-center justify-center rounded-full">
                     <i class="fas fa-check-circle text-white text-2xl"></i>
@@ -15232,6 +16075,10 @@ function renderLibraryArtists(list, isDislike = false) {
             <div class="mt-1">${getSourceTag ? getSourceTag(singer.source || 'wy') : (singer.source || 'wy').toUpperCase()}</div>`;
         grid.appendChild(div);
     });
+
+    if (window.ExtendedSearch?.enrichSingerCards) {
+        void window.ExtendedSearch.enrichSingerCards(list);
+    }
 }
 window.renderLibraryArtists = renderLibraryArtists;
 
@@ -15299,9 +16146,7 @@ function renderLibraryAlbums(list, isDislike = false) {
         };
         div.innerHTML = `
             <div class="aspect-square rounded-xl overflow-hidden shadow-md mb-2 md:mb-3 relative">
-                <img src="${item.picUrl || '/music/assets/logo.svg'}"
-                     onerror="this.src='/music/assets/logo.svg'"
-                     class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500">
+                ${renderCoverImg({ src: item.picUrl || '', title: item.name || '专辑', subtitle: item.artistName || item.singer || '', badge: '专辑', width: 240, height: 240, className: 'w-full h-full object-cover group-hover:scale-105 transition-transform duration-500' })}
                 <div class="lib-batch-check absolute inset-0 bg-black/40 hidden items-center justify-center rounded-xl">
                     <i class="fas fa-check-circle text-white text-3xl"></i>
                 </div>
@@ -15337,6 +16182,10 @@ function renderLibraryAlbums(list, isDislike = false) {
         });
         grid.appendChild(div);
     });
+
+    if (window.ExtendedSearch?.enrichSingerCards) {
+        void window.ExtendedSearch.enrichSingerCards(list);
+    }
 }
 window.renderLibraryAlbums = renderLibraryAlbums;
 
@@ -16011,6 +16860,9 @@ async function handleLocalLogin() {
             if (qishuiSection) {
                 qishuiSection.classList.remove('hidden');
                 loadQishuiProfile();
+            }
+            if (window.ExtendedSearch) {
+                void window.ExtendedSearch.refreshSources();
             }
 
             // Fetch List
@@ -17475,7 +18327,20 @@ async function toggleLove() {
         if (!(await requireAdminForOpenWrite('收藏歌曲到公开列表'))) return;
     }
 
-    const song = currentPlaylist[currentIndex];
+    let song = currentPlaylist[currentIndex];
+    if (window.ExtendedSearch?.isExtendedNonPlayable?.(song)) {
+        showInfo(`正在将《${song.name}》转换为国内可同步音源...`);
+        const converted = await window.ExtendedSearch.ensureDomesticForCollection(song);
+        if (!converted) {
+            showError('该曲目暂未在国内 5 大平台找到，洛雪同步歌单仅支持国内音源，无法直接加入喜欢。');
+            return;
+        }
+        currentPlaylist[currentIndex] = converted;
+        song = converted;
+    } else if ((song?.isLocal || song?._localLibraryItem) && !window.LocalMusicManager?.isPlaylistCollectable?.(song)) {
+        showError('本地歌曲未绑定国内平台 ID，无法直接加入洛雪同步喜欢列表，请先使用“手动关联”。');
+        return;
+    }
     const formattedSong = formatSongToLxMusicStandard(song);
     let targetId = formattedSong.id || song.id;
 
@@ -18434,10 +19299,10 @@ async function renderCustomSources() {
                     </button>
                     
                     <div class="flex items-center gap-1">
-                        ${source.enabled && source.status === 'failed' && canManageSource ? `
-                        <button ${isBatchContainer ? 'disabled' : `onclick="reloadSource('${source.id}')"`}
+                        ${source.enabled && canManageSource ? `
+                        <button ${isBatchContainer ? 'disabled' : `onclick="checkCustomSourcesUpdates('${encodeURIComponent(source.id)}', true)"`}
                                 class="p-1 md:p-1.5 ${isBatchContainer ? 'text-gray-300 dark:text-neutral-700 cursor-not-allowed' : 'text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/40'} rounded-lg transition-colors"
-                                title="${isBatchContainer ? '' : '尝试重新加载'}">
+                                title="${isBatchContainer ? '' : (source.status === 'failed' ? '尝试重新加载' : '检查更新 / 重新加载')}">
                             <i class="fas fa-sync-alt text-xs md:text-sm"></i>
                         </button>` : ''}
 
@@ -18531,6 +19396,86 @@ async function renderCustomSources() {
 
     if (typeof applyMarqueeChecks === 'function') {
         applyMarqueeChecks();
+    }
+}
+
+// 手动检查自定义源更新（重新加载已启用的脚本以触发更新检查/嗅探）
+async function checkCustomSourcesUpdates(targetSourceId = null, isEncoded = false) {
+    if (window._checkingCustomSourceUpdates) return;
+    window._checkingCustomSourceUpdates = true;
+
+    const sourceId = targetSourceId && isEncoded ? decodeURIComponent(targetSourceId) : targetSourceId;
+    const btnIds = ['btn-settings-source-check-updates', 'btn-modal-source-check-updates'];
+    const btns = btnIds.map(id => document.getElementById(id)).filter(Boolean);
+
+    btns.forEach(btn => {
+        btn.disabled = true;
+        btn.classList.add('opacity-70', 'cursor-wait');
+        const icon = btn.querySelector('i.fa-sync-alt');
+        if (icon) icon.classList.add('fa-spin');
+    });
+
+    try {
+        const username = currentListData?.username || 'default';
+        const headers = { 'Content-Type': 'application/json', ...getUserAuthHeaders() };
+        const adminPass = localStorage.getItem('lx_admin_password');
+        if (adminPass) headers['x-frontend-auth'] = adminPass;
+
+        showInfo(sourceId ? '正在检查该自定义源更新...' : '正在检查自定义源更新...');
+
+        const payload = sourceId ? { username, sourceId } : { username };
+        const response = await fetch('/api/custom-source/check-updates', {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify(payload)
+        });
+
+        if (response.status === 403) {
+            const data = await response.json().catch(() => ({}));
+            showError(data.error || '权限不足：检查公开自定义源更新需要管理员权限。');
+            const authorized = await handleAdminAuth('检查公开自定义源更新需要管理员权限');
+            if (authorized) {
+                window._checkingCustomSourceUpdates = false;
+                return await checkCustomSourcesUpdates(targetSourceId, isEncoded);
+            }
+            return;
+        }
+
+        const rawText = await response.text();
+        let result = {};
+        try {
+            result = rawText ? JSON.parse(rawText) : {};
+        } catch {
+            throw new Error(response.ok ? '服务器返回了非 JSON 响应' : `HTTP ${response.status} ${rawText || ''}`.trim());
+        }
+        if (!response.ok || !result.success) {
+            throw new Error(result.error || `HTTP ${response.status}`);
+        }
+
+        await renderCustomSources();
+        // 部分脚本在 inited 后异步发起 lx.request 检查更新，延迟补刷一次列表
+        setTimeout(() => {
+            renderCustomSources();
+        }, 1200);
+
+        if (result.checkedCount === 0) {
+            showInfo('没有可检查的已启用自定义源');
+        } else if (result.updates && result.updates.length > 0) {
+            showSuccess(`检查完成，发现 ${result.updates.length} 个自定义源有更新`);
+        } else {
+            showSuccess(`已检查 ${result.checkedCount} 个自定义源，暂未发现新版本`);
+        }
+    } catch (error) {
+        console.error('Check custom sources updates failed:', error);
+        showError(`检查更新失败: ${error.message}`);
+    } finally {
+        window._checkingCustomSourceUpdates = false;
+        btns.forEach(btn => {
+            btn.disabled = false;
+            btn.classList.remove('opacity-70', 'cursor-wait');
+            const icon = btn.querySelector('i.fa-sync-alt');
+            if (icon) icon.classList.remove('fa-spin');
+        });
     }
 }
 
@@ -19177,17 +20122,50 @@ async function openPlaylistAddModal(batchSongs = null) {
         return !window.LocalMusicManager?.isPlaylistCollectable(song);
     };
 
+    // 扩展搜索源歌曲不能直接写入洛雪同步歌单，必须先转换为国内 5 大可同步音源。
+    const resolveForCollection = async (song) => {
+        if (!song) return null;
+        if (window.ExtendedSearch?.isExtendedNonPlayable?.(song)) {
+            return await window.ExtendedSearch.ensureDomesticForCollection(song);
+        }
+        if (isUnboundLocalSong(song)) return null;
+        return song;
+    };
+
     if (Array.isArray(batchSongs)) {
-        const collectableSongs = batchSongs.filter(song => !isUnboundLocalSong(song));
-        const unavailableCount = batchSongs.length - collectableSongs.length;
+        const hasExtended = batchSongs.some(s => window.ExtendedSearch?.isExtendedNonPlayable?.(s));
+        if (hasExtended) {
+            showInfo('正在将扩展源歌曲转换为国内可同步音源...');
+        }
+        const collectableSongs = [];
+        let extendedUnmatched = 0;
+        let unboundLocalCount = 0;
+        for (const item of batchSongs) {
+            if (window.ExtendedSearch?.isExtendedNonPlayable?.(item)) {
+                const converted = await resolveForCollection(item);
+                if (converted) collectableSongs.push(converted);
+                else extendedUnmatched++;
+            } else if (isUnboundLocalSong(item)) {
+                unboundLocalCount++;
+            } else if (item) {
+                collectableSongs.push(item);
+            }
+        }
         if (collectableSongs.length === 0) {
-            showError('歌曲不在曲库中，无法收藏到歌单。请先使用“手动关联”绑定平台歌曲 ID。');
+            if (extendedUnmatched > 0) {
+                showError('扩展源歌曲暂未在国内 5 大平台找到，洛雪同步歌单仅支持国内音源，无法直接收藏。');
+            } else {
+                showError('歌曲不在曲库中，无法收藏到歌单。请先使用“手动关联”绑定平台歌曲 ID。');
+            }
             window.batchCollectSongs = null;
             window.playlistAddTargetSong = null;
             return;
         }
-        if (unavailableCount > 0) {
-            showInfo(`已跳过 ${unavailableCount} 首未绑定平台 ID 的歌曲；歌曲不在曲库中，无法收藏到歌单。`);
+        if (extendedUnmatched > 0 || unboundLocalCount > 0) {
+            const parts = [];
+            if (extendedUnmatched > 0) parts.push(`${extendedUnmatched} 首未匹配国内音源的扩展源歌曲`);
+            if (unboundLocalCount > 0) parts.push(`${unboundLocalCount} 首未绑定平台 ID 的本地歌曲`);
+            showInfo(`已跳过 ${parts.join('、')}（洛雪同步歌单仅支持国内 5 大音源）。`);
         }
         if (collectableSongs.length === 1) {
             window.batchCollectSongs = null;
@@ -19199,7 +20177,15 @@ async function openPlaylistAddModal(batchSongs = null) {
     } else {
         window.batchCollectSongs = null;
         window.playlistAddTargetSong = null;
-        if (isUnboundLocalSong(currentPlayingSong)) {
+        if (window.ExtendedSearch?.isExtendedNonPlayable?.(currentPlayingSong)) {
+            showInfo(`正在将《${currentPlayingSong.name}》转换为国内可同步音源...`);
+            const converted = await resolveForCollection(currentPlayingSong);
+            if (!converted) {
+                showError('该曲目暂未在国内 5 大平台找到，洛雪同步歌单仅支持国内音源，无法直接收藏。');
+                return;
+            }
+            window.playlistAddTargetSong = converted;
+        } else if (isUnboundLocalSong(currentPlayingSong)) {
             showError('歌曲不在曲库中，无法收藏到歌单。请先使用“手动关联”绑定平台歌曲 ID。');
             return;
         }
@@ -19728,7 +20714,19 @@ async function fetchComments() {
 
     } catch (e) {
         console.error('Fetch comments failed:', e);
-        if (list) list.innerHTML = `<div class="text-center py-10 text-red-400 font-bold">加载失败: ${e.message}</div>`;
+        const reason = typeof window.formatErrorReason === 'function'
+            ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+            : (e.message || '请检查网络连接或稍后重试');
+        if (list) {
+            list.innerHTML = typeof window.renderErrorState === 'function'
+                ? window.renderErrorState({
+                    title: '获取评论失败',
+                    subtitle: reason,
+                    retryOnClick: 'fetchComments()',
+                    wrapperClass: 'py-10 px-4'
+                })
+                : `<div class="text-center py-10 text-red-400 font-bold">加载失败: ${escapeHtmlText(reason)}</div>`;
+        }
     } finally {
         if (loader) loader.classList.add('hidden');
         isCommentLoading = false;
@@ -22093,7 +23091,17 @@ async function handleRefreshTokenLogs() {
         }
     } catch (e) {
         console.error('[TokenLog] Error:', e);
-        list.innerHTML = `<div class="py-12 text-center text-red-500 italic opacity-50">拉取日志失败: ${e.message}</div>`;
+        const reason = typeof window.formatErrorReason === 'function'
+            ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+            : (e.message || '请检查网络连接或稍后重试');
+        list.innerHTML = typeof window.renderErrorState === 'function'
+            ? window.renderErrorState({
+                title: '拉取日志失败',
+                subtitle: reason,
+                retryOnClick: 'handleRefreshTokenLogs()',
+                wrapperClass: 'py-10 px-4'
+            })
+            : `<div class="py-12 text-center text-red-500 italic opacity-50">拉取日志失败: ${escapeHtmlText(reason)}</div>`;
     } finally {
         if (refreshBtn) {
             setTimeout(() => {
@@ -22577,6 +23585,7 @@ window.CustomSelectManager = {
         if (select.classList.contains('py-2')) { trigger.style.paddingTop = '0.5rem'; trigger.style.paddingBottom = '0.5rem'; }
         if (select.classList.contains('rounded-xl')) trigger.style.borderRadius = '0.75rem';
         if (select.classList.contains('text-sm')) trigger.style.fontSize = '0.875rem';
+        if (select.classList.contains('text-xs')) trigger.style.fontSize = '0.75rem';
         if (select.classList.contains('font-medium')) trigger.style.fontWeight = '500';
 
         const text = document.createElement('span');
@@ -22596,6 +23605,7 @@ window.CustomSelectManager = {
 
         trigger.onclick = (e) => {
             e.stopPropagation();
+            if (select.disabled) return;
             const isActive = wrapper.classList.contains('active');
             if (isActive) {
                 this.closeAll();
@@ -22701,6 +23711,8 @@ window.CustomSelectManager = {
         if (!wrapper || !wrapper.classList.contains('cs-wrapper')) return;
 
         const textEl = wrapper.querySelector('.cs-trigger-text');
+        wrapper.classList.toggle('opacity-50', !!select.disabled);
+        wrapper.classList.toggle('pointer-events-none', !!select.disabled);
         const selectedOpt = select.options[select.selectedIndex];
         if (selectedOpt) {
             textEl.innerText = selectedOpt.text;
@@ -22710,7 +23722,9 @@ window.CustomSelectManager = {
     updateHighlight(select, wrapper) {
         const val = select.value;
         let isDefault = false;
-        if (select.id && typeof SETTINGS_UI_MAP !== 'undefined' && typeof DEFAULT_SETTINGS !== 'undefined') {
+        if (select.id === 'al-concurrency') {
+            isDefault = (String(val) === '2');
+        } else if (select.id && typeof SETTINGS_UI_MAP !== 'undefined' && typeof DEFAULT_SETTINGS !== 'undefined') {
             const key = Object.keys(SETTINGS_UI_MAP).find(k => SETTINGS_UI_MAP[k].id === select.id);
             if (key && DEFAULT_SETTINGS[key] !== undefined) {
                 isDefault = (String(val) === String(DEFAULT_SETTINGS[key]));

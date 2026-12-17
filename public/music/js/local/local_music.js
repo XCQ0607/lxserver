@@ -1768,7 +1768,7 @@ window.LocalMusicManager = {
         const songInfo = item?.songInfo || {};
         const meta = songInfo.meta || item?.meta || {};
         const source = String(songInfo.source || item?.source || meta.source || '').trim().toLowerCase();
-        if (!source || source === 'unknown' || source === 'local' || source === 'temp') return null;
+        if (!new Set(['tx', 'wy', 'kg', 'kw', 'mg']).has(source)) return null;
 
         const prefix = `${source}_`;
         const candidates = [
@@ -2358,6 +2358,32 @@ window.LocalMusicManager = {
             input.value = defaultSearch.trim();
         }
 
+        // 同步手动关联平台下拉框中的已启用扩展源
+        const sourceSelect = document.getElementById('manual-index-source-select');
+        if (sourceSelect) {
+            const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
+            if (oldGroup) oldGroup.remove();
+            const ext = window.ExtendedSearch;
+            const s = window.settings || {};
+            if (ext && s.enableExtendedSearch !== false) {
+                const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
+                const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
+                const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
+                if (items.length) {
+                    const group = document.createElement('optgroup');
+                    group.label = '扩展搜索源';
+                    group.dataset.extendedSources = '1';
+                    for (const it of items) {
+                        const opt = document.createElement('option');
+                        opt.value = it.id;
+                        opt.textContent = it.name || it.id;
+                        group.appendChild(opt);
+                    }
+                    sourceSelect.appendChild(group);
+                }
+            }
+        }
+
         if (modal) {
             console.log('[ManualIndex] Modifying modal styles for visibility');
             // 确保移除所有可能导致残留隐藏的属性
@@ -2407,7 +2433,33 @@ window.LocalMusicManager = {
             content.classList.remove('scale-100', 'opacity-100');
         }
         setTimeout(() => {
-            if (modal) {
+            // 同步手动关联平台下拉框中的已启用扩展源
+        const sourceSelect = document.getElementById('manual-index-source-select');
+        if (sourceSelect) {
+            const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
+            if (oldGroup) oldGroup.remove();
+            const ext = window.ExtendedSearch;
+            const s = window.settings || {};
+            if (ext && s.enableExtendedSearch !== false) {
+                const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
+                const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
+                const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
+                if (items.length) {
+                    const group = document.createElement('optgroup');
+                    group.label = '扩展搜索源';
+                    group.dataset.extendedSources = '1';
+                    for (const it of items) {
+                        const opt = document.createElement('option');
+                        opt.value = it.id;
+                        opt.textContent = it.name || it.id;
+                        group.appendChild(opt);
+                    }
+                    sourceSelect.appendChild(group);
+                }
+            }
+        }
+
+        if (modal) {
                 modal.classList.add('hidden');
                 modal.style.display = 'none';
             }
@@ -2564,7 +2616,17 @@ window.LocalMusicManager = {
         } catch (e) {
             console.error('[ManualIndex] Search failed:', e);
             if (page === 1 && container) {
-                container.innerHTML = `<div class="text-center py-20 text-red-500 font-bold">搜索失败: ${e.message}</div>`;
+                const reason = typeof window.formatErrorReason === 'function'
+                    ? window.formatErrorReason(e, '请检查网络连接或尝试切换其他音源')
+                    : (e.message || '请检查网络连接或尝试切换其他音源');
+                container.innerHTML = typeof window.renderErrorState === 'function'
+                    ? window.renderErrorState({
+                        title: '搜索失败',
+                        subtitle: reason,
+                        retryOnClick: 'window.LocalMusicManager?.searchManualIndex?.(1)',
+                        wrapperClass: 'py-12 px-4'
+                    })
+                    : `<div class="text-center py-20 text-red-500 font-bold">搜索失败: ${reason}</div>`;
             }
         } finally {
             this.isManualSearching = false;
@@ -2775,7 +2837,10 @@ window.LocalMusicManager = {
 
     async searchSingleSource(text, source) {
         try {
-            const res = await fetch(`/api/music/search?name=${encodeURIComponent(text)}&source=${source}&page=1&limit=10`, {
+            const extra = source === 'apple'
+                ? `&appleCountry=${encodeURIComponent(window.settings?.appleSearchCountry || 'us')}`
+                : '';
+            const res = await fetch(`/api/music/search?name=${encodeURIComponent(text)}&source=${source}&page=1&limit=10${extra}`, {
                 headers: window.getUserAuthHeaders ? window.getUserAuthHeaders() : {}
             });
             const result = await res.json();
@@ -3700,6 +3765,32 @@ window.LocalMusicManager = {
 
     closeRemasterModal() {
         const modal = document.getElementById('lm-remaster-modal');
+        // 同步手动关联平台下拉框中的已启用扩展源
+        const sourceSelect = document.getElementById('manual-index-source-select');
+        if (sourceSelect) {
+            const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
+            if (oldGroup) oldGroup.remove();
+            const ext = window.ExtendedSearch;
+            const s = window.settings || {};
+            if (ext && s.enableExtendedSearch !== false) {
+                const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
+                const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
+                const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
+                if (items.length) {
+                    const group = document.createElement('optgroup');
+                    group.label = '扩展搜索源';
+                    group.dataset.extendedSources = '1';
+                    for (const it of items) {
+                        const opt = document.createElement('option');
+                        opt.value = it.id;
+                        opt.textContent = it.name || it.id;
+                        group.appendChild(opt);
+                    }
+                    sourceSelect.appendChild(group);
+                }
+            }
+        }
+
         if (modal) {
             modal.classList.add('hidden');
             modal.classList.remove('flex');

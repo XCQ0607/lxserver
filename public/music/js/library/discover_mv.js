@@ -462,10 +462,29 @@ window.DiscoverMvModule = (function () {
                     container.innerHTML = '<div class="w-full h-full flex items-center justify-center text-white/60 text-xs">暂无可用 MV 播放源</div>';
                     window.showInfo?.('该 MV 暂无直链，可点击「搜原曲」收听音频');
                 }
-            } catch (_) {
+            } catch (err) {
                 const modal = document.getElementById('discover-mv-modal');
                 if (seq !== mvLoadSeq || !modal || modal.classList.contains('hidden')) return;
-                container.innerHTML = '<div class="w-full h-full flex items-center justify-center text-white/60 text-xs">加载 MV 失败</div>';
+                const reason = typeof window.formatErrorReason === 'function'
+                    ? window.formatErrorReason(err, '请检查网络连接或稍后重试')
+                    : '请检查网络连接或稍后重试';
+                if (typeof window.renderErrorState === 'function') {
+                    container.innerHTML = window.renderErrorState({
+                        title: '加载 MV 失败',
+                        subtitle: reason,
+                        retryAttr: 'data-mv-retry="1"',
+                        wrapperClass: 'w-full h-full py-6 px-4 text-white/80'
+                    });
+                    const retryBtn = container.querySelector('[data-mv-retry]');
+                    if (retryBtn) {
+                        retryBtn.onclick = () => {
+                            const nextSeq = ++mvLoadSeq;
+                            void loadAndPlayMvById(id, source, titleText, nextSeq);
+                        };
+                    }
+                } else {
+                    container.innerHTML = '<div class="w-full h-full flex items-center justify-center text-white/60 text-xs">加载 MV 失败</div>';
+                }
                 window.showError?.('加载 MV 失败');
             }
         }
@@ -571,9 +590,27 @@ window.DiscoverMvModule = (function () {
                     void loadAndPlayMvById(chosen.id, chosen.source || source, chosen.name || name, nextSeq);
                 };
                 playVariant(0);
-            } catch (_) {
+            } catch (err) {
                 if (seq !== mvLoadSeq || modal.classList.contains('hidden')) return;
-                container.innerHTML = '<div class="w-full h-full flex items-center justify-center text-white/60 text-xs">获取 MV 列表失败</div>';
+                const reason = typeof window.formatErrorReason === 'function'
+                    ? window.formatErrorReason(err, '请检查网络连接或稍后重试')
+                    : '请检查网络连接或稍后重试';
+                if (typeof window.renderErrorState === 'function') {
+                    container.innerHTML = window.renderErrorState({
+                        title: '获取 MV 列表失败',
+                        subtitle: reason,
+                        retryAttr: 'data-mv-list-retry="1"',
+                        wrapperClass: 'w-full h-full py-6 px-4 text-white/80'
+                    });
+                    const retryBtn = container.querySelector('[data-mv-list-retry]');
+                    if (retryBtn) {
+                        retryBtn.onclick = () => {
+                            void openSongMv(songInfo);
+                        };
+                    }
+                } else {
+                    container.innerHTML = '<div class="w-full h-full flex items-center justify-center text-white/60 text-xs">获取 MV 列表失败</div>';
+                }
                 window.showError?.('获取 MV 列表失败');
             }
         }

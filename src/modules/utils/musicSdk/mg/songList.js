@@ -130,7 +130,11 @@ export default {
     return Promise.reject(new Error('link get failed'))
   },
 
-  getListDetail(id, page, retryNum = 0) { // 获取歌曲列表内的音乐
+  getListDetail(id, page, retryNumOrOpts = 0) { // 获取歌曲列表内的音乐
+    const isOpts = retryNumOrOpts && typeof retryNumOrOpts === 'object'
+    const retryNum = isOpts ? (retryNumOrOpts.tryNum || 0) : (retryNumOrOpts || 0)
+    const onProgress = isOpts ? retryNumOrOpts.onProgress : undefined
+    onProgress?.({ type: 'stage', stage: 'fetching_songs', message: '正在拉取咪咕音乐歌单...' })
     // https://h5.nf.migu.cn/app/v4/p/share/playlist/index.html?id=184187437&channel=0146921
     // http://c.migu.cn/00bTY6?ifrom=babddaadfde4ebeda289d671ab62f236
     // https://music.migu.cn/v5/#/playlist?playlistId=221573417

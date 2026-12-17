@@ -306,6 +306,84 @@ window.SongListManager = (function () {
         }
     }
 
+    let activeDetailEventSource = null;
+    let activeDetailElapsedTimer = null;
+    let detailLoadStartTime = 0;
+
+    function cleanupDetailStream() {
+        if (activeDetailEventSource) {
+            try { activeDetailEventSource.close(); } catch {}
+            activeDetailEventSource = null;
+        }
+        if (activeDetailElapsedTimer) {
+            clearInterval(activeDetailElapsedTimer);
+            activeDetailElapsedTimer = null;
+        }
+    }
+
+    function showDetailProgress(text, percent = null) {
+        const wrap = document.getElementById('sl-detail-progress-wrap');
+        if (!wrap) return;
+        wrap.classList.remove('hidden');
+        const textEl = document.getElementById('sl-detail-progress-text');
+        const pctEl = document.getElementById('sl-detail-progress-percent');
+        const barEl = document.getElementById('sl-detail-progress-bar');
+        const iconEl = document.getElementById('sl-detail-progress-icon');
+        if (textEl && text) textEl.textContent = text;
+        if (iconEl) iconEl.className = 'fas fa-circle-notch fa-spin text-emerald-500 flex-shrink-0';
+        if (typeof percent === 'number' && Number.isFinite(percent)) {
+            const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+            if (pctEl) pctEl.textContent = `${clamped}%`;
+            if (barEl) barEl.style.width = `${Math.max(4, clamped)}%`;
+        } else {
+            if (pctEl) pctEl.textContent = '解析中';
+            if (barEl && (!barEl.style.width || barEl.style.width === '0%')) {
+                barEl.style.width = '12%';
+            }
+        }
+        if (!activeDetailElapsedTimer) {
+            detailLoadStartTime = Date.now();
+            const elapsedEl = document.getElementById('sl-detail-progress-elapsed');
+            if (elapsedEl) elapsedEl.textContent = '0.0s';
+            activeDetailElapsedTimer = setInterval(() => {
+                const el = document.getElementById('sl-detail-progress-elapsed');
+                if (el) {
+                    el.textContent = `${((Date.now() - detailLoadStartTime) / 1000).toFixed(1)}s`;
+                }
+            }, 100);
+        }
+    }
+
+    function hideDetailProgress() {
+        if (activeDetailElapsedTimer) {
+            clearInterval(activeDetailElapsedTimer);
+            activeDetailElapsedTimer = null;
+        }
+        const wrap = document.getElementById('sl-detail-progress-wrap');
+        if (wrap) wrap.classList.add('hidden');
+    }
+
+    function normalizeSongListItems(items) {
+        return (items || []).map((song, idx) => {
+            if (!song.id || song.id === 'undefined') {
+                song.id = song.songmid || song.songId || song.hash || song.copyrightId || song.mid || song.mediaMid || `sl_${detailState.id}_${idx}`;
+            }
+            return song;
+        });
+    }
+
+    function renderDetailErrorState(listContainer, message) {
+        if (!listContainer) return;
+        listContainer.innerHTML = typeof window.renderErrorState === 'function'
+            ? window.renderErrorState({
+                title: '获取歌单详情失败',
+                subtitle: message || '请检查网络连接或稍后重试',
+                retryOnClick: 'window.SongListManager.retryDetail()',
+                wrapperClass: 'py-16'
+            })
+            : `<div class="text-center text-red-500 p-10">加载失败: ${escapeHtml(message || '未知错误')}</div>`;
+    }
+
     async function loadDetail(id, source, page = 1) {
         detailState.id = id;
         detailState.source = source;
@@ -315,6 +393,7 @@ window.SongListManager = (function () {
         const listContainer = document.getElementById('sl-detail-list');
 
         if (page === 1) {
+            cleanupDetailStream();
             detailView.classList.remove('hidden');
             setTimeout(() => detailView.classList.remove('translate-x-full'), 10);
             listContainer.innerHTML = '<div class="flex items-center justify-center py-20"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i></div>';
@@ -322,6 +401,7 @@ window.SongListManager = (function () {
             // Clear old data to prevent flickering
             detailState.info = null;
             detailState.list = [];
+            detailState.total = 0;
             const nameEl = document.getElementById('sl-detail-name');
             if (nameEl) nameEl.innerText = '正在加载...';
             const titleEl = document.getElementById('sl-detail-title');
@@ -347,59 +427,167 @@ window.SongListManager = (function () {
             // Reset header collapse state & bind scroll listener
             expandSongListDetailHeader('instant');
             initSongListScrollListener();
-
+            showDetailProgress('正在连接平台解析歌单...', null);
         }
 
+        const fallbackFetchDetail = async () => {
+            try {
+                const url = `${API_BASE}/songList/detail?source=${source}&id=${encodeURIComponent(id)}&page=${page}`;
+                const res = await fetch(url);
+                const data = await res.json();
 
-        try {
-            const url = `${API_BASE}/songList/detail?source=${source}&id=${encodeURIComponent(id)}&page=${page}`;
-            const res = await fetch(url);
-            const data = await res.json();
+                detailState.info = data.info;
+                const normalizedList = normalizeSongListItems(data.list);
 
-            detailState.info = data.info;
-
-            // Normalize IDs to ensure batch operations work correctly
-            const normalizedList = (data.list || []).map((song, idx) => {
-                if (!song.id || song.id === 'undefined') {
-                    song.id = song.songmid || song.songId || song.hash || song.copyrightId || song.mid || song.mediaMid || `sl_${detailState.id}_${idx}`;
+                if (page === 1) {
+                    detailState.list = normalizedList;
+                } else {
+                    detailState.list = [...detailState.list, ...normalizedList];
                 }
-                return song;
+                detailState.total = data.total;
+                window.viewingPlaylist = detailState.list;
+
+                if (page === 1) {
+                    window.ListSearch.init('songlist', {
+                        renderCallback: () => window.SongListManager.renderDetail(),
+                        getList: () => detailState.list
+                    });
+                } else if (window.ListSearch && window.ListSearch.state.active && window.ListSearch.state.id === 'songlist') {
+                    window.ListSearch.handleSearch();
+                    hideDetailProgress();
+                    return;
+                }
+
+                renderDetail();
+                hideDetailProgress();
+            } catch (e) {
+                console.error('[SongList] Load detail failed:', e);
+                hideDetailProgress();
+                if (page === 1) {
+                    renderDetailErrorState(listContainer, e.message);
+                }
+            }
+        };
+
+        if (page === 1 && typeof window.EventSource === 'function') {
+            const streamUrl = `${API_BASE}/songList/detail/stream?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}&page=${page}`;
+            let receivedAnyEvent = false;
+            let receivedChunks = false;
+            let finished = false;
+            const es = new EventSource(streamUrl);
+            activeDetailEventSource = es;
+
+            const isStale = () => activeDetailEventSource !== es || detailState.id !== id || detailState.source !== source;
+
+            es.addEventListener('stage', (e) => {
+                if (isStale()) return;
+                receivedAnyEvent = true;
+                try {
+                    const payload = JSON.parse(e.data);
+                    showDetailProgress(payload.message || '正在处理...', null);
+                } catch {}
             });
 
-            if (page === 1) {
-                detailState.list = normalizedList;
-            } else {
-                detailState.list = [...detailState.list, ...normalizedList];
-            }
-            detailState.total = data.total;
-            window.viewingPlaylist = detailState.list; // Sync with global
+            es.addEventListener('meta', (e) => {
+                if (isStale()) return;
+                receivedAnyEvent = true;
+                try {
+                    const payload = JSON.parse(e.data);
+                    if (payload.info) {
+                        detailState.info = payload.info;
+                        detailState.total = payload.total || detailState.total;
+                        renderDetailHeaderInfo(payload.info, payload.total);
+                    }
+                } catch {}
+            });
 
-            // Initialize Unified Search for this context only on first load
-            if (page === 1) {
-                window.ListSearch.init('songlist', {
-                    renderCallback: () => window.SongListManager.renderDetail(),
-                    getList: () => detailState.list
-                });
-            } else if (window.ListSearch && window.ListSearch.state.active && window.ListSearch.state.id === 'songlist') {
-                // If appending more songs while filtering, refresh results
-                window.ListSearch.handleSearch();
-                return; // handleSearch already calls renderDetail
-            }
+            es.addEventListener('progress', (e) => {
+                if (isStale()) return;
+                receivedAnyEvent = true;
+                try {
+                    const payload = JSON.parse(e.data);
+                    showDetailProgress(payload.message || '正在加载...', payload.percent);
+                } catch {}
+            });
 
-            renderDetail();
-        } catch (e) {
-            console.error('[SongList] Load detail failed:', e);
-            if (page === 1) {
-                listContainer.innerHTML = typeof window.renderErrorState === 'function'
-                    ? window.renderErrorState({
-                        title: '获取歌单详情失败',
-                        subtitle: '请检查网络连接或稍后重试',
-                        retryOnClick: 'window.SongListManager.retryDetail()',
-                        wrapperClass: 'py-16'
-                    })
-                    : `<div class="text-center text-red-500 p-10">加载失败: ${escapeHtml(e.message)}</div>`;
-            }
+            es.addEventListener('chunk', (e) => {
+                if (isStale()) return;
+                receivedAnyEvent = true;
+                try {
+                    const payload = JSON.parse(e.data);
+                    const chunkItems = normalizeSongListItems(payload.list);
+                    if (!chunkItems.length) return;
+                    const startIndex = detailState.list.length;
+                    detailState.list = detailState.list.concat(chunkItems);
+                    window.viewingPlaylist = detailState.list;
+                    if (!receivedChunks) {
+                        receivedChunks = true;
+                        listContainer.innerHTML = '';
+                    }
+                    appendDetailChunk(chunkItems, startIndex);
+                } catch (err) {
+                    console.warn('[SongList] Chunk parse error:', err);
+                }
+            });
+
+            es.addEventListener('done', (e) => {
+                if (isStale()) return;
+                receivedAnyEvent = true;
+                finished = true;
+                cleanupDetailStream();
+                try {
+                    const data = JSON.parse(e.data);
+                    detailState.info = data.info || detailState.info;
+                    detailState.total = data.total ?? detailState.total ?? (data.list ? data.list.length : detailState.list.length);
+                    if (!receivedChunks) {
+                        detailState.list = normalizeSongListItems(data.list);
+                        window.viewingPlaylist = detailState.list;
+                        window.ListSearch.init('songlist', {
+                            renderCallback: () => window.SongListManager.renderDetail(),
+                            getList: () => detailState.list
+                        });
+                        renderDetail();
+                    } else {
+                        if (Array.isArray(data.list) && data.list.length > detailState.list.length) {
+                            detailState.list = normalizeSongListItems(data.list);
+                            window.viewingPlaylist = detailState.list;
+                            renderDetail();
+                        } else if (detailState.info) {
+                            renderDetailHeaderInfo(detailState.info, detailState.total);
+                        }
+                        window.ListSearch.init('songlist', {
+                            renderCallback: () => window.SongListManager.renderDetail(),
+                            getList: () => detailState.list
+                        });
+                    }
+                } catch (err) {
+                    console.error('[SongList] Done parse error:', err);
+                }
+                hideDetailProgress();
+            });
+
+            es.addEventListener('error', (e) => {
+                if (isStale() || finished) return;
+                cleanupDetailStream();
+                let errMsg = '';
+                if (e && e.data) {
+                    try { errMsg = JSON.parse(e.data).error || ''; } catch {}
+                }
+                if (!receivedAnyEvent && !errMsg) {
+                    fallbackFetchDetail();
+                    return;
+                }
+                hideDetailProgress();
+                if (detailState.list.length > 0) {
+                    if (window.showToast) window.showToast('warning', errMsg || '部分歌曲加载中断，已显示已获取的歌曲');
+                } else {
+                    renderDetailErrorState(listContainer, errMsg || '请检查网络连接或稍后重试');
+                }
+            });
+            return;
         }
+
+        await fallbackFetchDetail();
     }
 
     // --- Rendering ---
@@ -667,15 +855,8 @@ window.SongListManager = (function () {
         `).join('');
     }
 
-    function renderDetail() {
-        const info = detailState.info;
+    function renderDetailHeaderInfo(info, totalOverride) {
         if (!info) return;
-
-        const listContainer = document.getElementById('sl-detail-list');
-
-        // Sync with global viewingPlaylist
-        window.viewingPlaylist = detailState.list;
-
         const nameEl = document.getElementById('sl-detail-name');
         if (nameEl) {
             nameEl.innerHTML = window.createMarqueeHtml ? window.createMarqueeHtml(info.name) : info.name;
@@ -715,7 +896,7 @@ window.SongListManager = (function () {
 
         // Render stats (time, song count, play count)
         const statsHtml = [];
-        const totalSongs = detailState.total || info.total || detailState.list.length;
+        const totalSongs = totalOverride || detailState.total || info.total || detailState.list.length;
         statsHtml.push(`<span class="px-2 py-0.5 rounded-md bg-gray-500/10 border t-border-main"><i class="fas fa-music text-[10px] mr-1 text-emerald-500"></i>${totalSongs} 首歌曲</span>`);
 
         if (info.play_count || info.playCount) {
@@ -760,70 +941,17 @@ window.SongListManager = (function () {
 
         // Update favorite buttons
         updateSongListFavButtons(isSongListFavorited(detailState.id, detailState.source));
+    }
 
-        // --- Unified Search & Filtering Logic ---
-        const displayList = window.ListSearch.getDisplayList(detailState.list);
+    function buildNormalSongRowHtml(song, index, { isSelected = false, isMatched = false, isCurrentMatch = false } = {}) {
+        const isDisliked = Boolean(window.DislikeManager && window.DislikeManager.isDisliked(song));
+        let rowClass = 'flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer border border-transparent ';
+        if (isDisliked) rowClass += 'opacity-40 grayscale hover:opacity-80 transition-opacity ';
+        if (isCurrentMatch) rowClass += 'search-current ';
+        else if (isMatched) rowClass += 'search-match ';
+        if (isSelected) rowClass += 'row-selected ring-1 ring-emerald-500/30 ';
 
-        listContainer.innerHTML = displayList.map((obj, displayIdx) => {
-            const song = obj.item;
-            const index = obj.originalIndex;
-            const isSelected = window.selectedItems.has(String(song.id));
-            const isMatched = window.ListSearch.isMatched(index);
-            const isCurrentMatch = window.ListSearch.isCurrentMatch(index);
-            const isDisliked = Boolean(window.DislikeManager && window.DislikeManager.isDisliked(song));
-
-            // --- Sort mode row ---
-            if (sortMode) {
-                return `
-                <div class="sort-row grid grid-cols-12 gap-2 md:gap-4 px-3 py-2 rounded-xl hover:t-bg-panel group transition-colors items-center border border-transparent hover:border-violet-200 dark:hover:border-violet-800 bg-white/50 dark:bg-white/5 cursor-grab active:cursor-grabbing active:shadow-lg active:scale-[1.01] active:border-violet-400"
-                     data-song-id="${String(song.id)}" data-sort-index="${index}">
-                    <!-- Drag handle + position input -->
-                    <div class="col-span-1 sm:col-span-1 text-center flex items-center justify-center gap-1">
-                        <span class="sort-handle text-gray-300 hover:text-violet-400 transition-colors cursor-grab active:cursor-grabbing text-base px-0.5" title="拖动调整序号">
-                            <i class="fas fa-grip-vertical"></i>
-                        </span>
-                        <input type="number" min="1" max="${sortWorkList.length}" value="${displayIdx + 1}"
-                            class="sort-pos-input w-10 text-center text-xs font-mono border border-violet-200 dark:border-violet-700 rounded-lg py-0.5 focus:outline-none focus:ring-1 focus:ring-violet-400 t-bg-panel t-text-main"
-                            title="输入目标序号"
-                            data-song-id="${String(song.id)}"
-                            onkeydown="if(event.key==='Enter'){window.SongListManager.moveSongToPosition(this, this.value);this.blur();}"
-                            onblur="window.SongListManager.moveSongToPosition(this, this.value)"
-                            onclick="event.stopPropagation()"
-                            onfocus="this.select()">
-                    </div>
-                    <!-- Title & Info -->
-                    <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-5 flex items-center gap-3 min-w-0 pr-2">
-                        <div class="w-8 h-8 flex-shrink-0 rounded-lg overflow-hidden shadow-sm border t-border-main">
-                            ${window.CoverPlaceholder?.renderImg
-                                ? window.CoverPlaceholder.renderImg({ src: window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || ''), title: song.name, width: 100, height: 100, compact: true, className: 'w-full h-full object-cover' })
-                                : `<img src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}" class="w-full h-full object-cover dynamic-logo" onerror="this.src='/music/assets/logo.svg'">`}
-                        </div>
-                        <div class="min-w-0 flex-1">
-                            <div class="font-bold text-sm t-text-main truncate">${song.name}</div>
-                            <div class="text-[10px] t-text-muted truncate">${song.singer || ''}</div>
-                        </div>
-                    </div>
-                    <!-- Artist -->
-                    <div class="hidden sm:flex sm:col-span-3 md:col-span-3 lg:col-span-2 items-center text-xs t-text-muted overflow-hidden min-w-0">
-                        <span class="truncate">${song.singer || ''}</span>
-                    </div>
-                    <!-- Duration -->
-                    <div class="hidden md:flex md:col-span-2 lg:col-span-1 items-center justify-center text-xs font-mono t-text-muted min-w-0 text-center">
-                        ${song.interval || '--:--'}
-                    </div>
-                    <!-- Spacer -->
-                    <div class="col-span-4 sm:col-span-1 md:col-span-2 lg:col-span-3"></div>
-                </div>
-                `;
-            }
-
-            let rowClass = 'flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer border border-transparent ';
-            if (isDisliked) rowClass += 'opacity-40 grayscale hover:opacity-80 transition-opacity ';
-            if (isCurrentMatch) rowClass += 'search-current ';
-            else if (isMatched) rowClass += 'search-match ';
-            if (isSelected) rowClass += 'row-selected ring-1 ring-emerald-500/30 ';
-
-            return `
+        return `
             <div id="sl-row-${index}" class="${rowClass}" data-song-id="${String(song.id)}"
                  onclick="window.SongListManager.handleRowClick(${index})">
                 <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center text-gray-400 font-mono text-[11px] sm:text-xs flex items-center justify-center">
@@ -901,21 +1029,17 @@ window.SongListManager = (function () {
                     </button>
                 </div>
             </div>
-        `}).join('');
+        `;
+    }
 
-        // After render: init Sortable.js if sort mode is on
-        if (sortMode && typeof Sortable !== 'undefined') {
-            _bindSortable(listContainer);
-        }
-
-        // Trigger Lazy Load
+    function hydrateSongRows(listContainer, entries) {
         if (typeof window.lazyLoadImages === 'function') {
             window.lazyLoadImages();
         }
         if (typeof window.applyMarqueeChecks === 'function') {
             window.applyMarqueeChecks();
         }
-        for (const entry of displayList) {
+        for (const entry of entries) {
             const host = listContainer.querySelector(`#sl-row-${entry.originalIndex} [data-rating-badges]`);
             window.RatingManager?.attachTag(host, entry.item);
             const actions = listContainer.querySelector(`[data-songlist-actions="${entry.originalIndex}"]`);
@@ -925,6 +1049,91 @@ window.SongListManager = (function () {
         }
         window.ServerFileState?.paintBadges(listContainer);
         window.SongMvManager?.hydrateContainer(listContainer);
+    }
+
+    function appendDetailChunk(chunkItems, startIndex) {
+        const listContainer = document.getElementById('sl-detail-list');
+        if (!listContainer || !Array.isArray(chunkItems) || !chunkItems.length) return;
+        const html = chunkItems.map((song, offset) => buildNormalSongRowHtml(song, startIndex + offset)).join('');
+        listContainer.insertAdjacentHTML('beforeend', html);
+        const entries = chunkItems.map((item, offset) => ({ item, originalIndex: startIndex + offset }));
+        hydrateSongRows(listContainer, entries);
+    }
+
+    function renderDetail() {
+        const info = detailState.info;
+        if (!info) return;
+
+        const listContainer = document.getElementById('sl-detail-list');
+
+        // Sync with global viewingPlaylist
+        window.viewingPlaylist = detailState.list;
+        renderDetailHeaderInfo(info);
+
+        // --- Unified Search & Filtering Logic ---
+        const displayList = window.ListSearch.getDisplayList(detailState.list);
+
+        listContainer.innerHTML = displayList.map((obj, displayIdx) => {
+            const song = obj.item;
+            const index = obj.originalIndex;
+            const isSelected = window.selectedItems.has(String(song.id));
+            const isMatched = window.ListSearch.isMatched(index);
+            const isCurrentMatch = window.ListSearch.isCurrentMatch(index);
+
+            // --- Sort mode row ---
+            if (sortMode) {
+                return `
+                <div class="sort-row grid grid-cols-12 gap-2 md:gap-4 px-3 py-2 rounded-xl hover:t-bg-panel group transition-colors items-center border border-transparent hover:border-violet-200 dark:hover:border-violet-800 bg-white/50 dark:bg-white/5 cursor-grab active:cursor-grabbing active:shadow-lg active:scale-[1.01] active:border-violet-400"
+                     data-song-id="${String(song.id)}" data-sort-index="${index}">
+                    <!-- Drag handle + position input -->
+                    <div class="col-span-1 sm:col-span-1 text-center flex items-center justify-center gap-1">
+                        <span class="sort-handle text-gray-300 hover:text-violet-400 transition-colors cursor-grab active:cursor-grabbing text-base px-0.5" title="拖动调整序号">
+                            <i class="fas fa-grip-vertical"></i>
+                        </span>
+                        <input type="number" min="1" max="${sortWorkList.length}" value="${displayIdx + 1}"
+                            class="sort-pos-input w-10 text-center text-xs font-mono border border-violet-200 dark:border-violet-700 rounded-lg py-0.5 focus:outline-none focus:ring-1 focus:ring-violet-400 t-bg-panel t-text-main"
+                            title="输入目标序号"
+                            data-song-id="${String(song.id)}"
+                            onkeydown="if(event.key==='Enter'){window.SongListManager.moveSongToPosition(this, this.value);this.blur();}"
+                            onblur="window.SongListManager.moveSongToPosition(this, this.value)"
+                            onclick="event.stopPropagation()"
+                            onfocus="this.select()">
+                    </div>
+                    <!-- Title & Info -->
+                    <div class="col-span-7 sm:col-span-5 md:col-span-4 lg:col-span-5 flex items-center gap-3 min-w-0 pr-2">
+                        <div class="w-8 h-8 flex-shrink-0 rounded-lg overflow-hidden shadow-sm border t-border-main">
+                            ${window.CoverPlaceholder?.renderImg
+                                ? window.CoverPlaceholder.renderImg({ src: window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || ''), title: song.name, width: 100, height: 100, compact: true, className: 'w-full h-full object-cover' })
+                                : `<img src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/music/assets/logo.svg')}" class="w-full h-full object-cover dynamic-logo" onerror="this.src='/music/assets/logo.svg'">`}
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <div class="font-bold text-sm t-text-main truncate">${song.name}</div>
+                            <div class="text-[10px] t-text-muted truncate">${song.singer || ''}</div>
+                        </div>
+                    </div>
+                    <!-- Artist -->
+                    <div class="hidden sm:flex sm:col-span-3 md:col-span-3 lg:col-span-2 items-center text-xs t-text-muted overflow-hidden min-w-0">
+                        <span class="truncate">${song.singer || ''}</span>
+                    </div>
+                    <!-- Duration -->
+                    <div class="hidden md:flex md:col-span-2 lg:col-span-1 items-center justify-center text-xs font-mono t-text-muted min-w-0 text-center">
+                        ${song.interval || '--:--'}
+                    </div>
+                    <!-- Spacer -->
+                    <div class="col-span-4 sm:col-span-1 md:col-span-2 lg:col-span-3"></div>
+                </div>
+                `;
+            }
+
+            return buildNormalSongRowHtml(song, index, { isSelected, isMatched, isCurrentMatch });
+        }).join('');
+
+        // After render: init Sortable.js if sort mode is on
+        if (sortMode && typeof Sortable !== 'undefined') {
+            _bindSortable(listContainer);
+        }
+
+        hydrateSongRows(listContainer, displayList);
     }
 
     // --- Sortable binding (private helper) ---
@@ -1115,6 +1324,8 @@ window.SongListManager = (function () {
             loadDetail(id, source);
         },
         closeDetail: function () {
+            cleanupDetailStream();
+            hideDetailProgress();
             removeSongListScrollListener();
             const detailView = document.getElementById('songlist-detail-view');
             if (detailView) {

@@ -53,7 +53,7 @@ Lyrics are resolved in this order:
 3. The web player's server-side lyric cache.
 4. The linked music platform's online lyric endpoint.
 
-Online fallback uses linked platform IDs only; it does not guess another track by title. Requests have timeouts, share concurrent work per account and briefly cache successful results. Structured lyrics can include original, translated and transliterated text; ordinary lyrics follow the translation setting. Multiple timestamps, integer-second timestamps and offsets are supported. Word-timed content is not additionally converted to OpenSubsonic's word-level format.
+Online fallback uses linked platform IDs only; it does not guess another track by title. When Subsonic lyrics still miss, `subsonic.publicLyricFallback` (default `true`) enables open-source lyric fallback. Requests have timeouts, share concurrent work per account and briefly cache successful results. Structured lyrics can include original, translated and transliterated text; ordinary lyrics follow the translation setting. Multiple timestamps, integer-second timestamps and offsets are supported. Word-timed content is not additionally converted to OpenSubsonic's word-level format.
 
 ### Artwork sources
 

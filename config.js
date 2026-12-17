@@ -335,6 +335,9 @@ module.exports = {
   // 环境变量: SUBSONIC_LYRIC_TRANSLATION
   "subsonic.lyricTranslation": true,
 
+  // 是否在 Subsonic 歌词未命中时启用公开词库兜底 (LyricsPlus / LRCLIB)
+  "subsonic.publicLyricFallback": true,
+
   // 是否在 Subsonic 播放音乐时触发服务器缓存保存 (落盘到该用户缓存目录，已缓存自动跳过)
   // 环境变量: SUBSONIC_CACHE_ON_PLAY (true/false)
   "subsonic.cacheOnPlay": false,
@@ -399,6 +402,15 @@ module.exports = {
   // 缓存文件命名规则 (simple / custom)
   // 环境变量: CACHE_NAMING_PATTERN
   "cache.namingPattern": "simple",
+
+  // 自定义文件命名模板 (cache.namingPattern 为 custom 时生效，支持 22 个变量及兜底/大小写/条件块语法)
+  "cache.customNamingTemplate": "{name} - {singer}",
+
+  // 多级下载子目录模板 (使用 / 分隔，最多 5 级；留空表示不额外嵌套子目录)
+  "cache.downloadDirTemplate": "",
+
+  // 分平台独立命名与下载目录覆盖规则 (按 tx/wy/kg/kw/mg/local 等键分别配置)
+  "cache.platformTemplates": {},
 
   // 是否允许运行 VM 模式自定义源脚本 (默认关闭)
   // 环境变量: SYSTEM_ALLOW_UNSAFE_VM

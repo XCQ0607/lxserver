@@ -4047,6 +4047,9 @@ class App {
             if (form.elements['subsonic.lyricTranslation']) {
                 form.elements['subsonic.lyricTranslation'].checked = config['subsonic.lyricTranslation'] !== false;
             }
+            if (form.elements['subsonic.publicLyricFallback']) {
+                form.elements['subsonic.publicLyricFallback'].checked = config['subsonic.publicLyricFallback'] !== false;
+            }
             if (form.elements['subsonic.cacheOnPlay']) {
                 form.elements['subsonic.cacheOnPlay'].checked = config['subsonic.cacheOnPlay'] === true;
             }
@@ -4173,6 +4176,7 @@ class App {
             'subsonic.sharedListMode': (formData.get('subsonic.sharedListMode') || '').trim() || 'leaderboard',
             'subsonic.sharedListSort': (formData.get('subsonic.sharedListSort') || '').trim() || 'hot',
             'subsonic.lyricTranslation': formData.get('subsonic.lyricTranslation') === 'on',
+            'subsonic.publicLyricFallback': formData.get('subsonic.publicLyricFallback') === 'on',
             'subsonic.cacheOnPlay': formData.get('subsonic.cacheOnPlay') === 'on',
             'subsonic.addToDefaultList': formData.get('subsonic.addToDefaultList') === 'on',
             'subsonic.saveDownload': formData.get('subsonic.saveDownload') === 'on',
@@ -7694,6 +7698,7 @@ class App {
                     </div>
                 </div>`;
             document.body.appendChild(modal);
+            this.initCustomSelects();
             const close = (result) => { modal.remove(); resolve(result); };
             modal.querySelector('#snapshot-import-target-ok').onclick = () => close(modal.querySelector('#snapshot-import-target-user').value);
             modal.querySelector('#snapshot-import-target-cancel').onclick = () => close(null);
@@ -8715,7 +8720,7 @@ class App {
     }
 
     initCustomSelects() {
-        const selects = document.querySelectorAll('select.config-input, select.form-input, .config-field select, select.olb-select');
+        const selects = document.querySelectorAll('select.config-input, select.form-input, .config-field select, select.olb-select, select.select-input, select.sort-select, select#snapshot-import-target-user');
         selects.forEach(sel => {
             if (sel._lxInit) {
                 sel._lxRender?.();

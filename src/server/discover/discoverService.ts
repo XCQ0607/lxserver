@@ -23,6 +23,7 @@ import {
   DEFAULT_CONVERT_ORDER,
   normalizeConvertOrder,
   normalizePlayableSong,
+  type ConvertMatchOptions,
 } from './songConverter'
 import {
   fetchAppleNewAlbums,
@@ -1151,8 +1152,13 @@ export async function recommendFromSeeds(
   }
 }
 
-export async function convertSingleSong(song: DiscoverSong, convertOrder?: PlayableSourceId[], skipCache = false) {
-  return convertSongToPlayable(song, normalizeConvertOrder(convertOrder), true, skipCache)
+export async function convertSingleSong(
+  song: DiscoverSong,
+  convertOrder?: PlayableSourceId[],
+  skipCache = false,
+  options?: { username?: string; fallbackLocal?: boolean; matchOptions?: ConvertMatchOptions }
+) {
+  return convertSongToPlayable(song, normalizeConvertOrder(convertOrder), true, skipCache, options)
 }
 
 /**

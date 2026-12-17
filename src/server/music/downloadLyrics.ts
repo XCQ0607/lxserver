@@ -1,4 +1,49 @@
+import * as OpenCC from 'opencc-js'
 import { buildLyrics } from '../../utils/lrcTool'
+import { fetchExtendedLyric } from '../discover/extendedLyrics'
+
+export type LyricScriptTarget = 's' | 't' | 'none'
+
+const toSimplified = OpenCC.Converter({ from: 't', to: 'cn' })
+const toTraditional = OpenCC.Converter({ from: 'cn', to: 't' })
+
+export function normalizeLyricScript(raw: unknown): LyricScriptTarget {
+  const v = String(raw ?? '').trim().toLowerCase()
+  if (v === 's' || v === 'sc' || v === 'simplified' || v === 'cn') return 's'
+  if (v === 't' || v === 'tc' || v === 'traditional' || v === 'tw' || v === 'hk') return 't'
+  return 'none'
+}
+
+export function convertLyricTextScript(text: unknown, script: LyricScriptTarget): string {
+  const raw = String(text ?? '')
+  if (!raw || script === 'none') return raw
+  const fn = script === 's' ? toSimplified : toTraditional
+  return raw
+    .split('\n')
+    .map((line) => {
+      // Preserve LRC header metadata tags like [ti:...], [ar:...], [al:...], [by:...], [offset:...]
+      if (/^\s*\[(?:ti|ar|al|by|offset|re|ve):/i.test(line)) {
+        const idx = line.indexOf(':')
+        const end = line.lastIndexOf(']')
+        if (idx !== -1 && end > idx) {
+          return `${line.slice(0, idx + 1)}${fn(line.slice(idx + 1, end))}${line.slice(end)}`
+        }
+      }
+      return fn(line)
+    })
+    .join('\n')
+}
+
+export function convertLyricPayloadScript<T extends Record<string, any> | null | undefined>(payload: T, script: LyricScriptTarget): T {
+  if (!payload || script === 'none') return payload
+  const out: any = { ...payload }
+  for (const key of ['lyric', 'lrc', 'tlyric', 'klyric', 'lxlyric']) {
+    if (typeof out[key] === 'string' && out[key]) {
+      out[key] = convertLyricTextScript(out[key], script)
+    }
+  }
+  return out
+}
 
 export function normalizeDownloadLyricSong(song: any) {
   const meta = song.meta || {}
@@ -22,7 +67,7 @@ export function normalizeDownloadLyricSong(song: any) {
 }
 
 /** Use the authenticated owner's existing lyrics before requesting the source. */
-export async function resolveSongLyricData(song: any, owner: string, lookup: (song: any, owner: string) => any, sdk: any, preferLocal = true, strictIdentity = true): Promise<any> {
+export async function resolveSongLyricData(song: any, owner: string, lookup: (song: any, owner: string) => any, sdk: any, preferLocal = true, strictIdentity = true, allowPublicFallback = true): Promise<any> {
   const normalized = normalizeDownloadLyricSong(song)
   if (!normalized.source || !normalized.songmid) throw new Error('缺少歌曲平台或 ID')
   const local = (includeEmbedded = false) => {
@@ -35,6 +80,10 @@ export async function resolveSongLyricData(song: any, owner: string, lookup: (so
   if (!sdk[normalized.source]?.getLyric) {
     const fallback = local(true)
     if (fallback) return fallback
+    if (allowPublicFallback) {
+      const ext = await fetchExtendedLyric(normalized)
+      if (ext && (ext.lyric || '').trim()) return ext
+    }
     throw new Error('音源不支持歌词')
   }
   const cached = local()
@@ -47,6 +96,10 @@ export async function resolveSongLyricData(song: any, owner: string, lookup: (so
   } catch (error) {
     const fallback = local(true)
     if (fallback) return fallback
+    if (allowPublicFallback) {
+      const ext = await fetchExtendedLyric(normalized)
+      if (ext && (ext.lyric || '').trim()) return ext
+    }
     throw error
   }
 }

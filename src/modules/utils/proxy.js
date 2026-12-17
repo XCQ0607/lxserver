@@ -111,17 +111,23 @@ export async function resolveSmartProxyAgent(url, category) {
  * 取某类请求生效的代理地址；返回空串表示该类不走代理。
  * @param {'music'|'customSource'|'app'} category
  */
+function normalizeProxyAddress(raw) {
+    const str = String(raw || '').trim()
+    if (!str) return ''
+    return str.replace(/^(https?|socks5h?|socks4a?):\/(?!\/)/i, '$1://')
+}
+
 export function resolveProxyAddress(category) {
     const cfg = (global.lx && global.lx.config) || {}
     const keys = PROXY_CATEGORIES[category]
     const allEnabled = !!cfg['proxy.all.enabled']
-    const allAddress = String(cfg['proxy.all.address'] || '')
+    const allAddress = normalizeProxyAddress(cfg['proxy.all.address'])
 
     if (!keys) return allEnabled ? allAddress : ''
 
     // 该类别有显式配置时以它为准（enabled=false 即该类明确不走代理）
     if (cfg[keys.enabled] !== undefined) {
-        return cfg[keys.enabled] ? String(cfg[keys.address] || '') : ''
+        return cfg[keys.enabled] ? normalizeProxyAddress(cfg[keys.address] || allAddress) : ''
     }
     // 未配置过 -> 沿用旧的统一开关
     return allEnabled ? allAddress : ''

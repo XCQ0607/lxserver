@@ -371,7 +371,7 @@ export default {
   //     })
   //     const { body } = await requestObj_listDetail.promise
   //
-  //     if (body.code !== this.successCode) return this.getListDetail(id, ++tryNum)
+  //     if (body.code !== this.successCode) return this.getListDetail(id, { tryNum: tryNum + 1, onProgress })
   //     const cdlist = Array.isArray(body.cdlist) ? body.cdlist[0] : null
   //     if (!cdlist) return this.getListDetail(id, ++tryNum)
   //     return {
@@ -389,10 +389,16 @@ export default {
   //       },
   //     }
   //   }
-  async getListDetail(id, tryNum = 0) {
+  async getListDetail(id, tryNumOrOpts = 0, extraOpts) {
+    const isOpts = extraOpts && typeof extraOpts === 'object'
+    const isSecondOpts = tryNumOrOpts && typeof tryNumOrOpts === 'object'
+    let tryNum = isSecondOpts ? (tryNumOrOpts.tryNum || 0) : (typeof tryNumOrOpts === 'number' ? tryNumOrOpts : 0)
+    const onProgress = isOpts ? extraOpts.onProgress : (isSecondOpts ? tryNumOrOpts.onProgress : undefined)
     if (tryNum > 2) return Promise.reject(new Error('try max num'))
 
+    onProgress?.({ type: 'stage', stage: 'resolving', message: '正在解析 QQ 音乐歌单...' })
     id = await this.getListId(id)
+    onProgress?.({ type: 'stage', stage: 'fetching_songs', message: '正在拉取 QQ 音乐歌单歌曲...' })
     const requestObj_listDetail = httpFetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'post',
       headers: {
@@ -428,7 +434,7 @@ export default {
     })
     const { body } = await requestObj_listDetail.promise
     // console.log(body)
-    if (body.code !== this.successCode) return this.getListDetail(id, ++tryNum)
+    if (body.code !== this.successCode) return this.getListDetail(id, { tryNum: tryNum + 1, onProgress })
     if (body.req_1.code !== this.successCode) throw new Error('failed')
 
     const result = body.req_1.data

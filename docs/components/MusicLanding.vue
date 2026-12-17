@@ -60,7 +60,7 @@ const copy = computed(() =>
         motionOn: 'Pause motion',
         motionOff: 'Resume motion',
         motionReduced: 'Reduced motion active',
-        heroBadge: 'v2.2.1 · Apache-2.0 · Port 9527',
+        heroBadge: 'v2.2.2 · Apache-2.0 · Port 9527',
         heroTitle: 'Self-hosted music hub and multi-device sync server.',
         heroBody:
           'Run one Node.js or Docker service for your immersive Web player, 10-platform discovery radar, lossless local library, LX Music sync, and Subsonic clients.',
@@ -260,7 +260,7 @@ const copy = computed(() =>
         motionOn: '暂停动态',
         motionOff: '开启动效',
         motionReduced: '已启用减弱动态',
-        heroBadge: 'v2.2.1 · Apache-2.0 · 端口 9527',
+        heroBadge: 'v2.2.2 · Apache-2.0 · 端口 9527',
         heroTitle: '私有音乐播放与多端同步服务端。',
         heroBody:
           '部署一套 Node.js 或 Docker 服务，同时拥有沉浸式 Web 播放器、10 平台发现雷达、无损本地曲库、LX Music 歌单同步与 Subsonic 协议接入。',
@@ -551,7 +551,7 @@ async function copyDocker() {
             </svg>
           </span>
           <span class="lx-brand-name">LX Sync Server</span>
-          <span class="lx-version-pill">v2.2.1</span>
+          <span class="lx-version-pill">v2.2.2</span>
         </a>
 
         <nav class="lx-nav-chapters" :aria-label="english ? 'Page sections' : '页面章节'">

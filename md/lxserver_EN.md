@@ -64,13 +64,15 @@ The redesigned admin console features a modern Glassmorphism UI with light/dark 
 - **Basic Settings & Paths**: Customize server name, bind IP/port, admin path (default `/admin`), WebPlayer path (default `/`), and Debug mode.
 - **Proxy & Granular Outbound Rules**: Global proxy support plus independent outbound proxy rules for **Music Platforms**, **Custom Sources**, and **App** requests.
 - **Access & Security Controls**: Switch between User Path Mode and Root Path Mode, configure WebPlayer authentication, non-admin permission restrictions, and cache size/retention limits.
+- **Naming & Subdirectory Template Studio**: Configure system-level default file naming (`cache.customNamingTemplate`), multi-level download subdirectory templates (`cache.downloadDirTemplate`), and per-platform rules (`cache.platformTemplates`) with 22 variables and real-time folder preview.
 
 ![System Config](系统配置.png)
 
 ### 🎧 Subsonic Config
 
 - **Standard Subsonic Service**: Enable/disable Subsonic API (default `/rest`) or configure a standalone listening port, compatible with third-party clients like Yinliu, Feishin, and Symfonium.
-- **Playback & Source Optimization**: Configure playback caching, cloud delivery, preferred audio quality, source priority, library/playlist/chart aggregation, online search, and lyrics.
+- **Playback & Source Optimization**: Configure playback caching, cloud delivery, preferred audio quality, source priority, library/playlist/chart aggregation, online search, and lyrics (including `subsonic.publicLyricFallback` for LyricsPlus / LRCLIB fallback when local `.lrc`, embedded lyrics, and domestic sources miss).
+- **Server-Side Audio Transcoding**: Enable `ffmpeg` transcoding (`mp3` / `opus` / `aac`) with configurable max concurrency, real-time `ffmpeg` status display, and on-demand static binary download without bloating the Docker image.
 - **Ratings & Dislikes Sync**: Configure filtering rules and historical data backfill for star ratings and dislike lists.
 
 ![Subsonic Config](Subsonic配置.png)

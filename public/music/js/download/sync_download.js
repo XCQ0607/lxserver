@@ -107,7 +107,19 @@
       if (!resp || !resp.success) {
         $('sd-playlist-loading')?.classList.add('hidden')
         const list = $('sd-playlist-list')
-        if (list) list.innerHTML = `<div class="text-center py-8 text-red-500 text-xs">${(resp && resp.message) || '加载失败，请检查登录状态'}</div>`
+        const reason = typeof window.formatErrorReason === 'function'
+          ? window.formatErrorReason(resp && resp.message, '加载失败，请检查登录状态')
+          : ((resp && resp.message) || '加载失败，请检查登录状态')
+        if (list) {
+          list.innerHTML = typeof window.renderErrorState === 'function'
+            ? window.renderErrorState({
+                title: '获取同步歌单失败',
+                subtitle: reason,
+                retryOnClick: 'window.SyncDownloadPanel?.loadStatus?.()',
+                wrapperClass: 'py-10 px-4'
+              })
+            : `<div class="text-center py-8 text-red-500 text-xs">${_esc(reason)}</div>`
+        }
         return
       }
       _currentData = resp.data
@@ -121,7 +133,19 @@
       console.warn('[SyncDownload] 加载状态失败:', e)
       $('sd-playlist-loading')?.classList.add('hidden')
       const list = $('sd-playlist-list')
-      if (list) list.innerHTML = `<div class="text-center py-8 text-red-500 text-xs">加载失败: ${e.message}</div>`
+      const reason = typeof window.formatErrorReason === 'function'
+        ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+        : (e.message || '请检查网络连接或稍后重试')
+      if (list) {
+        list.innerHTML = typeof window.renderErrorState === 'function'
+          ? window.renderErrorState({
+              title: '获取同步歌单失败',
+              subtitle: reason,
+              retryOnClick: 'window.SyncDownloadPanel?.loadStatus?.()',
+              wrapperClass: 'py-10 px-4'
+            })
+          : `<div class="text-center py-8 text-red-500 text-xs">加载失败: ${_esc(reason)}</div>`
+      }
     }
   }
 
@@ -154,6 +178,10 @@
     if (qualitySelect) {
       qualitySelect.value = data.syncDownload?.preferredQuality || '320k'
     }
+
+    // 本地已有直接跳过开关（默认 false）
+    const skipExistingSw = $('sd-skip-existing-switch')
+    if (skipExistingSw) skipExistingSw.checked = !!data.syncDownload?.skipExisting
 
     // 时间信息
     const lastTime = $('sd-last-sync-time')
@@ -693,6 +721,21 @@
     }
   }
 
+  const onSkipExistingChange = async (enabled) => {
+    try {
+      const resp = await apiFetch('/api/user/sync-download/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ skipExisting: !!enabled }),
+      })
+      if (resp?.success === false) throw new Error(resp.message || '保存跳过已有歌曲开关失败')
+      if (_currentData?.syncDownload) _currentData.syncDownload.skipExisting = !!enabled
+    } catch (e) {
+      console.warn('[SyncDownload] 保存跳过已有歌曲开关失败:', e)
+      const sw = $('sd-skip-existing-switch')
+      if (sw) sw.checked = !enabled
+    }
+  }
+
   const onDownloadLyricChange = async (enabled) => {
     try {
       const resp = await apiFetch('/api/user/sync-download/settings', {
@@ -1032,8 +1075,10 @@
   window.SyncDownloadPanel = {
     open,
     close,
+    loadStatus,
     onMasterSwitch,
     onQualityChange,
+    onSkipExistingChange,
     onDownloadLyricChange,
     onEmbedLyricChange,
     onApplyDirTemplateChange,

@@ -132,7 +132,7 @@ export default {
         return this.musicSearch(str, page, limit, ++retryNum)
       }
       return req.data
-    })
+    }).catch(() => this.musicSearch(str, page, limit, ++retryNum))
   },
   getSearchId() {
     let guid = ''
