@@ -2,7 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { resolveContainedPathAsync } from '../auth/security'
 import { DOWNLOAD_QUALITY_PRIORITY } from './downloadQuality'
-import { indexManager, normalizeSongId, type CacheFolder, type CacheItem } from './fileCache'
+import { getCacheLocations, indexManager, normalizeSongId, type CacheFolder, type CacheItem } from './fileCache'
+import { customIndexManager, getCustomMusicDir, type CustomCacheItem } from './customMusicManager'
+
+type PlaybackFolder = CacheFolder | 'custom'
 
 // The input only filters indexed records in the authenticated cache scope. It is
 // never used to construct a filesystem path or to invalidate a cache entry.
@@ -14,7 +17,7 @@ const parsePlaybackExclusions = (entries: readonly string[]) => {
             const pair: unknown = JSON.parse(entry)
             if (!Array.isArray(pair) || pair.length !== 2) continue
             const [folder, filename] = pair
-            if (folder !== 'music' && folder !== 'cache') continue
+            if (folder !== 'music' && folder !== 'cache' && folder !== 'custom') continue
             if (typeof filename !== 'string' || !filename || filename.includes('\0') ||
                 path.isAbsolute(filename) || path.win32.isAbsolute(filename) ||
                 filename.split(/[\\/]/).some(part => part === '.' || part === '..')) continue
@@ -43,7 +46,7 @@ type PlaybackHit = {
   url: string
   filename: string
   quality: string
-  folder: CacheFolder
+  folder: PlaybackFolder
   memberIndex: number
   isCollision?: true
   interval?: string
@@ -142,7 +145,28 @@ const getView = (index: ReadonlyMap<string, CacheItem>, revision: number) => {
   return view
 }
 
-type Candidate = { item: CacheItem; directory: string; folder: CacheFolder; memberIndex: number; crossId: boolean; order: number }
+type Candidate = { item: CacheItem; directory: string; folder: PlaybackFolder; memberIndex: number; crossId: boolean; order: number }
+
+const customItemToCacheItem = (item: CustomCacheItem): CacheItem | null => {
+  if (!item || !item.source || item.source === 'custom' || item.source === 'local') return null
+  const normalizedId = normalizeSongId({ id: item.id, songmid: item.songmid, source: item.source })
+  if (!normalizedId) return null
+  return {
+    id: normalizedId,
+    songmid: item.songmid || item.id,
+    name: item.name || '',
+    singer: item.singer || '',
+    album: item.album || '',
+    interval: item.interval,
+    source: item.source,
+    quality: item.quality || '128k',
+    filename: item.filename,
+    folder: 'music',
+    mtime: item.mtime || 0,
+    size: item.size || 0,
+    ext: item.ext || '',
+  }
+}
 
 export async function selectPlaybackCache(input: unknown, username: string): Promise<PlaybackSelection> {
   const { songs, quality, exact, allowCrossSource, excluded } = readRequest(input)
@@ -151,7 +175,7 @@ export async function selectPlaybackCache(input: unknown, username: string): Pro
   const wanted = profile(quality)
   const wantedRank = rank(wanted)
 
-  const candidate = (item: CacheItem, directory: string, folder: CacheFolder, memberIndex: number, crossId: boolean): Candidate | undefined => {
+  const candidate = (item: CacheItem, directory: string, folder: PlaybackFolder, memberIndex: number, crossId: boolean): Candidate | undefined => {
     if (!item.filename || typeof item.filename !== 'string' || item.audioContainer === 'encrypted' ||
         !playableExtensions.has(path.extname(item.filename).toLowerCase()) ||
         excluded.has(JSON.stringify([folder, item.filename]))) return
@@ -171,28 +195,50 @@ export async function selectPlaybackCache(input: unknown, username: string): Pro
     try {
       const stat = await fs.promises.stat(await resolveContainedPathAsync(directory, item.filename))
       if (!stat.isFile() || stat.size <= 0 || (item.size > 0 && stat.size < item.size)) return
-      const url = `/api/music/cache/file/${encodeURIComponent(scope)}/${encodeURIComponent(item.filename)}?folder=${folder}`
+      const url = folder === 'custom'
+        ? `/api/music/custom/file?filename=${encodeURIComponent(item.filename)}&user=${encodeURIComponent(scope)}`
+        : `/api/music/cache/file?user=${encodeURIComponent(scope)}&filename=${encodeURIComponent(item.filename)}&folder=${folder}`
       return { exists: true, url, filename: item.filename, quality: item.quality, folder, memberIndex,
         ...(crossId ? { isCollision: true, interval: item.interval, collisionSource: item.source, collisionSongmid: item.songmid } : {}) }
     } catch { /* Missing/stale files are simply ineligible. */ }
   }
 
   // No directory creation, repair, provider call, or OpenList fallback during selection.
-  const indexes: Array<ReturnType<typeof indexManager.getPlaybackIndex> & { folder: CacheFolder }> = []
+  const indexes: Array<ReturnType<typeof indexManager.getPlaybackIndex> & { folder: PlaybackFolder }> = []
   const exactNames = [quality, ...sameTierQualities(quality)]
+  const locations = getCacheLocations(scope)
   for (const folder of ['music', 'cache'] as const) {
-    const local = indexManager.getPlaybackIndex(scope, folder)
-    indexes.push({ ...local, folder })
-    const legacy = local.index.get(primary.id)
-    // The requested tier on the primary source cannot be outranked. Read its
-    // composite keys directly rather than rebuilding the recording view.
-    for (const name of exactNames) {
-      for (const item of [local.index.get(`${primary.id}_${name}`), legacy]) {
-        if (item?.source !== primary.source || item.id !== primary.id || item.quality !== name) continue
-        const ready = candidate(item, local.directory, folder, 0, false)
-        const hit = ready && await verifyFile(ready)
-        if (hit) return hit
+    for (const loc of locations) {
+      const local = indexManager.getPlaybackIndex(scope, folder, loc)
+      indexes.push({ ...local, folder })
+      const legacy = local.index.get(primary.id)
+      // The requested tier on the primary source cannot be outranked. Read its
+      // composite keys directly rather than rebuilding the recording view.
+      for (const name of exactNames) {
+        for (const item of [local.index.get(`${primary.id}_${name}`), legacy]) {
+          if (item?.source !== primary.source || item.id !== primary.id || item.quality !== name) continue
+          const ready = candidate(item, local.directory, folder, 0, false)
+          const hit = ready && await verifyFile(ready)
+          if (hit) return hit
+        }
       }
+    }
+  }
+
+  // Include linked songs from the user's custom music directory (read-only).
+  if (scope !== '_open') {
+    const customDir = getCustomMusicDir(scope)
+    if (customDir) {
+      try {
+        const customMap = new Map<string, CacheItem>()
+        for (const raw of customIndexManager.load(scope).values()) {
+          const converted = customItemToCacheItem(raw)
+          if (converted) customMap.set(raw.filename, converted)
+        }
+        if (customMap.size > 0) {
+          indexes.push({ index: customMap, revision: 0, directory: customDir, folder: 'custom' })
+        }
+      } catch { /* Ignore unreadable custom index. */ }
     }
   }
 
@@ -218,7 +264,7 @@ export async function selectPlaybackCache(input: unknown, username: string): Pro
   // A matched local file can exist under an alternate provider not yet known to
   // this client. Validate the indexed recording, never just a claimed client alias.
   if (allowCrossSource && primary.signature && primary.seconds > 0) {
-    const discovered: Array<{ item: CacheItem; directory: string; folder: CacheFolder }> = []
+    const discovered: Array<{ item: CacheItem; directory: string; folder: PlaybackFolder }> = []
     const seenBySource = new Map<string, Set<string>>()
     let overflow = false
     for (const { folder, directory, view } of views) {
@@ -242,8 +288,9 @@ export async function selectPlaybackCache(input: unknown, username: string): Pro
     }
   }
 
+  const folderRank = (f: PlaybackFolder) => f === 'music' ? 0 : f === 'custom' ? 1 : 2
   candidates.sort((a, b) => a.order - b.order || Number(a.crossId) - Number(b.crossId) ||
-    Number(a.folder === 'cache') - Number(b.folder === 'cache') || a.memberIndex - b.memberIndex ||
+    folderRank(a.folder) - folderRank(b.folder) || a.memberIndex - b.memberIndex ||
     Number(a.item.quality !== quality) - Number(b.item.quality !== quality))
   for (const eligible of candidates) {
     const hit = await verifyFile(eligible)

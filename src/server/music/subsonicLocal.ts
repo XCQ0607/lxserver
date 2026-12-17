@@ -315,3 +315,72 @@ export function updateLocalTrackLink(user: string, root: string, oldFilename: st
   }
   invalidateLocalCatalog(user)
 }
+
+/** 批量移动/重命名本地文件后迁移 registry 键，保留原 local_uuid 并立即失效目录缓存。 */
+export function relocateLocalTracks(
+  username: string,
+  rootDir: string,
+  moves: Array<{ oldFilename: string; newFilename: string }>,
+): number {
+  if (!username || !rootDir || !Array.isArray(moves) || moves.length === 0) return 0
+  const normalizedRoot = path.resolve(rootDir)
+  let actualRoot = normalizedRoot
+  try {
+    actualRoot = fs.realpathSync(rootDir)
+  } catch { /* Root may not exist in mock/test environments; fall back to lexical path. */ }
+
+  const contains = (parent: string, child: string) =>
+    child !== parent && child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep)
+  const normalizeRel = (filename: string) => filename.replace(/\\/g, '/').replace(/^\/+/, '')
+
+  const data = readSubsonicData(username)
+  const registry: Registry = data.localRegistry ?? { tracks: {} }
+  let relocated = 0
+
+  for (const move of moves) {
+    if (!move?.oldFilename || !move?.newFilename) continue
+    const oldRel = normalizeRel(move.oldFilename)
+    const newRel = normalizeRel(move.newFilename)
+    if (!oldRel || !newRel) continue
+
+    const oldResolvedActual = path.resolve(actualRoot, oldRel)
+    const oldResolvedLexical = path.resolve(normalizedRoot, oldRel)
+    if (!contains(actualRoot, oldResolvedActual) && !contains(normalizedRoot, oldResolvedLexical)) continue
+
+    let oldKey: string | null = null
+    if (contains(actualRoot, oldResolvedActual) && registry.tracks[oldResolvedActual]) {
+      oldKey = oldResolvedActual
+    } else if (actualRoot !== normalizedRoot && contains(normalizedRoot, oldResolvedLexical) && registry.tracks[oldResolvedLexical]) {
+      oldKey = oldResolvedLexical
+    }
+    if (!oldKey) continue
+
+    const newCandidate = path.resolve(actualRoot, newRel)
+    if (!contains(actualRoot, newCandidate)) continue
+    let newResolved: string | null = null
+    if (fs.existsSync(newCandidate)) {
+      newResolved = localFile({ root: actualRoot, filename: newRel })
+    } else {
+      newResolved = newCandidate
+    }
+    if (!newResolved || newResolved === oldKey) continue
+
+    const previous = registry.tracks[oldKey]
+    const updatedTrack: LocalTrack = {
+      ...previous,
+      root: previous.root || rootDir,
+      filename: newRel,
+      albumId: `lalb_${hash(JSON.stringify([path.dirname(newResolved), previous.album, previous.albumArtist]))}`,
+    }
+    registry.tracks[newResolved] = updatedTrack
+    delete registry.tracks[oldKey]
+    relocated++
+  }
+
+  if (relocated > 0) {
+    data.localRegistry = registry
+    writeSubsonicData(username, data)
+  }
+  invalidateLocalCatalog(username)
+  return relocated
+}

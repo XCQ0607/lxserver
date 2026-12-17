@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lx-music-web-v76-aggregate-entity';
+const CACHE_NAME = 'lx-music-web-v77-playlist-compact-view';
 // Refresh cached assets for continuity-first cache playback and UI updates.
 const ASSETS_TO_CACHE = [
     './',

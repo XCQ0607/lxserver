@@ -79,11 +79,13 @@ export const filterMusicInfoList = (rawList) => {
         hash: item.audio_info.hash_high,
       }
     }
+    const kgPubMatch = String(item.album_info?.publish_date || '').match(/\b((?:19|20)\d{2})\b/)
     list.push({
       singer: decodeName(item.author_name),
       name: decodeName(item.songname),
       albumName: decodeName(item.album_info.album_name),
       albumId: item.album_info.album_id,
+      year: kgPubMatch ? kgPubMatch[1] : undefined,
       songmid: item.audio_info.audio_id,
         albumAudioId: item.audio_info.audio_group_id,
       source: 'kg',

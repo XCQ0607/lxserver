@@ -118,7 +118,7 @@ function doPostYtmRequest(endpoint: string, payload: string, agent: any, timeout
   })
 }
 
-async function postYtm(endpoint: string, body: Record<string, unknown>, timeoutMs = 12000): Promise<any> {
+export async function postYtm(endpoint: string, body: Record<string, unknown>, timeoutMs = 12000): Promise<any> {
   if (!(await isYtmAvailable())) {
     throw new Error('YouTube Music is unreachable (configure app proxy if needed)')
   }

@@ -101,6 +101,8 @@ The image writes logs to `/server/data/logs` by default, so the data mount alrea
 
 The `cache` and `music` mounts preserve audio in root-directory storage mode. Data-directory storage puts those folders below `/server/data`. Keep the directories used by your account when recreating containers.
 
+The Docker image sets `NODE_OPTIONS='--max-old-space-size=1024'` by default (adjustable via `-e NODE_OPTIONS=...`), includes a built-in `HEALTHCHECK` probing unauthenticated `GET /api/health`, and `docker-compose.yml` provides a `2G` container memory limit reference. To keep the image slim, `ffmpeg` is not bundled by default; when Subsonic server-side transcoding is enabled, a static `ffmpeg` binary is auto-downloaded on demand to `/server/data/bin/ffmpeg` (or manually via `scripts/download-binary.js --ffmpeg`).
+
 ### Docker Run
 
 Bash example:
@@ -131,7 +133,7 @@ npm run build
 npm start
 ```
 
-The build generates server JavaScript, player CSS and the file-manager bundle, and checks the audio fingerprint utility. Installation and the first build need access to dependency and binary downloads.
+The build generates server JavaScript, player CSS and the file-manager bundle, and checks the audio fingerprint utility (pass `--ffmpeg` to `scripts/download-binary.js` to pre-download static `ffmpeg` if needed). Installation and the first build need access to dependency and binary downloads.
 
 For development, use `npm run dev`. Production runs compiled files in `server/`; changing TypeScript source requires another build before restarting production.
 
@@ -222,6 +224,8 @@ Online search uses `subsonic.onlineSearch` and `subsonic.onlineSearchMode`: `fal
 
 Local library selection follows the account's saved storage location plus its enabled custom directory. A temporary browsing switch in the web UI does not change that library. Read-only local/custom playlists can be exposed separately. Pure local playlists stay on the server; only the online portion of mixed playlists enters LX native sync. See [Subsonic local music library](docs/en/guide/subsonic-local-library.md).
 
+Server-side `ffmpeg` transcoding (`subsonic.transcode.enabled`, formats `mp3` / `opus` / `aac`, `maxConcurrent`) downloads a static `ffmpeg` binary on demand when enabled, passes `-vn` to skip embedded cover video streams, and prioritizes matching explicit client `format` requests during cache/OpenList probing. Public lyric fallback (`subsonic.publicLyricFallback`, default `true`) queries LyricsPlus / LRCLIB when local `.lrc`, embedded lyrics, and domestic sources miss.
+
 <p align="center">
   <img src="md/subsonic.png" width="500" alt="Subsonic connection">
   <img src="md/subsonic-search.png" width="300" alt="Subsonic search">
@@ -231,7 +235,7 @@ Local library selection follows the account's saved storage location plus its en
 
 ### Playback, lyrics and appearance
 
-The responsive player includes a queue, quality selection, playback speed, sleep timer, full-screen lyrics, themes and player backgrounds. Lyrics can include translations, romanization and word highlighting when supplied by the source. Lyric cards offer image layouts for sharing selected lines.
+The responsive player includes a queue, quality selection, playback speed, sleep timer, full-screen lyrics, themes and player backgrounds. Lyrics can include translations, romanization and word highlighting when supplied by the source, with multi-source lyric fallback (`YouTube Music` & `Qishui` official native lyrics → `LyricsPlus (YouLy+)` → `LRCLIB` → domestic 5-source fallback, filtering out Live/Remix/Cover/instrumental variants), a player-side `enablePublicLyricFallback` toggle, and mutually-exclusive Simplified / Traditional Chinese conversion via `opencc-js` (applying to both lyrics and translations). Lyric cards offer image layouts for sharing selected lines.
 
 Version and build fingerprint identify the running build, for example `v2.1.4 · build 123abcd`. Include both when reporting custom-build issues.
 
@@ -245,7 +249,7 @@ The web player includes a **Discover** page that streams multi-platform recommen
 - **Platforms and sections**: Aggregates `tx`, `wy`, `kg`, `kw`, `mg` alongside Qishui Music (`qishui`), YouTube Music (`ytm`), Apple Music, Deezer, and ListenBrainz across Featured Banners, New Songs, Playlists, Scene Radio, New Albums & Podcasts, Artists, MV Featured, and Toplist Overview.
 - **Cross-platform conversion and Radar**: Tracks from platforms without a built-in playback SDK (such as Qishui or YouTube Music) are automatically matched to playable sources on playback or collection; Personalized Radar generates recommendations from playlist or track seeds.
 - **Qishui Music profile**: Enable in player settings to switch between an anonymous device and a bound Qishui account (QR login), toggle Scene Radio roaming preferences (`familiar` / `explore`), and sync likes or dislikes back to Qishui.
-- **Multi-platform MV playback**: Resolves and plays music videos across `wy`, `tx`, `kg`, `kw`, and `mg`. Tracks with available MVs display an `MV` badge; the built-in player supports resolution switching (up to 4K), multi-version selection, and HLS proxying.
+- **Multi-platform MV playback**: Resolves and plays music videos across `wy`, `tx`, `kg`, `kw`, and `mg`. Tracks with available MVs display an `MV` badge—including per-platform entries inside Search "Multi-platform Versions" (`openMergedSourcesModal`) and Discover "Switch Source" (`pickAlternateSource`) modals for direct MV playback; the built-in player supports resolution switching (up to 4K), multi-version selection, and HLS proxying.
 
 <p align="center"><img src="md/discover.png" width="800" alt="Discover Music"></p>
 <p align="center">
@@ -256,9 +260,10 @@ The web player includes a **Discover** page that streams multi-platform recommen
 
 ### Search and aggregation
 
-Search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`), and Migu (`mg`). **Songs, artists, and albums** all support single-platform search and aggregate mode across all five platforms.
+Core search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`), and Migu (`mg`). **Songs, artists, and albums** all support single-platform search and aggregate mode across the five core platforms, alongside **6 extended search sources** (`GET /api/music/search/sources`): **Local Music**, **Apple Music** (with `us`/`hk`/`tw`/`jp`/`kr`/`gb`/`cn` region switching), **Deezer**, **YouTube Music**, **Spotify** (anonymous Pathfinder), and **Qishui Music** (songs only).
 
 - **Aggregate display and smart source selection**: Enabled by default to merge identical songs, artists, and albums across platforms with draggable primary-platform priority. Click a platform tag or `+N` badge on merged items to inspect all platform versions. Playback and downloads check local/cross-platform caches first, then select a source by target quality, source support, historical success rate, and latency.
+- **Extended Search Sources & conversion matching**: In **Settings → Logic**, manage the **Extended Search Sources** panel to toggle individual sources, reorder draggable conversion priority, enable auto-match playable source (with progress and retry) and local library fallback playback, and configure conversion matching strictness (**Strict / Balanced / Loose / Custom**). Favoriting or adding extended-source tracks to LX sync playlists enforces a guard that converts to a syncable core platform first or blocks unsyncable entries.
 - **Pagination and resolution**: Single-source song search fetches results serially on the server and paginates the received list locally; upstream depth limits and server budgets mean the received count may differ from a platform's reported total. Metadata search and audio resolution are separate—if a track appears in search but fails to play, check custom sources, quality, smart proxy, and network logs.
 
 <p align="center"><img src="md/search.png" width="800" alt="Music search"></p>
@@ -288,7 +293,10 @@ Editing a personal sync playlist changes synchronized data. Browsing a platform 
 
 ### Local files, downloads and matching
 
-The local music view covers server downloads, cache and authorized custom directories. Inspect audio properties, cover/lyric state and online associations; filter with `&`, `|` and `!`, then apply supported batch operations.
+The local music view covers server downloads, cache and authorized custom directories in a unified responsive grid (`.lm-grid-row`) with a collapsible multi-level directory tree filter. Inspect audio properties, cover/lyric state and online associations; filter with `&`, `|` and `!`, then apply supported batch operations.
+
+- **Visual Naming & Multi-level Download Subdirectory Template Studio**: Supports 22 canonical variables (such as `{platform}`, `{albumArtist}`, `{year}`, `{genre}`, `{track}`, `{disc}`, `{bitrate}`, `{sampleRate}`, `{bitDepth}`, `{ext}`), fallbacks (`{albumName|Single}`), case modifiers (`{$upper:singer}` / `{$lower:name}`), conditional blocks (`[{track} - ]{name}`), up to 5 subdirectory levels, per-platform overrides (`tx`/`wy`/`kg`/`kw`/`mg`/`local`), real-time folder preview, conflict precheck/resolution, and OpenList rename linkage.
+- **Sync-Download linkage**: Supports directory template linkage & real-time reorganize (`POST /api/user/sync-download/reorganize`) as well as the `skipExisting` ("skip existing local files") toggle to skip already-downloaded tracks without re-querying sources.
 
 | Operation | Destination or effect |
 | --- | --- |
@@ -300,7 +308,7 @@ The local music view covers server downloads, cache and authorized custom direct
 
 The persistent server download queue supports progress, concurrency changes, resume and removal. Closing a page does not itself cancel a server task.
 
-Automatic matching processes selected unlinked files, records per-track results and supports cancellation. It defaults to concurrency 2 (range 1–4). Restart marks an unfinished task as interrupted; review remaining files and start another task. Matching is not guaranteed to distinguish every live, remastered or similarly named recording.
+Automatic matching (Smart Detection) and manual link support enabled extended search sources (`apple`, `deezer`, `ytm`, `qishui`, `spotify`), independent cross-language artist matching toggles (Primary/Domestic off by default vs Extended sources on by default), and automatic best-effort `.lrc` fetch on link (while the LX sync playlist guard still restricts synced playlists to the 5 domestic sources). Matching processes selected unlinked files, records per-track results and supports cancellation, defaulting to concurrency 2 (range 1–4). Restart marks an unfinished task as interrupted; review remaining files and start another task. Matching is not guaranteed to distinguish every live, remastered or similarly named recording.
 
 Mount an existing NAS library before assigning it to an account. With `/mnt/nas/music:/library:ro`, enter `/library` in the admin console, not the host path. Read-only mounts support browsing/playback; tag writes, deletion and replacement also require filesystem write access and account permission.
 
@@ -315,7 +323,7 @@ Chromecast is available in supported desktop/Android Chromium browsers in a secu
 
 ### Custom sources and scheduled downloads
 
-Import a source script by URL or upload, enable it and choose supported platforms/qualities. Source order and account-specific preferences affect resolution. Missing or expired links, platform restrictions and source failures can still prevent playback.
+Import a source script by URL or upload, enable it and choose supported platforms/qualities. Source order and account-specific preferences affect resolution. Use the **Check Updates** button (`POST /api/custom-source/check-updates`) or single-source reload (available for all enabled sources with manage permission) to refresh scripts and trigger update alerts without restarting. Missing or expired links, platform restrictions and source failures can still prevent playback.
 
 Network-playlist checks and sync-download tasks are configured separately. Check their last run, next run and result state in the UI. Enabling playlist synchronization alone does not enable automatic audio downloads.
 
@@ -479,9 +487,12 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `SUBSONIC_SOURCE_CROSS_PLATFORM` | `subsonic.source.crossPlatform` | Allow cross-platform candidate lookup | `true` |
 | `SUBSONIC_SOURCE_AUTOSWITCH_CUSTOM` | `subsonic.source.autoSwitchCustom` | Try other custom scripts on the same platform | `true` |
 | `ARTIST_MAX_FETCH_PAGES` | `artist.maxFetchPages` | Maximum fetch pages for artist tracks | `20` |
-| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | simple, standard, singer_name_quality_album, singer_name, name_singer | `simple` |
+| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`, `standard`, `singer_name_quality_album`, `singer_name`, `name_singer`, `custom` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM` | `system.allowUnsafeVM` | Allow VM mode custom source scripts (note security risks) | `false` |
 | `LX_READ_THROUGH_CACHE` | — | Enable server streaming read-through cache; set `0` to disable | `1` (enabled) |
+| `LX_READ_THROUGH_MAX_BYTES` | — | Max bytes for read-through capture (min `1024`, max `96 MiB`) | `96 MiB` |
+| `LX_MAX_CONCURRENT_CACHE_DOWNLOADS` | — | Global concurrent cache download limit (range `1`–`8`) | `2` |
+| `NODE_OPTIONS` | — | Node.js runtime flags (Docker image sets `--max-old-space-size=1024` by default) | — |
 | `STATIC_PATH` | — | Custom static frontend assets directory | `./public` |
 | `LX_USER_<username>` | `users` | Create account using a password string | — |
 
@@ -493,8 +504,11 @@ Options without environment mappings (configured in the admin UI or `config.js`)
 - `proxy.all.auto` (default `true`): smart auto proxy—tries direct connection first and falls back to the configured proxy on timeout/failure.
 - `proxy.cover.auto` (default `true`): smart cover proxy—automatically routes overseas/restricted covers through `/api/music/cover` with caching.
 - `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`: per-category outbound proxy overrides (`enabled` inherits the global switch when unset; empty address falls back to `proxy.all.address`).
-- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), and `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`).
+- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`), `subsonic.publicLyricFallback` (default `true`, public lyric fallback via LyricsPlus / LRCLIB for Subsonic), `subsonic.transcode.enabled` (default `false`), `subsonic.transcode.format` (`mp3` / `opus` / `aac`, default `mp3`), and `subsonic.transcode.maxConcurrent` (default `2`).
 - `openlist.onlyPlayed`, `openlist.onlyPlayedCompleted`, `openlist.signExpireHours` (default `6`), and `cache.unplayedMaxAgeDays` (default `7`).
+- `cache.customNamingTemplate` (default `{name} - {singer}`): system default custom filename template when `cache.namingPattern` is `custom` (supports 22 canonical variables, fallbacks `{var|default}`, case modifiers `{$upper:var}`/`{$lower:var}`, and conditional blocks `[...]`).
+- `cache.downloadDirTemplate` (default empty): system default multi-level download subdirectory template (e.g. `{platform}/{singer}/{albumName|Single}`), applied only to `music/` (up to 5 subdirectory levels using the 22 variables; leaves `cache/` flat).
+- `cache.platformTemplates` (default `{}`): system default per-platform naming and 5-level subdirectory overrides (`tx`/`wy`/`kg`/`kw`/`mg`/`local`), inherited by users who have not configured their own overrides.
 
 See the [configuration guide](docs/en/guide/configuration.md) and [code defaults](src/defaultConfig.ts).
 

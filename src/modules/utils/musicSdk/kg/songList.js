@@ -106,15 +106,15 @@ export default {
     if (index < 0) return null
     return decodeName(afterStr.substring(0, index))
   },
-  async getListDetailBySpecialId(id, page, tryNum = 0) {
+  async getListDetailBySpecialId(id, page, tryNum = 0, onProgress) {
     if (tryNum > 2) throw new Error('try max num')
 
+    onProgress?.({ type: 'stage', stage: 'fetching_info', message: '正在获取酷狗歌单详情...' })
     const { body } = await httpFetch(this.getSongListDetailUrl(id)).promise
     let listData = body.match(this.regExps.listData)
     let listInfo = body.match(this.regExps.listInfo)
-    if (!listData) return this.getListDetailBySpecialId(id, page, ++tryNum)
-    let list = await this.getMusicInfos(JSON.parse(listData[1]))
-    // listData = this.filterData(JSON.parse(listData[1]))
+    if (!listData) return this.getListDetailBySpecialId(id, page, ++tryNum, onProgress)
+    const rawSongs = JSON.parse(listData[1])
     let name
     let pic
     if (listInfo) {
@@ -122,6 +122,13 @@ export default {
       pic = listInfo[2]
     }
     let desc = this.parseHtmlDesc(body)
+    onProgress?.({
+      type: 'meta',
+      source: 'kg',
+      total: rawSongs.length,
+      info: { name, img: pic, desc },
+    })
+    let list = await this.getMusicInfos(rawSongs, onProgress)
 
 
     return {
@@ -248,7 +255,7 @@ export default {
       author: item.nickname,
       name: item.specialname,
       time: dateFormat(item.publish_time || item.publishtime, 'Y-M-D'),
-      img: item.img || item.imgurl,
+      img: (item.img || item.imgurl || '').replace(/\{size\}/g, '1000') || null,
       total: item.songcount,
       grade: item.grade,
       desc: item.intro,
@@ -280,7 +287,21 @@ export default {
     return result.body.info
   },
 
-  createTask(hashs) {
+  async runWithConcurrency(taskFns, concurrency = 4) {
+    const results = new Array(taskFns.length)
+    let nextIdx = 0
+    const worker = async () => {
+      while (nextIdx < taskFns.length) {
+        const idx = nextIdx++
+        results[idx] = await taskFns[idx]()
+      }
+    }
+    const workers = Array.from({ length: Math.min(concurrency, taskFns.length) }, () => worker())
+    await Promise.all(workers)
+    return results
+  },
+
+  createTaskFns(hashs) {
     let data = {
       area_code: '1',
       show_privilege: 1,
@@ -302,7 +323,7 @@ export default {
       list = list.slice(100)
     }
     let url = 'http://gateway.kugou.com/v3/album_audio/audio'
-    return tasks.map(task => this.createHttp(url, {
+    return tasks.map(task => () => this.createHttp(url, {
       method: 'POST',
       body: task,
       headers: {
@@ -315,17 +336,61 @@ export default {
       },
     }).then(data => data.map(s => s[0])))
   },
-  async getMusicInfos(list) {
-    return this.filterData2(
-      await Promise.all(
-        this.createTask(
-          this.deDuplication(list)
-            .map(item => ({ hash: item.hash })),
-        ))
-        .then(([...datas]) => datas.flat()))
+
+  createTask(hashs) {
+    return this.createTaskFns(hashs).map(fn => fn())
+  },
+  async getMusicInfos(list, onProgress) {
+    const deduped = this.deDuplication(list).map(item => ({ hash: item.hash }))
+    const total = deduped.length
+    if (!total) return []
+    const taskFns = this.createTaskFns(deduped)
+    if (!onProgress) {
+      const datas = await this.runWithConcurrency(taskFns, 6)
+      return this.filterData2(datas.flat())
+    }
+    onProgress({
+      type: 'progress',
+      stage: 'fetching_songs',
+      message: `正在补全歌曲详情 (0 / ${total} 首)`,
+      loaded: 0,
+      total,
+      percent: 0,
+    })
+    const results = new Array(taskFns.length)
+    let completed = 0
+    let nextToFlush = 0
+    await this.runWithConcurrency(taskFns.map((fn, idx) => async () => {
+      const batch = await fn()
+      const filtered = this.filterData2(batch)
+      results[idx] = filtered
+      completed += batch.length
+      const percent = Math.min(100, Math.round((completed / total) * 100))
+      while (nextToFlush < results.length && results[nextToFlush]) {
+        const chunkList = results[nextToFlush]
+        nextToFlush += 1
+        onProgress({
+          type: 'chunk',
+          list: chunkList,
+          loaded: completed,
+          total,
+          percent,
+        })
+      }
+      onProgress({
+        type: 'progress',
+        stage: 'fetching_songs',
+        message: `正在补全歌曲详情 (${Math.min(completed, total)} / ${total} 首)`,
+        loaded: Math.min(completed, total),
+        total,
+        percent,
+      })
+    }), 6)
+    return results.flat()
   },
 
-  async getUserListDetailByCode(id) {
+  async getUserListDetailByCode(id, onProgress) {
+    onProgress?.({ type: 'stage', stage: 'resolving', message: '正在解析酷狗码...' })
     const songInfo = await this.createHttp('http://t.kugou.com/command/', {
       method: 'POST',
       headers: {
@@ -341,14 +406,25 @@ export default {
     let info = songInfo.info
     switch (info.type) {
       case 2:
-        if (!info.global_collection_id) return this.getListDetailBySpecialId(info.id)
+        if (!info.global_collection_id) return this.getListDetailBySpecialId(info.id, 1, 0, onProgress)
         break
 
       default:
         break
     }
-    if (info.global_collection_id) return this.getUserListDetail2(info.global_collection_id)
+    if (info.global_collection_id) return this.getUserListDetail2(info.global_collection_id, onProgress)
+    onProgress?.({
+      type: 'meta',
+      source: 'kg',
+      total: info.count,
+      info: {
+        name: info.name,
+        img: (info.img_size && info.img_size.replace('{size}', '1000')) || info.img,
+        author: info.username,
+      },
+    })
     if (info.userid != null) {
+      onProgress?.({ type: 'stage', stage: 'fetching_ids', message: '正在获取歌单歌曲索引...' })
       songList = await this.createHttp('http://www2.kugou.kugou.com/apps/kucodeAndShare/app/', {
         method: 'POST',
         headers: {
@@ -360,7 +436,7 @@ export default {
       })
       // console.log(songList)
     }
-    let list = await this.getMusicInfos(songList || songInfo.list)
+    let list = await this.getMusicInfos(songList || songInfo.list, onProgress)
     return {
       list,
       page: 1,
@@ -405,7 +481,8 @@ export default {
   //       },
   //     }
   //   }
-  async getUserListDetail3(chain, page) {
+  async getUserListDetail3(chain, page, onProgress) {
+    onProgress?.({ type: 'stage', stage: 'resolving', message: '正在获取酷狗歌单信息...' })
     const songInfo = await this.createHttp(`http://m.kugou.com/schain/transfer?pagesize=${this.listDetailLimit}&chain=${chain}&su=1&page=${page}&n=0.7928855356604456`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B143 Safari/601.1',
@@ -413,11 +490,21 @@ export default {
     })
     if (!songInfo.list || (songInfo.global_collection_id && songInfo.list.length <= 10)) {
       if (songInfo.global_collection_id) {
-        return this.getListDetailByGcidChain(songInfo.global_collection_id, chain)
-          .catch(() => this.getUserListDetail2(songInfo.global_collection_id))
-      } else if (!songInfo.list) return this.getUserListDetail4(songInfo, chain, page).catch(() => this.getUserListDetail5(chain))
+        return this.getListDetailByGcidChain(songInfo.global_collection_id, chain, onProgress)
+          .catch(() => this.getUserListDetail2(songInfo.global_collection_id, onProgress))
+      } else if (!songInfo.list) return this.getUserListDetail4(songInfo, chain, page, onProgress).catch(() => this.getUserListDetail5(chain, onProgress))
     }
-    let list = await this.getMusicInfos(songInfo.list)
+    onProgress?.({
+      type: 'meta',
+      source: 'kg',
+      total: songInfo.list.length,
+      info: {
+        name: songInfo.info.name,
+        img: songInfo.info.img,
+        author: songInfo.info.username,
+      },
+    })
+    let list = await this.getMusicInfos(songInfo.list, onProgress)
     // console.log(info, songInfo)
     return {
       list,
@@ -466,9 +553,19 @@ export default {
     return result.list[0].global_collection_id
   },
 
-  async getUserListDetailByLink({ info }, link) {
+  async getUserListDetailByLink({ info }, link, onProgress) {
     let listInfo = info['0']
     let total = listInfo.count
+    onProgress?.({
+      type: 'meta',
+      source: 'kg',
+      total,
+      info: {
+        name: listInfo.name,
+        img: listInfo.pic && listInfo.pic.replace('{size}', '1000'),
+        author: listInfo.list_create_username,
+      },
+    })
     let tasks = []
     let page = 0
     while (total) {
@@ -482,8 +579,31 @@ export default {
         },
       }).then(data => data.list.info))
     }
-    let result = await Promise.all(tasks).then(([...datas]) => datas.flat())
-    result = await this.getMusicInfos(result)
+    let donePages = 0
+    const totalPages = tasks.length
+    if (totalPages > 0 && onProgress) {
+      onProgress({
+        type: 'progress',
+        stage: 'fetching_ids',
+        message: `正在获取歌曲索引 (0 / ${totalPages} 页)`,
+        loaded: 0,
+        total: totalPages,
+        percent: 0,
+      })
+    }
+    let result = await Promise.all(tasks.map(t => t.then(res => {
+      donePages += 1
+      onProgress?.({
+        type: 'progress',
+        stage: 'fetching_ids',
+        message: `正在获取歌曲索引 (${donePages} / ${totalPages} 页)`,
+        loaded: donePages,
+        total: totalPages,
+        percent: Math.round((donePages / totalPages) * 100),
+      })
+      return res
+    }))).then(([...datas]) => datas.flat())
+    result = await this.getMusicInfos(result, onProgress)
     // console.log(result)
     return {
       list: result,
@@ -500,7 +620,7 @@ export default {
       },
     }
   },
-  createGetListDetail2Task(id, total) {
+  createGetListDetail2Task(id, total, onProgress) {
     let tasks = []
     let page = 0
     while (total > 0) {
@@ -510,9 +630,34 @@ export default {
       const params = `specialid=0&need_sort=1&module=CloudMusic&clientver=11409&pagesize=${pageSize}&global_collection_id=${id}&userid=0&page=${page}&type=1&area_code=1&appid=1005`
       tasks.push(this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?${params}&signature=${signatureParams(params)}`).then(data => data.info || []))
     }
-    return Promise.all(tasks).then(([...datas]) => datas.flat())
+    const totalPages = tasks.length
+    if (!onProgress || totalPages === 0) {
+      return Promise.all(tasks).then(([...datas]) => datas.flat())
+    }
+    let donePages = 0
+    onProgress({
+      type: 'progress',
+      stage: 'fetching_ids',
+      message: `正在获取歌曲索引 (0 / ${totalPages} 页)`,
+      loaded: 0,
+      total: totalPages,
+      percent: 0,
+    })
+    return Promise.all(tasks.map(t => t.then(res => {
+      donePages += 1
+      onProgress({
+        type: 'progress',
+        stage: 'fetching_ids',
+        message: `正在获取歌曲索引 (${donePages} / ${totalPages} 页)`,
+        loaded: donePages,
+        total: totalPages,
+        percent: Math.round((donePages / totalPages) * 100),
+      })
+      return res
+    }))).then(([...datas]) => datas.flat())
   },
-  async getListDetailByGcidChain(id, chain) {
+  async getListDetailByGcidChain(id, chain, onProgress) {
+    onProgress?.({ type: 'stage', stage: 'fetching_info', message: '正在获取酷狗歌单信息...' })
     const params = 'srcappid=2919&clientver=20000&clienttime=1789566751657&mid=1789566751657&uuid=1789566751657&dfid=-&listid=15&type=0&pagesize=50&global_collection_id=' + id + '&page=1&share_type=collect&appid=1058&chain=' + chain
     const data = await this.createHttp(`https://m3ws.kugou.com/v2/zlist/list?${params}&signature=${signatureParams(params, 'web')}`, {
       headers: {
@@ -525,14 +670,25 @@ export default {
     })
     const info = data.info?.[0]
     if (!info || !Array.isArray(data.list?.info)) throw new Error('get list error')
-    let tasks = [Promise.resolve(data.list.info)]
+    onProgress?.({
+      type: 'meta',
+      source: 'kg',
+      total: info.count,
+      info: {
+        name: info.name,
+        img: info.pic && info.pic.replace('{size}', '1000'),
+        desc: info.intro,
+        author: info.list_create_username,
+      },
+    })
+    let taskFns = [() => Promise.resolve(data.list.info)]
     let page = 1
     let totalPage = Math.ceil(info.count / 50)
     while (page < totalPage) {
       const limit = 50
       page += 1
-      const params = 'srcappid=2919&clientver=20000&clienttime=1789566751657&mid=1789566751657&uuid=1789566751657&dfid=-&listid=15&type=0&pagesize=' + limit + '&global_collection_id=' + id + '&page=' + page + '&share_type=collect&appid=1058&chain=' + chain
-      tasks.push(this.createHttp(`https://m3ws.kugou.com/v2/zlist/list?${params}&signature=${signatureParams(params, 'web')}`, {
+      const pageParams = 'srcappid=2919&clientver=20000&clienttime=1789566751657&mid=1789566751657&uuid=1789566751657&dfid=-&listid=15&type=0&pagesize=' + limit + '&global_collection_id=' + id + '&page=' + page + '&share_type=collect&appid=1058&chain=' + chain
+      taskFns.push(() => this.createHttp(`https://m3ws.kugou.com/v2/zlist/list?${pageParams}&signature=${signatureParams(pageParams, 'web')}`, {
         headers: {
           mid: '1586163263991',
           Referer: 'https://m3ws.kugou.com/share/index.php',
@@ -542,11 +698,36 @@ export default {
         },
       }).then(data => data.list.info))
     }
-    const hashs = await Promise.all(tasks).then(([...datas]) => datas.flat())
-    if (info.count > 10 && hashs.length <= 10) {
-      return this.getUserListDetail2(id)
+    let donePages = 0
+    if (totalPage > 1 && onProgress) {
+      onProgress({
+        type: 'progress',
+        stage: 'fetching_ids',
+        message: `正在获取歌曲索引 (1 / ${totalPage} 页)`,
+        loaded: 1,
+        total: totalPage,
+        percent: Math.round((1 / totalPage) * 100),
+      })
     }
-    let list = await this.getMusicInfos(hashs)
+    const hashs = await this.runWithConcurrency(taskFns.map(fn => async () => {
+      const res = await fn()
+      donePages += 1
+      if (totalPage > 1) {
+        onProgress?.({
+          type: 'progress',
+          stage: 'fetching_ids',
+          message: `正在获取歌曲索引 (${donePages} / ${totalPage} 页)`,
+          loaded: donePages,
+          total: totalPage,
+          percent: Math.round((donePages / totalPage) * 100),
+        })
+      }
+      return res
+    }), 6).then(datas => datas.flat())
+    if (info.count > 10 && hashs.length <= 10) {
+      return this.getUserListDetail2(id, onProgress)
+    }
+    let list = await this.getMusicInfos(hashs, onProgress)
     return {
       list,
       page: 1,
@@ -562,9 +743,10 @@ export default {
       },
     }
   },
-  async getUserListDetail2(global_collection_id) {
+  async getUserListDetail2(global_collection_id, onProgress) {
     let id = global_collection_id
     if (id.length > 1000) throw new Error('get list error')
+    onProgress?.({ type: 'stage', stage: 'fetching_info', message: '正在获取酷狗歌单信息...' })
     const params = 'appid=1058&specialid=0&global_specialid=' + id + '&format=jsonp&srcappid=2919&clientver=20000&clienttime=1586163242519&mid=1586163242519&uuid=1586163242519&dfid=-'
     let info = await this.createHttp(`https://mobiles.kugou.com/api/v5/special/info_v2?${params}&signature=${signatureParams(params, 'web')}`, {
       headers: {
@@ -575,8 +757,20 @@ export default {
         clienttime: '1586163242519',
       },
     })
-    const songInfo = await this.createGetListDetail2Task(id, info.songcount)
-    let list = await this.getMusicInfos(songInfo)
+    onProgress?.({
+      type: 'meta',
+      source: 'kg',
+      total: info.songcount,
+      info: {
+        name: info.specialname,
+        img: info.imgurl && info.imgurl.replace('{size}', '1000'),
+        desc: info.intro,
+        author: info.nickname,
+        play_count: formatPlayCount(info.playcount),
+      },
+    })
+    const songInfo = await this.createGetListDetail2Task(id, info.songcount, onProgress)
+    let list = await this.getMusicInfos(songInfo, onProgress)
     // console.log(info, songInfo, list)
     return {
       list,
@@ -607,7 +801,7 @@ export default {
     return result
   },
 
-  async getUserListDetailByPcChain(chain) {
+  async getUserListDetailByPcChain(chain, onProgress) {
     let key = `${chain}_pc_list`
     if (this.cache.has(key)) return this.cache.get(key)
     const { body } = await httpFetch(`http://www.kugou.com/share/${chain}.html`, {
@@ -618,16 +812,16 @@ export default {
     let result = body.match(/var\sdataFromSmarty\s=\s(\[.+?\])/)
     if (result) result = JSON.parse(result[1])
     this.cache.set(chain, result)
-    result = await this.getMusicInfos(result)
+    result = await this.getMusicInfos(result, onProgress)
     // console.log(info, songInfo)
     return result
   },
 
-  async getUserListDetail4(songInfo, chain, page) {
+  async getUserListDetail4(songInfo, chain, page, onProgress) {
     const limit = 100
     const [listInfo, list] = await Promise.all([
       this.getListInfoByChain(chain),
-      this.getUserListDetailById(songInfo.id, page, limit),
+      this.getUserListDetailById(songInfo.id, page, limit, onProgress),
     ])
     return {
       list: list || [],
@@ -645,11 +839,21 @@ export default {
     }
   },
 
-  async getUserListDetail5(chain) {
-    const [listInfo, list] = await Promise.all([
-      this.getListInfoByChain(chain),
-      this.getUserListDetailByPcChain(chain),
-    ])
+  async getUserListDetail5(chain, onProgress) {
+    const listInfo = await this.getListInfoByChain(chain)
+    if (listInfo) {
+      onProgress?.({
+        type: 'meta',
+        source: 'kg',
+        total: listInfo.songcount || 0,
+        info: {
+          name: listInfo.specialname,
+          img: listInfo.imgurl && listInfo.imgurl.replace('{size}', '1000'),
+          author: listInfo.nickname,
+        },
+      })
+    }
+    const list = await this.getUserListDetailByPcChain(chain, onProgress)
     return {
       list: list || [],
       page: 1,
@@ -666,7 +870,7 @@ export default {
     }
   },
 
-  async getUserListDetailById(id, page, limit) {
+  async getUserListDetailById(id, page, limit, onProgress) {
     const signature = await handleSignature(id, page, limit)
     let info = await this.createHttp(`https://pubsongscdn.kugou.com/v2/get_other_list_file?srcappid=2919&clientver=20000&appid=1058&type=0&module=playlist&page=${page}&pagesize=${limit}&specialid=${id}&signature=${signature}`, {
       headers: {
@@ -677,7 +881,7 @@ export default {
     })
 
     // console.log(info)
-    let result = await this.getMusicInfos(info.info)
+    let result = await this.getMusicInfos(info.info, onProgress)
     // console.log(info, songInfo)
     return result
   },
@@ -753,18 +957,21 @@ export default {
   //     if (body.errcode !== 0) return this.getUserListDetail(link, page, ++retryNum)
   //     return this.getUserListDetailByLink(body, link)
   //   }
-  async getUserListDetail(link, page, retryNum = 0) {
+  async getUserListDetail(link, page, retryNum = 0, onProgress) {
     if (retryNum > 3) return Promise.reject(new Error('link try max num'))
+    onProgress?.({ type: 'stage', stage: 'resolving', message: '正在解析酷狗分享链接...' })
     if (link.includes('#')) link = link.replace(/#.*$/, '')
     if (link.includes('global_collection_id') && link.includes('chain')) {
-      return this.getListDetailByGcidChain(link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'))
+      const gcid = link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1')
+      return this.getListDetailByGcidChain(gcid, link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), onProgress)
+        .catch(() => this.getUserListDetail2(gcid, onProgress))
     }
-    if (link.includes('chain=')) return this.getUserListDetail3(link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), page)
+    if (link.includes('chain=')) return this.getUserListDetail3(link.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), page, onProgress)
     if (link.includes('gcid_')) {
       let gcid = link.match(/gcid_\w+/)?.[0]
       if (gcid) {
         const global_collection_id = await this.decodeGcid(gcid)
-        if (global_collection_id) return this.getUserListDetail2(global_collection_id)
+        if (global_collection_id) return this.getUserListDetail2(global_collection_id, onProgress)
       }
     }
     if (link.includes('.html')) {
@@ -775,9 +982,9 @@ export default {
         } else {
           link += `&pagesize=${this.listDetailLimit}&page=${page}`
         }
-      } else if (!link.includes('song.html')) return this.getUserListDetail3(link.replace(/.+\/(\w+).html(?:\?.*|&.*$|#.*$|$)/, '$1'), page)
+      } else if (!link.includes('song.html')) return this.getUserListDetail3(link.replace(/.+\/(\w+).html(?:\?.*|&.*$|#.*$|$)/, '$1'), page, onProgress)
     }
-    if (link.includes('global_collection_id')) return this.getUserListDetail2(link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'))
+    if (link.includes('global_collection_id')) return this.getUserListDetail2(link.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), onProgress)
 
     const requestObj_listDetailLink = httpFetch(link, {
       headers: {
@@ -787,18 +994,20 @@ export default {
     })
     const { headers: { location }, statusCode, body } = await requestObj_listDetailLink.promise
     // console.log(body, location)
-    if (statusCode > 400) return this.getUserListDetail(link, page, ++retryNum)
+    if (statusCode > 400) return this.getUserListDetail(link, page, ++retryNum, onProgress)
     if (location) {
       if (location.includes('global_collection_id') && location.includes('chain')) {
-        return this.getListDetailByGcidChain(location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'))
+        const gcid = location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1')
+        return this.getListDetailByGcidChain(gcid, location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), onProgress)
+          .catch(() => this.getUserListDetail2(gcid, onProgress))
       }
       // console.log(location)
-      if (location.includes('chain=')) return this.getUserListDetail3(location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), page)
+      if (location.includes('chain=')) return this.getUserListDetail3(location.replace(/^.*?chain=(\w+)(?:&.*$|#.*$|$)/, '$1'), page, onProgress)
       if (location.includes('gcid_')) {
         let gcid = location.match(/gcid_\w+/)?.[0]
         if (gcid) {
           const global_collection_id = await this.decodeGcid(gcid)
-          if (global_collection_id) return this.getUserListDetail2(global_collection_id)
+          if (global_collection_id) return this.getUserListDetail2(global_collection_id, onProgress)
         }
       }
       if (location.includes('.html')) {
@@ -809,12 +1018,12 @@ export default {
           } else {
             link += `&pagesize=${this.listDetailLimit}&page=${page}`
           }
-          return this.getUserListDetail(link, page, ++retryNum)
-        } else return this.getUserListDetail3(location.replace(/.+\/(\w+).html(?:\?.*|&.*$|#.*$|$)/, '$1'), page)
+          return this.getUserListDetail(link, page, ++retryNum, onProgress)
+        } else return this.getUserListDetail3(location.replace(/.+\/(\w+).html(?:\?.*|&.*$|#.*$|$)/, '$1'), page, onProgress)
       }
-      if (location.includes('global_collection_id')) return this.getUserListDetail2(location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'))
+      if (location.includes('global_collection_id')) return this.getUserListDetail2(location.replace(/^.*?global_collection_id=(\w+)(?:&.*$|#.*$|$)/, '$1'), onProgress)
       // console.log('location', location)
-      return this.getUserListDetail(location, page, ++retryNum)
+      return this.getUserListDetail(location, page, ++retryNum, onProgress)
     }
     if (typeof body == 'string') {
       let global_collection_id = body.match(/"global_collection_id":"(\w+)"/)?.[1]
@@ -824,27 +1033,28 @@ export default {
         if (gcid) global_collection_id = await this.decodeGcid(gcid)
       }
       if (!global_collection_id) throw new Error('get list error')
-      return this.getUserListDetail2(global_collection_id)
+      return this.getUserListDetail2(global_collection_id, onProgress)
     }
-    if (body.errcode !== 0) return this.getUserListDetail(link, page, ++retryNum)
-    return this.getUserListDetailByLink(body, link)
+    if (body.errcode !== 0) return this.getUserListDetail(link, page, ++retryNum, onProgress)
+    return this.getUserListDetailByLink(body, link, onProgress)
   },
 
-  async getListDetail(id, page) { // 获取歌曲列表内的音乐
+  async getListDetail(id, page, options) { // 获取歌曲列表内的音乐
+    const onProgress = typeof options === 'function' ? options : options?.onProgress
     id = id.toString()
     if (id.includes('special/single/')) {
       id = id.replace(this.regExps.listDetailLink, '$1')
     } else if (/https?:/.test(id)) {
       // fix https://www.kugou.com/songlist/xxx/?uid=xxx&chl=qq_client&cover=http%3A%2F%2Fimge.kugou.com%xxx.jpg&iszlist=1
-      return this.getUserListDetail(id.replace(/^.*?http/, 'http'), page)
+      return this.getUserListDetail(id.replace(/^.*?http/, 'http'), page, 0, onProgress)
     } else if (/^\d+$/.test(id)) {
-      return this.getUserListDetailByCode(id)
+      return this.getUserListDetailByCode(id, onProgress)
     } else if (id.startsWith('id_')) {
       id = id.replace('id_', '')
     }
     // if ((/[?&:/]/.test(id))) id = id.replace(this.regExps.listDetailLink, '$1')
 
-    return this.getListDetailBySpecialId(id, page)
+    return this.getListDetailBySpecialId(id, page, 0, onProgress)
   },
   filterData(rawList) {
     // console.log(rawList)
@@ -1109,7 +1319,7 @@ export default {
               author: item.nickname,
               name: item.specialname,
               time: dateFormat(item.publishtime, 'Y-M-D'),
-              img: item.imgurl,
+              img: item.imgurl ? item.imgurl.replace(/\{size\}/g, '1000') : '',
               grade: item.grade,
               desc: item.intro,
               total: item.songcount,

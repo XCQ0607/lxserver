@@ -59,6 +59,8 @@ export class OpenListClient {
   private root: string
   private token: string | null = null
   private tokenPromise: Promise<string> | null = null
+  private ensuredDirs = new Set<string>()
+  private inFlightDirs = new Map<string, Promise<void>>()
 
   constructor(cfg: OpenListClientConfig) {
     this.endpoint = (cfg.endpoint || '').replace(/\/+$/, '')
@@ -163,7 +165,13 @@ export class OpenListClient {
     return { ...last, content: all, total: all.length }
   }
 
-  async mkdir(dir: string): Promise<void> {
+  private normalizeRemoteDir(dir: string): string {
+    const cleaned = String(dir || '').replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '')
+    if (!cleaned || cleaned === '.') return '/'
+    return cleaned.startsWith('/') ? cleaned : `/${cleaned}`
+  }
+
+  private async mkdirSingle(dir: string): Promise<void> {
     await this.ensureToken()
     const resp = await this.request('/api/fs/mkdir', {
       method: 'POST',
@@ -172,9 +180,65 @@ export class OpenListClient {
       signal: AbortSignal.timeout(META_TIMEOUT_MS),
     })
     const data: any = await resp.json().catch(() => ({}))
-    if (data?.code !== 200 && !String(data?.message || '').toLowerCase().includes('exist')) {
-      throw new Error('OpenList 创建目录失败：' + (data?.message || resp.status))
+    const code = Number(data?.code ?? resp.status)
+    const msg = String(data?.message || '').toLowerCase()
+    const alreadyExists = code === 405
+      || resp.status === 405
+      || msg.includes('exist')
+      || msg.includes('already')
+      || msg.includes('已存在')
+      || msg.includes('405')
+    if (code !== 200 && !alreadyExists) {
+      throw new Error('OpenList 创建目录失败：' + (data?.message || data?.code || resp.status))
     }
+  }
+
+  /**
+   * 逐级确保远端目录存在（兼容天翼云盘/115/夸克/WebDAV 等不支持一次性创建多层父目录的驱动）。
+   * 从 this.root（或顶层）向下按 `/` 逐级创建，使用实例级 ensuredDirs/inFlightDirs 去重；
+   * 任一层出错时不写入 ensuredDirs，便于后续重试。
+   */
+  async ensureDir(dir: string): Promise<void> {
+    const target = this.normalizeRemoteDir(dir)
+    if (target === '/') return
+    const rootNorm = this.normalizeRemoteDir(this.root)
+    const levels: string[] = []
+    if (rootNorm !== '/' && (target === rootNorm || target.startsWith(`${rootNorm}/`))) {
+      levels.push(rootNorm)
+      const rest = target.slice(rootNorm.length).replace(/^\/+/, '')
+      if (rest) {
+        let cur = rootNorm
+        for (const seg of rest.split('/').filter(Boolean)) {
+          cur = `${cur}/${seg}`
+          levels.push(cur)
+        }
+      }
+    } else {
+      let cur = ''
+      for (const seg of target.split('/').filter(Boolean)) {
+        cur = `${cur}/${seg}`
+        levels.push(cur)
+      }
+    }
+    for (const level of levels) {
+      if (this.ensuredDirs.has(level)) continue
+      let p = this.inFlightDirs.get(level)
+      if (!p) {
+        p = this.mkdirSingle(level)
+          .then(() => {
+            this.ensuredDirs.add(level)
+          })
+          .finally(() => {
+            this.inFlightDirs.delete(level)
+          })
+        this.inFlightDirs.set(level, p)
+      }
+      await p
+    }
+  }
+
+  async mkdir(dir: string): Promise<void> {
+    await this.ensureDir(dir)
   }
 
   private async pollFileInfo(remotePath: string, timeoutMs = 30_000, expectedSize?: number): Promise<OpenListFileInfo | null> {
@@ -273,6 +337,28 @@ export class OpenListClient {
     }
     if (!resp.ok || data?.code !== 200) {
       throw new Error('OpenList 重命名失败：' + (data?.message || data?.code || resp.status))
+    }
+  }
+
+  /**
+   * 云端跨目录移动（元数据操作，不重传字节）。
+   * 走 OpenList/AList v3 的 /api/fs/move：将 srcDir 下指定名称的条目移动到 dstDir。
+   */
+  async move(srcDir: string, dstDir: string, names: string[]): Promise<void> {
+    if (!names.length) return
+    await this.ensureToken()
+    const resp = await this.request('/api/fs/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.authHeader() },
+      body: JSON.stringify({ src_dir: srcDir, dst_dir: dstDir, names }),
+      signal: AbortSignal.timeout(META_TIMEOUT_MS),
+    })
+    const data: any = await resp.json().catch(() => ({}))
+    if (resp.status === 404 || data?.code === 404 || (data?.code !== 200 && /object not found|no such file/i.test(data?.message || ''))) {
+      throw new OpenListNotFoundError('OpenList 文件不存在：' + path.posix.join(srcDir, names[0] || ''))
+    }
+    if (!resp.ok || data?.code !== 200) {
+      throw new Error('OpenList 移动失败：' + (data?.message || data?.code || resp.status))
     }
   }
 

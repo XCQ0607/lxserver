@@ -77,9 +77,12 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `SUBSONIC_SOURCE_CROSS_PLATFORM` | `subsonic.source.crossPlatform` | Allow cross-platform candidate lookup | `true` |
 | `SUBSONIC_SOURCE_AUTOSWITCH_CUSTOM` | `subsonic.source.autoSwitchCustom` | Try other custom scripts on the same platform | `true` |
 | `ARTIST_MAX_FETCH_PAGES` | `artist.maxFetchPages` | Maximum fetch pages for artist tracks | `20` |
-| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | simple, standard, singer_name_quality_album, singer_name, name_singer | `simple` |
+| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`, `standard`, `singer_name_quality_album`, `singer_name`, `name_singer`, `custom` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM` | `system.allowUnsafeVM` | Allow VM mode custom source scripts (note security risks) | `false` |
 | `LX_READ_THROUGH_CACHE` | — | Enable server streaming read-through cache; set `0` to disable | `1` (enabled) |
+| `LX_READ_THROUGH_MAX_BYTES` | — | Maximum single-file size in bytes for streaming read-through cache (min `1024`, max `96 MiB`) | `96 MiB` |
+| `LX_MAX_CONCURRENT_CACHE_DOWNLOADS` | — | Maximum concurrent server cache downloads (range `1`–`8`) | `2` |
+| `NODE_OPTIONS` | — | Node.js runtime flags (Docker default `--max-old-space-size=1024`) | `--max-old-space-size=1024` (Docker) |
 | `STATIC_PATH` | — | Custom static frontend assets directory | `./public` |
 | `LX_USER_<username>` | `users` | Create account using a password string | — |
 
@@ -95,7 +98,11 @@ Options without environment mappings (configured in the admin UI or `config.js`)
 - `proxy.all.auto` (default `true`): smart auto proxy—tries direct connection first and falls back to the configured proxy on timeout/failure.
 - `proxy.cover.auto` (default `true`): smart cover proxy—automatically routes overseas/restricted covers through `/api/music/cover` with caching.
 - `proxy.music.*`, `proxy.customSource.*`, `proxy.app.*`: per-category outbound proxy overrides (`enabled` inherits the global switch when unset, forces direct when false, and enables when true; an empty category address falls back to `proxy.all.address`).
-- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), and `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`).
+- `subsonic.standalone`, `subsonic.localPlaylist`, `subsonic.customPlaylist`, `subsonic.saveDownload` (default `false`), `subsonic.publicLyricFallback` (default `true`, enables open-source lyric fallback when Subsonic lyrics miss), and `subsonic.openlistDelivery` (`direct` / `proxy` / `sign`, default `direct`).
+- `subsonic.transcode.enabled`, `subsonic.transcode.format`, `subsonic.transcode.maxConcurrent`: Subsonic server-side audio transcoding switch, target output format, and maximum concurrent transcode jobs.
+- `cache.customNamingTemplate` (default `{name} - {singer}`): system default custom filename template when `cache.namingPattern` is `custom`.
+- `cache.downloadDirTemplate` (default empty): system default multi-level download subdirectory template (e.g. `{singer}/{albumName}`), applied only to `music/` (never to temporary playback `cache/`).
+- `cache.platformTemplates` (default `{}`): system default per-platform naming and subdirectory overrides (`tx`/`wy`/`kg`/`kw`/`mg`/`local`), inherited by users who have not set per-platform overrides.
 
 See the [code defaults](https://github.com/XCQ0607/lxserver/blob/main/src/defaultConfig.ts).
 

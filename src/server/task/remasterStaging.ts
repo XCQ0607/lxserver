@@ -7,6 +7,8 @@ type Folder = 'cache' | 'music'
 interface Stage {
   owner: string
   namingPattern: string
+  customNamingTemplate?: string
+  downloadDirTemplate?: string
   createdAt: number
   indexes: Record<Folder, Record<string, CacheItem>>
 }
@@ -67,9 +69,12 @@ export class RemasterStagingStore {
     return stage
   }
 
-  create(owner: string, namingPattern: string) {
+  create(owner: string, namingPattern: string, customNamingTemplate?: string, downloadDirTemplate?: string) {
     const id = crypto.randomBytes(12).toString('hex')
-    this.load()[id] = { owner, namingPattern, createdAt: Date.now(), indexes: { cache: {}, music: {} } }
+    const stage: Stage = { owner, namingPattern, createdAt: Date.now(), indexes: { cache: {}, music: {} } }
+    if (customNamingTemplate !== undefined) stage.customNamingTemplate = customNamingTemplate
+    if (downloadDirTemplate !== undefined) stage.downloadDirTemplate = downloadDirTemplate
+    this.load()[id] = stage
     this.save()
     return PREFIX + id
   }

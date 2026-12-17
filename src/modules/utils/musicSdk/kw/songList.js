@@ -394,7 +394,11 @@ export default {
   },
 
   // 获取歌曲列表内的音乐
-  getListDetail(id, page, retryNum = 0) {
+  getListDetail(id, page, retryNumOrOpts = 0) {
+    const isOpts = retryNumOrOpts && typeof retryNumOrOpts === 'object'
+    const retryNum = isOpts ? (retryNumOrOpts.tryNum || 0) : (retryNumOrOpts || 0)
+    const onProgress = isOpts ? retryNumOrOpts.onProgress : undefined
+    onProgress?.({ type: 'stage', stage: 'fetching_songs', message: '正在拉取酷我音乐歌单...' })
     // console.log(id)
     // https://h5app.kuwo.cn/m/bodian/collection.html?uid=000&playlistId=000&source=5&ownerId=000
     // https://h5app.kuwo.cn/m/bodian/collection.html?uid=000&playlistId=000&source=4&ownerId=

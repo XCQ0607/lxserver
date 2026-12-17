@@ -80,6 +80,249 @@
     <script>window.LX_APP_ROLE = 'admin';</script>
     <script src="js/notification-engine.js"></script>
     <link href="vendor/fonts/inter.css" rel="stylesheet">
+    <style>
+        .config-field-full {
+            grid-column: 1 / -1;
+        }
+        .tpl-chip-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 8px;
+        }
+        .tpl-chip-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+        }
+        .tpl-chip-label {
+            font-size: 0.75rem;
+            color: var(--text-3);
+            margin-right: 2px;
+            flex-shrink: 0;
+        }
+        .tpl-var-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 0.74rem;
+            font-weight: 500;
+            line-height: 1.35;
+            border: 1px solid transparent;
+            cursor: pointer;
+            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+            user-select: none;
+        }
+        .tpl-var-pill:hover {
+            transform: translateY(-1px);
+            filter: brightness(0.97);
+            box-shadow: var(--shadow-sm);
+        }
+        .tpl-var-pill:active {
+            transform: translateY(0);
+        }
+        .tpl-var-pill code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.72rem;
+            font-weight: 600;
+            background: transparent;
+            padding: 0;
+        }
+        .tpl-var-pill.tone-indigo {
+            background: var(--accent-soft);
+            border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+            color: var(--accent-text);
+        }
+        .tpl-var-pill.tone-emerald {
+            background: var(--success-soft);
+            border-color: color-mix(in srgb, var(--success) 34%, transparent);
+            color: var(--success-text);
+        }
+        .tpl-var-pill.tone-amber {
+            background: var(--warning-soft);
+            border-color: color-mix(in srgb, var(--warning) 36%, transparent);
+            color: var(--warning-text);
+        }
+        .tpl-var-pill.tone-sky {
+            background: var(--info-soft);
+            border-color: color-mix(in srgb, var(--info) 34%, transparent);
+            color: var(--info-text);
+        }
+        .tpl-var-pill.tone-rose {
+            background: var(--danger-soft);
+            border-color: color-mix(in srgb, var(--danger) 34%, transparent);
+            color: var(--danger-text);
+        }
+        .tpl-var-pill.tone-violet {
+            background: color-mix(in srgb, var(--accent) 12%, var(--info-soft));
+            border-color: color-mix(in srgb, var(--accent) 30%, var(--info));
+            color: var(--accent-text);
+        }
+        .tpl-preset-pill {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 0.74rem;
+            line-height: 1.35;
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            color: var(--text-2);
+            cursor: pointer;
+            transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+        }
+        .tpl-preset-pill:hover {
+            border-color: var(--accent);
+            color: var(--accent-text);
+            background: var(--accent-soft);
+        }
+        .tpl-preview-bar {
+            grid-column: 1 / -1;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 12px 14px;
+            border-radius: var(--radius-md);
+            background: color-mix(in srgb, var(--accent) 5%, var(--surface-2));
+            border: 1px dashed color-mix(in srgb, var(--accent) 32%, var(--border));
+        }
+        .tpl-preview-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .tpl-preview-title {
+            font-size: 0.76rem;
+            font-weight: 600;
+            color: var(--accent-text);
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .tpl-preview-sample {
+            font-size: 0.72rem;
+            color: var(--text-3);
+        }
+        .tpl-preview-line {
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            flex-wrap: wrap;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 0.8rem;
+            word-break: break-all;
+            color: var(--text);
+        }
+        .tpl-preview-badge {
+            font-family: inherit;
+            font-size: 0.68rem;
+            font-weight: 600;
+            padding: 1px 7px;
+            border-radius: 999px;
+            flex-shrink: 0;
+        }
+        .tpl-preview-badge.is-music {
+            background: var(--success-soft);
+            color: var(--success-text);
+        }
+        .tpl-preview-badge.is-cache {
+            background: var(--info-soft);
+            color: var(--info-text);
+        }
+        .tpl-preview-dir {
+            color: var(--accent-text);
+            font-weight: 600;
+        }
+        .tpl-preview-file {
+            color: var(--text);
+        }
+        .tpl-sample-switcher {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            flex-wrap: wrap;
+        }
+        .tpl-sample-btn {
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.7rem;
+            font-weight: 500;
+            line-height: 1.35;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--text-2);
+            cursor: pointer;
+            transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+        }
+        .tpl-sample-btn:hover {
+            border-color: var(--accent);
+            color: var(--accent-text);
+        }
+        .tpl-sample-btn.active {
+            background: var(--accent-soft);
+            border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+            color: var(--accent-text);
+            font-weight: 600;
+        }
+        .tpl-validation-box {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            margin-top: 2px;
+        }
+        .tpl-validation-box:empty {
+            display: none;
+        }
+        .tpl-validation-msg {
+            font-size: 0.75rem;
+            line-height: 1.45;
+            padding: 6px 10px;
+            border-radius: var(--radius-sm);
+            border: 1px solid transparent;
+        }
+        .tpl-validation-msg.is-error {
+            background: var(--danger-soft);
+            border-color: color-mix(in srgb, var(--danger) 34%, transparent);
+            color: var(--danger-text);
+        }
+        .tpl-validation-msg.is-warning {
+            background: var(--warning-soft);
+            border-color: color-mix(in srgb, var(--warning) 36%, transparent);
+            color: var(--warning-text);
+        }
+        .ol-rename-option-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            margin: 10px 0 12px;
+            padding: 10px 12px;
+            border-radius: var(--radius-md);
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            font-size: 0.82rem;
+            color: var(--text-2);
+            cursor: pointer;
+            user-select: none;
+        }
+        .ol-rename-option-row input[type="checkbox"] {
+            margin-top: 2px;
+            accent-color: var(--accent);
+            flex-shrink: 0;
+            cursor: pointer;
+        }
+        .ol-rename-option-row code {
+            font-size: 0.78rem;
+            padding: 1px 4px;
+            border-radius: 4px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+        }
+    </style>
 </head>
 
 <body>
@@ -1278,8 +1521,8 @@
                                                 <span class="config-toggle-label">启用自定义歌曲目录 <button type="button"
                                                         class="help-icon" aria-label="查看帮助说明"
                                                         onclick="app.toggleHelp(this)"
-                                                        data-help="开启后将优先使用在配置文件（config.js）或用户设置中指定的自定义目录加载与存放歌曲。">?</button></span>
-                                                <span class="config-toggle-desc">优先使用自定义目录加载与存放本地歌曲</span>
+                                                        data-help="用于加载与扫描外部自定义曲库（如 NAS 挂载目录）；普通手动下载仍保存到 music/<user>/，歌单同步下载可选择保存到自定义目录并按需叠加目录模板。">?</button></span>
+                                                <span class="config-toggle-desc">用于加载与扫描外部自定义曲库（如 NAS 挂载目录）；普通手动下载仍保存到 music/&lt;user&gt;/，歌单同步下载可选择保存到自定义目录并按需叠加目录模板</span>
                                             </div>
                                             <label class="toggle-switch">
                                                 <input type="checkbox" name="user.enableCustomMusicDir" />
@@ -1320,7 +1563,32 @@
                                                 <option value="singer_name_quality_album">歌手 - 歌名 - 音质 - 专辑</option>
                                                 <option value="singer_name">歌手 - 歌名</option>
                                                 <option value="name_singer">歌名 - 歌手</option>
+                                                <option value="custom">自定义模板（高级）</option>
                                             </select>
+                                        </div>
+                                        <div id="admin-naming-summary-card"
+                                            class="config-field subsonic-item-card config-field-full ant-summary-card">
+                                            <input type="hidden" id="config-cache-custom-naming-template"
+                                                name="cache.customNamingTemplate" value="{name} - {singer}" />
+                                            <input type="hidden" id="config-cache-download-dir-template"
+                                                name="cache.downloadDirTemplate" value="" />
+                                            <input type="hidden" id="config-cache-platform-templates"
+                                                name="cache.platformTemplates" value="{}" />
+                                            <div class="ant-summary-head">
+                                                <div>
+                                                    <div class="config-label" style="margin-bottom:2px;">系统默认下载子目录与高级命名模板
+                                                        <button type="button" class="help-icon" aria-label="查看模板说明"
+                                                            onclick="app.toggleHelp(this)"
+                                                            data-help="设置全站默认的文件命名与下载保存子目录模板（仅作用于下载目录 music/，不影响 cache/）。支持可视化拖拽标签、缺失兜底、大小写转换、条件省略与自定义代码校验。用户在 Web 播放器单独设置后以用户设置为准。">?</button>
+                                                    </div>
+                                                    <span class="config-field-desc">与 Web 播放器一致的可视化标签拖拽工作室，支持多平台文件夹树预览与严格语法校验</span>
+                                                </div>
+                                                <button type="button" class="btn-primary ant-open-btn"
+                                                    onclick="window.AdminNamingStudio && window.AdminNamingStudio.openModal()">
+                                                    ✦ 可视化配置系统默认模板
+                                                </button>
+                                            </div>
+                                            <div id="admin-naming-summary-body"></div>
                                         </div>
                                         <div class="config-field subsonic-item-card">
                                             <label class="config-label">缓存文件自动保留时间 (天) <button type="button"
@@ -1719,6 +1987,40 @@
                                         <input type="hidden" name="subsonic.source.priority" value="kw,tx,wy,mg,kg" />
                                         <div class="tag-sortable-group" id="tag-group-source-priority"></div>
                                     </div>
+
+                                    <div class="config-toggle-row subsonic-item-card">
+                                        <div class="config-toggle-info">
+                                            <span class="config-toggle-label">服务端音频转码（ffmpeg） <button type="button"
+                                                    class="help-icon" aria-label="查看帮助说明"
+                                                    onclick="app.toggleHelp(this)"
+                                                    data-help="默认关闭。仅当客户端指定码率上限或目标格式、且无匹配副本时，由服务端调用 ffmpeg 实时降码率/换容器。开启后若本机未安装 ffmpeg，服务端将在后台自动下载匹配当前平台的静态二进制（无需手动配置，下载期间自动降级为原始直链）。">?</button></span>
+                                            <span class="config-toggle-desc" id="subsonic-ffmpeg-status">默认关闭；开启后缺少 ffmpeg 时自动按平台下载</span>
+                                        </div>
+                                        <label class="toggle-switch">
+                                            <input type="checkbox" name="subsonic.transcode.enabled" />
+                                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                        </label>
+                                    </div>
+
+                                    <div class="config-grid-2">
+                                        <div class="config-field subsonic-item-card">
+                                            <label class="config-label" for="subsonic-transcode-format">默认转码格式</label>
+                                            <span class="config-field-desc">客户端未显式指定 format 时使用的输出容器</span>
+                                            <select id="subsonic-transcode-format" name="subsonic.transcode.format"
+                                                class="form-input config-input">
+                                                <option value="mp3">MP3（兼容性最好）</option>
+                                                <option value="opus">Opus（低码率音质更优）</option>
+                                                <option value="aac">AAC</option>
+                                            </select>
+                                        </div>
+                                        <div class="config-field subsonic-item-card">
+                                            <label class="config-label" for="subsonic-transcode-max-concurrent">转码最大并发数</label>
+                                            <span class="config-field-desc">同时运行的 ffmpeg 进程上限，防止 CPU 过载（1-16）</span>
+                                            <input id="subsonic-transcode-max-concurrent" type="number" min="1" max="16"
+                                                name="subsonic.transcode.maxConcurrent"
+                                                class="form-input config-input" value="2" />
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
 
@@ -1915,6 +2217,19 @@
                                             </div>
                                             <label class="toggle-switch">
                                                 <input type="checkbox" name="subsonic.lyricTranslation" />
+                                                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                                            </label>
+                                        </div>
+                                        <div class="config-toggle-row subsonic-item-card">
+                                            <div class="config-toggle-info">
+                                                <span class="config-toggle-label">开启公开词库兜底 <button type="button"
+                                                        class="help-icon" aria-label="查看帮助说明"
+                                                        onclick="app.toggleHelp(this)"
+                                                        data-help="当 Subsonic 歌曲的本地 .lrc、内嵌歌词与内置音源均未命中时，自动从开源词库（LyricsPlus / LRCLIB）检索时间轴歌词。">?</button></span>
+                                                <span class="config-toggle-desc">本地/音源无歌词时兜底开源词库（LyricsPlus / LRCLIB）</span>
+                                            </div>
+                                            <label class="toggle-switch">
+                                                <input type="checkbox" name="subsonic.publicLyricFallback" />
                                                 <span class="toggle-track"><span class="toggle-thumb"></span></span>
                                             </label>
                                         </div>
@@ -3216,6 +3531,10 @@
                                         </div>
                                         <p class="config-hint" id="openlist-naming-advice">
                                             系统默认命名格式将用于未单独设置的用户；支持只读预览后批量对齐本地与云端文件名。</p>
+                                        <label class="ol-rename-option-row" for="openlist-rename-apply-dir-template">
+                                            <input type="checkbox" id="openlist-rename-apply-dir-template" />
+                                            <span>同时按目录模板重新整理 <code>music/</code> 子目录（跨目录移动，保留手动分类）</span>
+                                        </label>
                                         <div class="backup-policy-actions"><button type="button" class="btn-secondary"
                                                 id="openlist-rename-preview-btn"
                                                 onclick="app.previewCacheRename()">预览待改名清单</button><button type="button"
@@ -4612,6 +4931,8 @@
         </div>
     </div>
 
+    <script src="/js/naming-template.js"></script>
+    <script src="/js/admin-naming-studio.js"></script>
     <script src="app.js"></script>
     <script src="dash.js"></script>
 </body>

@@ -1,5 +1,55 @@
 # Changelog
 
+## v2.2.2 (2026-12-18)
+
+### 🌟 新增功能与体验升级
+
+- **可视化文件命名与多级下载子目录模板工作室、分平台独立规则与本地音乐多级目录重构 (#572)**：
+  - **统一模板引擎与分平台独立配置**：新增支持 22 个元数据/音质/来源变量（含 `{platform}`、`{albumArtist}`、`{year}`、`{genre}`、`{language}`、`{company}`、`{track}`、`{disc}`、`{bitrate}`、`{sampleRate}`、`{bitDepth}`、`{ext}` 等）的高级模板语法，支持缺省兜底（`{albumName|单曲}`）、大小写转换（`{$upper:singer}` / `{$lower:name}`）、条件整块省略（`[{track} - ]{name}`）与最多 5 级跨平台安全目录清洗；支持为 **QQ / 网易云 / 酷狗 / 酷我 / 咪咕 / 本地** 分别配置独立命名与目录覆盖规则，个人模板、自定义预设与平台规则均持久化至各用户 `data.json`，管理后台同步新增系统级默认模板与默认分平台规则配置（`cache.platformTemplates`），未单独设置的用户自动继承系统默认。
+  - **弹出式可视化拖拽工作室（Web 端 + 管理后台同步）**：支持变量标签拖拽排序/拖入定位、点击标签可视化配置兜底/大小写/省略、自定义代码双模式与严格语法校验拦截、撤销/重做及自定义预设保存；右侧内置可展开的文件夹结构实时对比预览（Web 端支持切换真实曲库与内置示例，并可按「全部 / 仅歌单文件夹 / 仅普通下载」筛选预览差异；后台支持 `music/<user>` / `data/music/<user>` 与模拟同步歌单叠加预览）；整理已有歌曲弹窗支持先预检冲突组并手动选择冲突策略（自动追加 `(ID)` 后缀或跳过），并同步联动 OpenList 云端改名、缓存移入下载目录（`cache → music`）、手动关联与洗版暂存。
+  - ![Web 播放器文件命名与下载目录模板配置](md/log/2.2.2-1.png)
+  - ![管理后台系统默认文件命名与下载目录模板配置](md/log/2.2.2-2.png)
+  - **歌单同步下载目录模板联动与实时重组**：在「歌单同步下载面板」与「模板配置弹窗」双入口提供实时双向同步的「歌单同步下载叠加子目录模板」开关；切换开关后实时弹出确认面板，支持一键将已同步歌单中的现有歌曲自动移动至 `<歌单名>/<模板目录>/歌曲` 或一键恢复平铺至 `<歌单名>/歌曲`（`POST /api/user/sync-download/reorganize`，同时兼容 `root`、`data` 与自定义目录 `custom`）；同步下载落盘歌曲自动标记目录保护，防止常规「整理已有歌曲」误拆散歌单文件夹。
+  - **本地音乐标签列与非自定义目录树形多选筛选升级**：重构本地音乐与自定义目录列表为统一响应式网格（`.lm-grid-row`），消除多级目录标签与文件大小重叠，统一彩色平台胶囊、尾部优先多级目录胶囊（支持单击一键筛选并自动切换至下载目录）；非自定义目录「选择筛选目录」弹窗升级为对齐自定义目录的可折叠多级树形体验，支持全部展开/折叠、树形搜索、多选目录（含 `Ctrl` 多选与父级自动包含子级）、行内重命名/删除及多级新建目录，并修复目录曲目计数显示为 `0` 的问题。
+- **Subsonic 服务端转码后台配置、按需自动下载 ffmpeg**：管理后台「Subsonic 配置 → 音质与音源优选」新增「服务端音频转码（ffmpeg）」开关、默认转码格式（`mp3`/`opus`/`aac`）、最大并发数配置及 `ffmpeg` 运行状态实时展示；保持 Docker 镜像精简不默认打包 `ffmpeg`，仅当开启转码且本机缺少 `ffmpeg` 时在启动或保存配置后于后台按平台自动下载静态 `ffmpeg` 二进制（同时在 `scripts/download-binary.js` 提供 `--ffmpeg` 可选下载模式，下载前自动降级为原始直链）
+- **自定义源手动检查更新与单源重载检查**：
+- ![更新](md/log/2.2.2-4.png)
+- 新增 `POST /api/custom-source/check-updates` 接口，并在设置页自定义源标题栏、自定义源管理弹窗工具栏新增「检查更新」按钮，同时将单源卡片上的重载按钮开放至所有已启用且有管理权限的自定义源；点击后自动清除旧状态缓存并增量重新加载对应沙箱脚本，即时触发 `lx.send('updateAlert')` 与 `lx.request` 更新响应嗅探并刷新更新横幅（无需重启服务端）。
+- **多平台额外搜索源（扩展资料库）、智能转源匹配与本地曲库兜底 (#566)**：
+- ![多平台额外搜索源](md/log/2.2.2-3.png)
+  - **6 大扩展资料库接入**：在原有国内 5 大音源基础上，新增 **本地歌曲**（聚合 `music`/`cache` 与自定义目录）、**Apple Music**（支持切换 `us`/`hk`/`tw`/`jp`/`kr`/`gb`/`cn` 地区）、**Deezer**、**YouTube Music**、**Spotify**（免登录匿名 Pathfinder 通道，自动提取 TOTP 与查询哈希并本地缓存）及 **汽水音乐**（仅歌曲）的搜索与歌手/专辑详情浏览（新增 `GET /api/music/search/sources`，扩展 `/api/music/search`、`artistDetail`/`artistAlbums`/`artistSongs`/`albumSongs` 与 `singerFingerprints`）；自动沿用系统「智能自动代理」与「智能代理封面」（补齐 `spotify` 及 `picUrl`/`avatar` 代理），并支持歌手搜索卡片异步补全缺失头像与专辑/单曲计数。
+  - **「额外搜索源」面板、转源严格度与本地兜底**：在「设置 → 逻辑」新增「额外搜索源」管理面板，支持各源独立启用与全网聚合开关、拖动排序「转换平台优先级」、开启「搜索页自动匹配可播源」（带实时匹配进度条与失败重试）及「播放兜底本地歌曲」（国内 5 源无版权时自动匹配本地音频播放）；新增「转源匹配严格度」（严格 / 平衡 / 宽松 / 自定义微调时长误差、跨语种歌手匹配与 Live/伴奏/器乐等变体过滤）。
+  - **洛雪同步歌单收藏守卫**：扩展源歌曲加入喜欢或歌单时自动尝试转换为国内 5 大可同步音源；未匹配国内音源或本地歌曲未关联平台 ID 时拦截写入并提示，避免向洛雪客户端同步无法识别的外部源条目。
+- **本地音乐智能检测/手动关联支持扩展源与跨语种歌手双开关**：
+  - 「智能检测」（`AutoLinkQueue`）与「手动关联索引」动态接入已启用的扩展搜索源（`apple`/`deezer`/`ytm`/`qishui`/`spotify`）及 `appleCountry`，关联后自动写入 ID3/封面并尝试拉取保存 `.lrc` 歌词，在「本地歌曲」搜索中可直接检索并播放本地音频（同时收紧洛雪同步歌单守卫仅允许国内 5 源写入）。
+  - 「智能检测」面板新增 **「跨语种歌手匹配」** 独立双开关（**主要源**默认关闭以免误配翻唱，**额外源**默认开启以支持中文与拼音/英文艺人互匹配，附带即时悬浮提示），并优化右侧「处理列表」最小高度与平滑加载图标。
+  - ![智能检测扩展源与跨语种双开关](md/log/2.2.2-6.jpg)
+  - ![本地歌曲搜索已链接与未链接曲目](md/log/2.2.2-7.jpg)
+- **多源开源歌词解析、全链路公开词库兜底与简繁中文歌词转换**：
+  - **官方原生 + 开源词库多级解析**：新增 `extendedLyrics.ts`，为 `YouTube Music`（`next + browse`）与 `汽水音乐`（分享页 `_ROUTER_DATA`）接入免登录官方原生时间轴歌词，集成 **LyricsPlus (YouLy+)** 多镜像与 **LRCLIB** 开源时间轴词库（内置原曲变体过滤，自动剔除 Live/Remix/Cover/伴奏），未命中时再兜底国内 5 源歌词；「设置 → 额外搜索源」卡片新增 `本地歌词` / `官方歌词` / `词库歌词` 能力标签及集成词库说明。
+  - **前后端独立公开词库兜底开关**：Web 播放器「设置 → 歌词与缓存」新增 **「启用公开词库兜底」**（`enablePublicLyricFallback`，覆盖在线源与本地无内嵌歌词歌曲），管理后台「Subsonic 配置」新增 **「开启公开词库兜底」**（`subsonic.publicLyricFallback`）。
+  - **简繁中文歌词互斥转换**：Web 播放器「设置 → 歌词与缓存」新增互斥的 **「简体中文歌词」** 与 **「繁体中文歌词」** 开关（两者同关时保留原版），服务端基于 `opencc-js` 同步转换歌词正文与翻译并保留 LRC 时间轴与标签。
+  - ![简体中文歌词与繁体中文歌词互斥开关](md/log/2.2.2-8.png)
+  - ![Web 播放器启用公开词库兜底开关](md/log/2.2.2-9.png)
+  - ![管理后台 Subsonic 开启公开词库兜底开关](md/log/2.2.2-10.jpg)
+
+### 🐛 缺陷修复与体验优化
+
+- **歌单同步下载重复请求音源与「本地已有直接跳过」开关 (#585)**：修复歌单同步下载时因音源自动降级或音频格式纠正导致本地索引音质与目标音质不一致，从而在后续同步中反复将已下载老歌判定为待升级、触发「先请求自定义音源接口再判定本地已有跳过」的问题；新增 `resolvedQualities` 记录已按目标音质尝试过的歌曲（仅当用户切换新的目标音质时才重新尝试升级）与 `altSongIds` 记录跨平台换源歌曲映射（防止下次同步被误删并重下），并在 `custom` 目录下补齐同音质物理文件存在性预判。同步在「同步下载」面板与 `/api/user/sync-download/settings` 接口新增 **「本地已有直接跳过」**（`skipExisting`）开关，开启后仅下载歌单新增歌曲，本地已存在的曲目不检查音质差异、不请求音源。
+- **发现页与搜索多平台版本弹窗支持各平台 MV 角标与直达播放**：在搜索页「多平台版本」弹窗（`openMergedSourcesModal`）与发现页「多平台切换」弹窗（`pickAlternateSource`）中为每个平台条目接入 `SongMvManager.renderBadge` 与 `hydrateContainer` 异步探测，自动识别各平台是否存在关联 MV 并展示独立 `MV` 角标，点击即可直接播放对应平台的 MV。
+  - ![多平台版本弹窗 MV 角标](md/log/2.2.2-5.png)
+- **全站图片占位符统一升级为文字渐变 SVG**：将歌手搜索卡片、歌手详情页（头部/迷你栏/歌曲行/专辑卡片）、专辑搜索与详情页、收藏/不喜欢列表（歌手/专辑）、播放队列、多平台聚合/音源切换弹窗、本地缓存列表以及发现页汽水歌单/匹配歌曲等此前仍使用静态 `logo.svg` 兜底的位置，统一接入 `CoverPlaceholder` 文字渐变占位与加载失败自动回退。
+- **全站错误提示界面统一与失败重试优化**：新增 `formatErrorReason` 将 `Failed to fetch`、网络断开、请求超时等底层英文异常统一转换为可读中文提示，并将在线搜索（含分页/聚合搜索无结果失败态）、歌手歌曲/专辑详情、歌单同步下载状态、缓存列表、歌曲评论、Token 调用日志、本地音乐手动匹配搜索及 MV 播放/列表弹窗的生硬纯文本错误提示统一升级为 `renderErrorState` 提示界面，附带图标、失败原因与一键「重试获取」按钮。
+- **全平台歌曲搜索多接口冗余与风控/软拦截自动降级 (#584)**：为 **网易云（`wy`）、酷狗（`kg`）、酷我（`kw`）、QQ 音乐（`tx`）、咪咕（`mg`）** 五大音源搜索模块补齐主备多接口自动降级与异常重试机制，改善海外/机房 IP 或特定网络环境下搜索无结果的问题：网易云主用 `https://music.163.com/api/cloudsearch/pc` 并保留 `eapi /api/cloudsearch/pc` 与 `eapi /api/search/song/list/page` 兜底；酷狗在 `songsearch.kugou.com/song_search_v2` 报错或遭遇软拦截返回空列表（`total === 0`）时自动降级至 `mobilecdnbj.kugou.com/api/v3/search/song` 并统一字段映射；酷我支持 `http://search.kuwo.cn/r.s` 与 `https://search.kuwo.cn/r.s` 主备切换；QQ 音乐签名请求新增 `u.y.qq.com` → `u6.y.qq.com` 双主机容灾；咪咕在 `jadeite.migu.cn` 搜索失败或为空时自动降级至 `c.musicapp.migu.cn` 与 `app.c.nf.migu.cn`。
+- **多音源搜索播放自动下载高 CPU/内存占用与 Docker 层数优化 (#579)**：为 `fileCache.downloadAndCache` 新增全局下载并发信号量（默认 `2`，支持 `LX_MAX_CONCURRENT_CACHE_DOWNLOADS` 配置与排队期间 `AbortSignal` 取消），合并单首歌曲落盘后的多次同步 `MusicTagger` 读写与重写为单次 `loadPath` + `save()`，并为封面下载新增 `10 MiB` 大小上限；修复 `userApi.ts` 中 `decontextify` 缺失循环引用检测导致指数级递归的问题，无人启用的禁用 `_open` 公开源改为按需加载不再常驻 `vm2` 沙箱；将 `/api/music/download?tag=1` 改造为流式落盘与流式回传（消除 3 倍整文件内存驻留），并为 `publishReadThrough` 增加 `LX_READ_THROUGH_MAX_BYTES` 上限、头部预检与分块读取释放；合并 `Dockerfile` `final` 阶段 `RUN` 与 `ENV` 指令、优化构建缓存，新增轻量免鉴权健康检查接口 `GET /api/health` 及 Docker `HEALTHCHECK` 探针，并补充默认 `NODE_OPTIONS='--max-old-space-size=1024'` 与 `docker-compose.yml` 内存限制参考配置。
+- **自定义源本地文件上传禁用 VM 提示被覆盖修复 (#580 @zchunh-max)**：`/api/custom-source/validate` 在 `disabledVM: true` 时补充返回明确的 VM 禁用提示 `message`，前端 `handleFileUpload` 改为优先展示该提示而非 `validation.error`（`初始化超时...`），避免需要原生 VM 模式的混淆/自校验音源（如新版 ikun 音源）在后台未开启 `system.allowUnsafeVM` 时误报脚本未调用 `lx.send`。
+- **Subsonic 显式 `format` 优先选源与转码跳过内嵌封面图 (#574 @pyss56)**：优化 Subsonic 缓存与 OpenList 候选探测顺序（`getCacheProbeOrder`），当客户端显式指定音频 `format`（如 `mp3`）时，在满足 `maxBitRate` 上限的前提下优先命中目标容器副本、将不匹配容器（如 `flac`）置后，避免已有 `mp3` 副本却先挑 `flac` 触发无谓转码（未声明 `format` 时保持 `quality.priority` 原序）；服务端 `ffmpeg` 转码参数新增 `-vn` 丢弃内嵌封面图等视频流，大幅降低带封面曲目在网盘直链上的首包延迟。
+- **手机端搜索联想词点按失效修复 (#573 @pokemonred06-creator)**：修复移动端搜索框点按联想词时输入框提前失焦关闭弹窗导致搜索未提交、以及聚合分批结果替换按压节点的问题；改为在主指针按压期间保留当前项并暂缓列表重建，仅在原位抬起（位移不超过 `10px` 且命中同一选项）时提交一次搜索，滑动或取消时正常释放并补渲染暂存结果。
+- **搜索联想词展开与触摸交互体验优化**：为搜索联想词按压增加即时高亮反馈并在滑动取消或窗口失焦时自动清理状态；选词或提交搜索后自动失焦以收起移动端软键盘，按 `Esc` 关闭后在聚焦状态下再次点击输入框可直接复用缓存重开；连续输入关键词时改为保留旧联想列表并等待新结果平滑替换（全源无结果时再收起），消除输入过程中的闪烁并通过递增请求令牌防止同词重开竞态。
+- **手机端歌单详情滚动与紧凑折叠修复 (#571 @pokemonred06-creator)**：重构移动端（`≤ 1024px`）歌单详情页为统一滚动容器（`#sl-detail-scroll`）并为底部展开的播放器预留底部空间，解决从封面或简介区域向下滑动无法进入歌曲列表的问题；手势释放且滚动静止 `120ms` 后切换为紧凑迷你栏并定位至第一首歌，回到顶部时自动恢复完整介绍（短歌单也可通过顶部 `8px` 缓冲上滑恢复），并同步升级 Service Worker 缓存版本。
+- **移动端歌单详情交互与视觉细节优化**：补齐移动端歌单详情页与全局「回到顶部」悬浮按钮的滚动容器联动，滚动时实时同步迷你栏「展开/顶部」按钮状态；收紧手机端大窗首屏内边距与封面间距以便提前露出歌曲列表，解除迷你栏标题宽度截断限制并增强吸顶层次阴影与按钮触控高度，同时支持批量与排序工具栏在滚动时吸顶。
+- **自定义源远程链接导入确认原生 VM 后失败修复 (#570 @kolinabir)**：修复 `handleUrlImport` 在服务端返回 `requireUnsafe` 并由用户点击「允许并导入」重试时引用未定义变量 `filename` 导致 `ReferenceError` 的问题；同时为重试响应补齐失败状态检查（`!retryResp.ok || result.success === false`），避免重试失败时误提示 `已导入: undefined` 并触发列表刷新。
+
 ## v2.2.1 (2026-11-24)
 
 ### 🌟 新增功能与体验升级
@@ -35,13 +85,14 @@
 ### 🐛 缺陷修复与体验优化
 
 - **用户目录存储精简与统一整合**：将用户目录下的 `subsonic-meta.json`、`subsonic-scrobbles.json`、`subsonic-playqueue.json`、`subsonic-bookmarks.json`、`subsonic-preferences.json`、`subsonic-local-state.json`、`subsonic-local-registry.json` 统一合并至单个 `subsonic.json`（按 `meta`、`scrobbles`、`playqueue`、`bookmarks`、`preferences`、`localState`、`localRegistry` 字段划分，并由 `subsonicStore.ts` 提供按用户串行化锁与原子写入）；同时将 `token.json` 与 `soundEffects.json` 合并存储至 `data.json` 的 `token` 与 `soundEffects` 字段中，大幅减少用户目录散落文件数量（无旧文件自动迁移逻辑）。
-
 - **本地/NAS/挂载音乐防误判断流与全网找源修复 (#541)**：Web 播放器将本地/缓存/OpenList/`custom` 目录流的缓冲卡顿超时放宽至 30 秒，修复本地曲目重试时跳过直链命中与 `runRecoveryFlow` 误走全网换源的问题；服务端修复 `/api/music/url` 中 `customLocalUrl` 兜底分支恒抛异常的逻辑缺陷，自定义目录音频传输复用 `serveFile` 补全 `Range`/416/`HEAD` 与断连销毁流支持；`playSong` 切歌时支持 `AbortController` 取消过期在线解析请求，并清理 `probeUrl`/`applyAutoProxy`/`prefetchManager` 的响应体与重复缓冲。
 - **高 CPU 占用、$O(n^2)$ 音源重载放大与 Web 播放假断连修复 (#536)**：
+
   - **自定义音源沙箱与增量重载**：为 `userApi.ts` 每个 VM2 实例代理跟踪定时器与事件并在覆盖/卸载/重载时通过 `dispose()` 彻底清理，校验用 `temp_*` 改为 `ephemeral` 模式用完即毁；单源增删改/开关/排序改为增量加载与卸载，消除 $O(n^2)$ 全量重跑并合并并发初始化请求。
   - **本地歌词与热路径 I/O 优化**：`downloadLyrics.ts` 去除无在线 SDK 时的重复本地扫描，`fileCache.ts` 去除 `checkLyricCache` 热路径同步递归全盘 `readdirSync`，`CacheIndexManager` 改为原子写盘与紧凑序列化，`checkCache()` 与 `syncCacheIndex()` 消除全表拷贝与重复 `MusicTagger` 解析，`customMusicManager.ts` 按文件状态缓存 `getVersion()` 并在大曲库扫描时定期让出事件循环。
   - **前端抗抖动与空转治理**：`checkServerOnline()` 超时放宽至 5000ms 并增加重试避免服务端高负载误报断连；本地曲目跳过 `prefetchManager.bufferer` 并发预加载；`visualizer.js` 缓存主题色与缓冲区并在暂停时停止 rAF；`sound-effects.js` 3D 环绕、`app.js` 逐字歌词与 30 秒后台轮询及 `download_manager.js` 速度刷新在暂停/后台/空闲态大幅降低无效开销。
 - **OpenList、Subsonic、下载与 WebDAV/同步稳定性加固**：
+
   - 修复 `openlistClient.ts` 并发登录与 401/探测清空 Token 竞态、元数据/完整性 JSON 损坏崩溃、`resolveOpenlistCacheEntry()` 瞬时错误 30 秒负缓存及取消信号未透传；`subsonic.ts` 统一代理 `User-Agent` 并修复转码排队断连泄漏。
   - 修复 `parallelDownload.ts` 确定性 Range 不匹配无效重试与临时目录清理、`readThroughCapture.ts` 早关闭临时文件泄漏、`downloadQuality.ts` 取消信号、`autoLinkQueue.ts` 唯一临时文件与 `userApi.ts` 音源耗尽错误码 `PLATFORM_SOURCE_UNAVAILABLE`。
   - 修复 `webdavSync.ts` 恢复失败永久锁死维护状态与路径前缀边界、`webdavTransfer.ts` 多余 `DELETE` 404、`src/server/sync/` 异常吞噬与并发同步，以及 `user_sync.js` 歌单并发读写覆盖与 `4100` 重连死循环。
@@ -52,7 +103,6 @@
 - **本地/自定义歌曲播放防跳歌与大曲库卡顿优化 (#545 @xinghuoseo)**：`/api/music/url` 对已带本地直链的 `custom` 目录歌曲直接原样回传，不再误走外部平台源解析导致 `500`；Web 播放器将本地/自定义音频缓冲停滞检测阈值从 4 秒放宽至 15 秒，并在 `runRecoveryFlow` 中为 `custom` 目录歌曲提供原地重试（最多 2 次、800ms 退避），达上限后提示失败而不触发外部换源或自动跳歌；优化 `subsonicLocal`（按 `mtime`/`size` 复用已解析路径、60 秒缓存 TTL、`registry` 按需落盘）与 `ratingService`（`WeakMap` 引用索引与 2 秒列表缓存），显著降低大曲库重建与批量评分对事件循环的阻塞。
 - **自动关联歌词匹配与跨源歌词缓存校验修复 (#537 @xinghuoseo)**：`autoLinkQueue` 搜索自动关联结果时新增歌名与歌手归一化校验（兼容声学指纹识别目标与未知标签，并支持多歌手拆分），避免仅凭时长接近误关联其它语种歌曲；`checkLyricCache` 物理扫描兜底与 `checkCustomLyricCache` 兜底匹配增加平台 `source` 一致性校验，防止不同平台同数字 ID 缓存歌词互相串号。
 - **Subsonic 302 签名透传与 OpenList 同步/校验开销收敛 (#527 @pyss56)**：`safeRedirect` 仅在 URL 含非 ASCII 字符时执行 `encodeURI`，避免破坏 AWS4 等已签名直链；事件驱动同步节流（最小间隔 5 分钟）、轮内本地 SHA-256 去重缓存、稳态已验证记录跳过逐行 `getFileInfo`、恢复清单指纹零写入、云端缺失自动重传限次（`MAX_CLOUD_MISSING_RETRIES = 3`）以及恢复时按 5 种命名模板反解析云端文件名元数据。
-
 - **自定义音源更新嗅探误判与非脚本下载校验修复 (#513)**：收紧 `userApi.ts` 中 `lx.request` 对 HTTP 响应的更新提醒自动嗅探条件，避免将普通取链响应里的 `msg` + `url`（以及音频/媒体文件链接）误判为脚本 `updateUrl`；同时在 `customSourceHandlers.ts` 的远程脚本下载阶段增加 `Content-Type` 与文件头校验，拦截音频流（如 `fLaC`）、二进制文件及 HTML 网页，防止非脚本内容传入沙箱执行。
 - **自定义音源链接探测与无损静默降级回退 (#525 @pokemonred06-creator)**：获取自定义音源音乐链接后增加带超时的 `HEAD` 探测（最多跟随 5 次重定向并按跳重算代理），自动过滤 `401`/`403`/`404`/`410` 等错误状态及非音频响应页，同时容忍 `405`/`501` 与探测超时；请求无损音质时结合扩展名、响应头与有损文件名前缀识别静默降级，多源场景下暂存首个可用有损链接并继续尝试后续音源寻找无损，全部失败后再回退兜底。跨源搜索新增 5 秒超时与超时缓存清理，替代音源搜索与解析共享 8 秒截止时间，并补齐 OpenList 元数据延迟写入的 `flushMetadata()` 刷新机制。
 - **网易云音乐歌单详情加载失败修复 (#553)**：将 `wy/songList.js` 中已失效的 `https://music.163.com/api/linux/forward`（502）转发请求切换为直连 `https://music.163.com/weapi/v3/playlist/detail`（使用现有 `weapi` 加密），同时修正仅在第一页且数量匹配时走直出分支，按页切片解析曲目并在空页时直接返回 `[]`。

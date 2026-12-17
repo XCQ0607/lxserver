@@ -107,7 +107,19 @@
       if (!resp || !resp.success) {
         $('sd-playlist-loading')?.classList.add('hidden')
         const list = $('sd-playlist-list')
-        if (list) list.innerHTML = `<div class="text-center py-8 text-red-500 text-xs">${(resp && resp.message) || '加载失败，请检查登录状态'}</div>`
+        const reason = typeof window.formatErrorReason === 'function'
+          ? window.formatErrorReason(resp && resp.message, '加载失败，请检查登录状态')
+          : ((resp && resp.message) || '加载失败，请检查登录状态')
+        if (list) {
+          list.innerHTML = typeof window.renderErrorState === 'function'
+            ? window.renderErrorState({
+                title: '获取同步歌单失败',
+                subtitle: reason,
+                retryOnClick: 'window.SyncDownloadPanel?.loadStatus?.()',
+                wrapperClass: 'py-10 px-4'
+              })
+            : `<div class="text-center py-8 text-red-500 text-xs">${_esc(reason)}</div>`
+        }
         return
       }
       _currentData = resp.data
@@ -121,7 +133,19 @@
       console.warn('[SyncDownload] 加载状态失败:', e)
       $('sd-playlist-loading')?.classList.add('hidden')
       const list = $('sd-playlist-list')
-      if (list) list.innerHTML = `<div class="text-center py-8 text-red-500 text-xs">加载失败: ${e.message}</div>`
+      const reason = typeof window.formatErrorReason === 'function'
+        ? window.formatErrorReason(e, '请检查网络连接或稍后重试')
+        : (e.message || '请检查网络连接或稍后重试')
+      if (list) {
+        list.innerHTML = typeof window.renderErrorState === 'function'
+          ? window.renderErrorState({
+              title: '获取同步歌单失败',
+              subtitle: reason,
+              retryOnClick: 'window.SyncDownloadPanel?.loadStatus?.()',
+              wrapperClass: 'py-10 px-4'
+            })
+          : `<div class="text-center py-8 text-red-500 text-xs">加载失败: ${_esc(reason)}</div>`
+      }
     }
   }
 
@@ -144,11 +168,20 @@
     const embedSw = $('sd-embed-lyric-switch')
     if (embedSw) embedSw.checked = data.syncDownload?.embedLyric !== false
 
+    // 歌单目录下应用自定义子目录模板开关（默认 false）
+    const applyDirSw = $('sd-apply-dir-template-switch')
+    if (applyDirSw) applyDirSw.checked = !!data.syncDownload?.applyDirTemplate
+    refreshDirTemplateHint(data.storageLocation)
+
     // 同步目标音质
     const qualitySelect = $('sd-quality-select')
     if (qualitySelect) {
       qualitySelect.value = data.syncDownload?.preferredQuality || '320k'
     }
+
+    // 本地已有直接跳过开关（默认 false）
+    const skipExistingSw = $('sd-skip-existing-switch')
+    if (skipExistingSw) skipExistingSw.checked = !!data.syncDownload?.skipExisting
 
     // 时间信息
     const lastTime = $('sd-last-sync-time')
@@ -220,9 +253,45 @@
       }
 
       // 更新 footer 目录显示
-      const dirDisplay = { root: 'music/用户/歌单名/', data: 'data/music/用户/歌单名/', custom: '自定义目录/歌单名/' }
-      const footerDir = $('sd-footer-dir')
-      if (footerDir) footerDir.textContent = dirDisplay[curLoc] || `${curLoc}/`
+      refreshDirTemplateHint(curLoc)
+    }
+  }
+
+  const refreshDirTemplateHint = (storageLocOverride) => {
+    const loc = storageLocOverride || window._sdStorageLocation || _currentData?.storageLocation || 'data'
+    const basePrefix = loc === 'root' ? 'music/<用户>/<歌单名>'
+      : loc === 'custom' ? '自定义目录/<歌单名>'
+      : 'data/music/<用户>/<歌单名>'
+    const applyDirSw = $('sd-apply-dir-template-switch')
+    const enabled = applyDirSw ? !!applyDirSw.checked : !!_currentData?.syncDownload?.applyDirTemplate
+    const dirTpl = (window.settings?.serverDownloadDirTemplate || '').trim()
+    const platformTpls = window.settings?.serverPlatformTemplates || {}
+    const platformDirOverrideCount = Object.values(platformTpls).filter(
+      v => v && v.enabled && typeof v.downloadDirTemplate === 'string' && v.downloadDirTemplate.trim() !== ''
+    ).length
+    const platformNote = platformDirOverrideCount > 0
+      ? ` <span class="text-sky-600 dark:text-sky-400 font-medium">（另已启用 ${platformDirOverrideCount} 个平台独立目录规则，下载时将按歌曲所属平台生效）</span>`
+      : ''
+
+    const hintEl = $('sd-dir-template-path-hint')
+    if (hintEl) {
+      if (!enabled) {
+        hintEl.innerHTML = `当前路径结构：<code class="font-mono text-emerald-600 dark:text-emerald-400">${_esc(basePrefix)}/歌曲文件</code>`
+      } else if (dirTpl) {
+        hintEl.innerHTML = `当前路径结构：<code class="font-mono text-teal-600 dark:text-teal-400">${_esc(basePrefix)}/${_esc(dirTpl)}/歌曲文件</code>${platformNote}`
+      } else if (platformDirOverrideCount > 0) {
+        hintEl.innerHTML = `当前路径结构：<code class="font-mono text-emerald-600 dark:text-emerald-400">${_esc(basePrefix)}/歌曲文件</code> <span class="text-sky-600 dark:text-sky-400 font-medium">（已启用 ${platformDirOverrideCount} 个平台独立目录规则，对应平台将按独立模板归档）</span>`
+      } else {
+        hintEl.innerHTML = `当前路径结构：<code class="font-mono text-emerald-600 dark:text-emerald-400">${_esc(basePrefix)}/歌曲文件</code> <span class="text-amber-600 dark:text-amber-400 font-medium">（当前未设置子目录模板，前往设置配置后生效）</span>`
+      }
+    }
+
+    const footerDir = $('sd-footer-dir')
+    if (footerDir) {
+      const footerBase = loc === 'root' ? 'music/用户/歌单名/'
+        : loc === 'custom' ? '自定义目录/歌单名/'
+        : 'data/music/用户/歌单名/'
+      footerDir.textContent = (enabled && dirTpl) ? `${footerBase}${dirTpl}/` : footerBase
     }
   }
 
@@ -483,13 +552,15 @@
   // 同步运行时锁定 / 停止时解锁所有可配置控件
   // ─────────────────────────────────────────────
   const setSettingsLocked = (locked) => {
-    // 顶部三个主控件
+    // 顶部主控件
     const masterSw = $('sd-master-switch')
     const qualitySel = $('sd-quality-select')
     const storageSel = $('sd-storage-select')
+    const applyDirSw = $('sd-apply-dir-template-switch')
     if (masterSw)  masterSw.disabled  = locked
     if (qualitySel) qualitySel.disabled = locked
     if (storageSel) storageSel.disabled = locked
+    if (applyDirSw) applyDirSw.disabled = locked
 
     // 所有歌单的启用 toggle
     document.querySelectorAll('.sd-playlist-toggle').forEach(chk => {
@@ -650,6 +721,21 @@
     }
   }
 
+  const onSkipExistingChange = async (enabled) => {
+    try {
+      const resp = await apiFetch('/api/user/sync-download/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ skipExisting: !!enabled }),
+      })
+      if (resp?.success === false) throw new Error(resp.message || '保存跳过已有歌曲开关失败')
+      if (_currentData?.syncDownload) _currentData.syncDownload.skipExisting = !!enabled
+    } catch (e) {
+      console.warn('[SyncDownload] 保存跳过已有歌曲开关失败:', e)
+      const sw = $('sd-skip-existing-switch')
+      if (sw) sw.checked = !enabled
+    }
+  }
+
   const onDownloadLyricChange = async (enabled) => {
     try {
       const resp = await apiFetch('/api/user/sync-download/settings', {
@@ -677,6 +763,72 @@
       console.warn('[SyncDownload] 保存嵌入 USLT 开关失败:', e)
       const sw = $('sd-embed-lyric-switch')
       if (sw) sw.checked = !enabled
+    }
+  }
+
+  const promptAndReorganizeSyncDir = async (enabled) => {
+    const title = enabled ? '应用子目录模板到已有同步歌单' : '恢复同步歌单平铺目录'
+    const msg = enabled
+      ? '已开启「歌单目录下应用自定义子目录模板」。是否立即将已同步歌单中的现有歌曲自动移动到对应的模板子目录？（如 <歌单名>/<模板目录>/歌曲，自定义目录与内置目录均支持）'
+      : '已关闭「歌单目录下应用自定义子目录模板」。是否立即将已同步歌单子目录中的现有歌曲自动恢复平铺到各自歌单根目录？（<歌单名>/歌曲）'
+
+    let confirmed = false
+    if (typeof window.showSelect === 'function') {
+      confirmed = await window.showSelect(title, msg)
+    } else {
+      confirmed = window.confirm(`${title}\n\n${msg}`)
+    }
+    if (!confirmed) return
+
+    if (typeof window.showLoading === 'function') {
+      window.showLoading(enabled ? '正在按模板整理同步歌单目录...' : '正在恢复同步歌单平铺目录...')
+    }
+    try {
+      const resp = await apiFetch('/api/user/sync-download/reorganize', {
+        method: 'POST',
+        body: JSON.stringify({ applyDirTemplate: !!enabled }),
+      })
+      if (typeof window.hideLoading === 'function') window.hideLoading()
+      if (!resp || resp.success === false) {
+        throw new Error(resp?.message || '重组同步歌单目录失败')
+      }
+      const resultMsg = resp.message || (enabled ? `已移动 ${resp.moved ?? 0} 首歌曲` : `已恢复 ${resp.moved ?? 0} 首歌曲`)
+      if (typeof window.showSuccess === 'function') window.showSuccess(resultMsg)
+      else if (typeof window.showToast === 'function') window.showToast('success', resultMsg)
+
+      if (window.LocalMusicManager && typeof window.LocalMusicManager.fetchData === 'function') {
+        window.LocalMusicManager.fetchData(true)
+      }
+      if (window.CustomDirManager && typeof window.CustomDirManager.fetchData === 'function') {
+        window.CustomDirManager.fetchData(true)
+      }
+      window.NamingTemplateEditor?.loadAllRemoteData?.(true)
+    } catch (e) {
+      if (typeof window.hideLoading === 'function') window.hideLoading()
+      const errMsg = '目录重组失败: ' + (e?.message || '网络错误')
+      if (typeof window.showError === 'function') window.showError(errMsg)
+      else if (typeof window.showToast === 'function') window.showToast('error', errMsg)
+    }
+  }
+
+  const onApplyDirTemplateChange = async (enabled) => {
+    try {
+      const resp = await apiFetch('/api/user/sync-download/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ applyDirTemplate: !!enabled }),
+      })
+      if (resp?.success === false) throw new Error(resp.message || '保存子目录模板开关失败')
+      if (_currentData?.syncDownload) _currentData.syncDownload.applyDirTemplate = !!enabled
+      if (window.NamingTemplateEditor && typeof window.NamingTemplateEditor.setSyncApplyDirTemplate === 'function') {
+        window.NamingTemplateEditor.setSyncApplyDirTemplate(!!enabled)
+      }
+      refreshDirTemplateHint()
+      await promptAndReorganizeSyncDir(!!enabled)
+    } catch (e) {
+      console.warn('[SyncDownload] 保存子目录模板开关失败:', e)
+      const sw = $('sd-apply-dir-template-switch')
+      if (sw) sw.checked = !enabled
+      refreshDirTemplateHint()
     }
   }
 
@@ -923,10 +1075,15 @@
   window.SyncDownloadPanel = {
     open,
     close,
+    loadStatus,
     onMasterSwitch,
     onQualityChange,
+    onSkipExistingChange,
     onDownloadLyricChange,
     onEmbedLyricChange,
+    onApplyDirTemplateChange,
+    promptAndReorganizeSyncDir,
+    refreshDirTemplateHint,
     onPlaylistToggle,
     triggerSync,
     cancelSync,

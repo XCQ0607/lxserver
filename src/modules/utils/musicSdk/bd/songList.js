@@ -190,14 +190,18 @@ export default {
   },
 
   // 获取歌曲列表内的音乐
-  getListDetail(id, page, tryNum = 0) {
+  getListDetail(id, page, tryNumOrOpts = 0) {
+    const isOpts = tryNumOrOpts && typeof tryNumOrOpts === 'object'
+    let tryNum = isOpts ? (tryNumOrOpts.tryNum || 0) : (tryNumOrOpts || 0)
+    const onProgress = isOpts ? tryNumOrOpts.onProgress : undefined
     if (tryNum > 2) return Promise.reject(new Error('try max num'))
+    onProgress?.({ type: 'stage', stage: 'fetching_songs', message: '正在拉取千千音乐歌单...' })
 
     if ((/[?&:/]/.test(id))) id = id.replace(this.regExps.listDetailLink, '$1')
 
     const requestObj_listDetail = httpFetch(this.getListDetailUrl(id, page))
     return requestObj_listDetail.promise.then(({ body }) => {
-      if (body.error_code !== this.successCode) return this.getListDetail(id, page, ++tryNum)
+      if (body.error_code !== this.successCode) return this.getListDetail(id, page, { tryNum: tryNum + 1, onProgress })
       let listData = this.filterData(body.result.songlist)
       return {
         list: listData,

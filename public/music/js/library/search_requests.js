@@ -61,12 +61,14 @@
     };
     window.cancelMusicSearch = function () {
         cancel();
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
         window.setSearchStatus('搜索已取消，可修改关键词后重试', false);
         const results = document.getElementById('search-results');
         if (results?.querySelector('.fa-spinner')) results.replaceChildren();
     };
     window.returnSearchHome = function () {
         cancel();
+        window.ExtendedSearch?.cancelSearchAutoConvert?.();
         const searchInput = document.getElementById('search-input');
         if (searchInput) searchInput.value = '';
         window.savedNetworkSearchState = null;

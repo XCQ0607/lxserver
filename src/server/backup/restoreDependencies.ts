@@ -7,7 +7,10 @@ export function markRestoreDependencies(files: RestoreFile[]) {
   const added = files.filter(f => f.action === 'add')
   for (const file of files) {
     if (file.action !== 'skip') continue
-    if (file.relative.endsWith('/music_index.json') && added.some(f => path.posix.dirname(f.relative) === path.posix.dirname(file.relative))) file.action = 'merge'
+    if (file.relative.endsWith('/music_index.json')) {
+      const dir = path.posix.dirname(file.relative)
+      if (added.some(f => f.relative !== file.relative && f.relative.startsWith(dir + '/'))) file.action = 'merge'
+    }
     if (file.relative.endsWith('/snapshotInfo.json')) {
       const parent = path.posix.dirname(file.relative)
       const base = parent.endsWith('/snapshot') ? parent + '/' : parent + '/snapshot/'

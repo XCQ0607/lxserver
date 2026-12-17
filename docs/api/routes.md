@@ -4,6 +4,12 @@
 
 详解见 [API 参考](./reference.md)。文件管理独立委托给 VueFinder，见参考页文件管理章节；Subsonic 使用配置的协议路径，不属于 `/api/*`。
 
+## health
+
+| 方法 | 路径 | 直接读取字段（部分） |
+| --- | --- | --- |
+| GET / HEAD | `/api/health` | 无鉴权健康检查，返回 `{"status":"ok"}` |
+
 ## login
 
 | 方法 | 路径 | 直接读取字段（部分） |
@@ -148,12 +154,13 @@
 | 方法 | 路径 | 直接读取字段（部分） |
 | --- | --- | --- |
 | GET | `/api/user/sync-download/status` | — |
-| PUT | `/api/user/sync-download/settings` | — |
+| PUT | `/api/user/sync-download/settings` | `skipExisting`, `applyDirTemplate` |
 | POST | `/api/user/sync-download/trigger` | `playlistId` |
 | POST | `/api/user/sync-download/cancel` | — |
 | POST | `/api/user/sync-download/pause` | — |
 | GET | `/api/user/sync-download/progress` | — |
 | POST | `/api/user/sync-download/migrate-storage` | — |
+| POST | `/api/user/sync-download/reorganize` | `applyDirTemplate` |
 
 ## user/settings
 
@@ -218,7 +225,13 @@
 | POST | `/api/music/cache/categorize` | — |
 | POST | `/api/music/cache/subdirs/rename` | — |
 | POST | `/api/music/cache/subdirs/delete` | — |
-| POST | `/api/music/cache/rename` | — |
+| POST | `/api/music/cache/rename` | `dryRun`, `renameFiles`, `applyDirTemplate`, `preserveManualSubPath`, `conflictStrategy` |
+| GET | `/api/music/naming-presets` | — |
+| POST | `/api/music/naming-presets` | `name`, `type`, `template` |
+| DELETE | `/api/music/naming-presets` | `id` |
+| GET | `/api/music/naming-platform-templates` | — |
+| PUT | `/api/music/naming-platform-templates` | `platformTemplates` |
+| GET | `/api/music/naming-preview-samples` | — |
 | GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality`, `includeOpenlist`, `openlistOnly` |
 | POST | `/api/music/cache/select` | `songs`（1–8 个歌曲标识）、`quality`、`exactQuality`、`allowCrossSource`、`excludeFiles`（最多 8 个）；只查已完成的本地文件 |
 | GET | `/api/music/cache/queue` | — |
@@ -240,10 +253,10 @@
 | POST | `/api/music/cache/move` | — |
 | POST | `/api/music/cache/switch-base` | — |
 | POST | `/api/music/cache/updateMetadata` | — |
-| GET | `/api/music/cache/embedLyric` | `filename`, `folder` |
+| GET | `/api/music/cache/embedLyric` | `filename`, `folder`, `lyricScript`（`s` / `t`） |
 | POST | `/api/music/cache/embedLyric` | — |
 | POST | `/api/music/cache/link` | — |
-| GET | `/api/music/cache/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer` |
+| GET | `/api/music/cache/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `lyricScript`（`s` / `t`） |
 | POST | `/api/music/cache/lyric` | — |
 
 ## utils/check-dir
@@ -263,7 +276,7 @@
 | POST | `/api/music/custom/remove` | — |
 | POST | `/api/music/custom/link` | — |
 | POST | `/api/music/custom/updateMetadata` | — |
-| GET | `/api/music/custom/embedLyric` | `filename` |
+| GET | `/api/music/custom/embedLyric` | `filename`, `lyricScript`（`s` / `t`） |
 | POST | `/api/music/custom/embedLyric` | — |
 
 ## music/identify
@@ -276,8 +289,8 @@
 
 | 方法 | 路径 | 直接读取字段（部分） |
 | --- | --- | --- |
-| GET | `/api/music/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `hash`, `interval`, `copyrightId`, `albumId`, `lrcUrl`, `mrcUrl`, `trcUrl` |
-| POST | `/api/music/lyric` | — |
+| GET | `/api/music/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `albumName`, `hash`, `interval`, `copyrightId`, `albumId`, `lrcUrl`, `mrcUrl`, `trcUrl`, `publicLyricFallback`（`0` / `1`）, `lyricScript`（`s` / `t`） |
+| POST | `/api/music/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `albumName`, `publicLyricFallback`（`0` / `1`）, `lyricScript`（`s` / `t`）等 |
 
 ## music/download
 
@@ -327,7 +340,8 @@
 
 | 方法 | 路径 | 直接读取字段（部分） |
 | --- | --- | --- |
-| GET | `/api/music/search` | `name`, `singer`, `source`, `type`, `limit`, `page` |
+| GET | `/api/music/search` | `name`, `singer`, `source`（支持 `kw`/`kg`/`tx`/`wy`/`mg` 及扩展源 `local`/`apple`/`deezer`/`ytm`/`qishui`/`spotify`）, `type`, `limit`, `page`, `appleCountry` |
+| GET | `/api/music/search/sources` | `appleCountry` |
 
 ## music/tipSearch
 
@@ -474,6 +488,12 @@
 | --- | --- | --- |
 | POST | `/api/custom-source/update-platforms` | — |
 
+## custom-source/check-updates
+
+| 方法 | 路径 | 直接读取字段（部分） |
+| --- | --- | --- |
+| POST | `/api/custom-source/check-updates` | `username`, `sourceId`, `sourceIds` |
+
 ## config
 
 | 方法 | 路径 | 直接读取字段（部分） |
@@ -597,7 +617,7 @@
 | --- | --- | --- |
 | GET | `/api/music/auto-link/status` | — |
 | GET | `/api/music/auto-link/candidates` | — |
-| POST | `/api/music/auto-link/start` | — |
+| POST | `/api/music/auto-link/start` | `keys`, `sources`（含 `apple`、`deezer`、`ytm`、`qishui`、`spotify`）, `custom`, `concurrency`, `appleCountry`, `allowCrossLangDomestic`, `allowCrossLangExtended` |
 | POST | `/api/music/auto-link/cancel` | — |
 
 ## music/remaster

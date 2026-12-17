@@ -93,12 +93,14 @@ export async function handleValidate(req: IncomingMessage, res: ServerResponse) 
                     sourcesCount
                 }))
             } else {
+                const disabledVM = !!(result.requireUnsafe && !global.lx.config['system.allowUnsafeVM'])
                 res.writeHead(200, { 'Content-Type': 'application/json' })
                 res.end(JSON.stringify({
                     valid: false,
                     error: result.error,
                     requireUnsafe: result.requireUnsafe,
-                    disabledVM: result.requireUnsafe && !global.lx.config['system.allowUnsafeVM'],
+                    disabledVM,
+                    ...(disabledVM ? { message: '已禁用VM。该脚本需要原生 VM 模式运行，但服务器后台已禁用 VM 模式。' } : {}),
                     metadata // 即使验证失败也返回元数据，方便前端展示
                 }))
             }
@@ -900,6 +902,11 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
             states[targetId].enabled = enabled !== undefined ? enabled : !(states[targetId].enabled ?? target.enabled)
             fs.writeFileSync(userStatesPath, JSON.stringify(states, null, 2))
 
+            // 若公开源全局默认禁用，用户启用或禁用时按需加载/卸载该公开源的沙箱实例
+            if (!target.enabled) {
+                await reloadSingleUserApi('open', targetId)
+            }
+
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true, enabled: states[targetId].enabled }))
             return
@@ -977,6 +984,144 @@ export async function handleToggle(req: IncomingMessage, res: ServerResponse) {
         console.error('[自定义源] 状态切换异常:', err)
         res.writeHead(500)
         res.end(err.message)
+    }
+}
+
+// 手动检查自定义源更新（清除旧状态缓存并重新加载已启用的脚本以触发更新检查/嗅探）
+export async function handleCheckUpdates(req: IncomingMessage, res: ServerResponse) {
+    try {
+        const body = await readBody(req)
+        const { username, sourceId, sourceIds } = body ? JSON.parse(body) : {}
+
+        let targetOwner: string
+        try {
+            targetOwner = normalizeSourceOwner(username)
+        } catch {
+            res.writeHead(400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: 'Invalid source owner' }))
+            return
+        }
+
+        const adminPassword = global.lx.config['admin.password']
+        const isAdmin = typeof adminPassword === 'string' && adminPassword.length > 0 &&
+            req.headers['x-frontend-auth'] === adminPassword
+        const authedUser = verifyUserAuth(req)
+
+        if (!isAdmin && (!authedUser || authedUser !== targetOwner)) {
+            res.writeHead(403, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: '检查自定义源更新需要登录或管理员权限' }))
+            return
+        }
+
+        const readSourcesFile = (owner: string): any[] => {
+            const metaPath = path.join(getSourceDir(owner), 'sources.json')
+            if (!fs.existsSync(metaPath)) return []
+            try {
+                const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+                return Array.isArray(parsed) ? parsed : []
+            } catch {
+                return []
+            }
+        }
+
+        const filterIds = new Set<string>(
+            Array.isArray(sourceIds)
+                ? sourceIds.filter((id: any) => typeof id === 'string' && id.length > 0)
+                : (typeof sourceId === 'string' && sourceId.length > 0 ? [sourceId] : [])
+        )
+
+        const targets: Array<{ owner: string, id: string, name: string }> = []
+        let skippedOpenByPermission = false
+
+        // 读取用户私有源
+        if (targetOwner !== 'open') {
+            const userSources = readSourcesFile(targetOwner)
+            for (const s of userSources) {
+                if (!s?.id || !s.enabled) continue
+                if (filterIds.size > 0 && !filterIds.has(s.id)) continue
+                targets.push({ owner: targetOwner, id: s.id, name: s.name || s.id })
+            }
+        }
+
+        // 读取公开源（仅管理员可触发公开源重载检查）
+        const openSources = readSourcesFile('open')
+        let userStates: Record<string, any> = {}
+        if (targetOwner !== 'open') {
+            const userStatesPath = path.join(getSourceDir(targetOwner), 'states.json')
+            if (fs.existsSync(userStatesPath)) {
+                try {
+                    userStates = JSON.parse(fs.readFileSync(userStatesPath, 'utf-8')) || {}
+                } catch { }
+            }
+        }
+
+        const privateIdSet = new Set(targets.map(t => t.id))
+        for (const s of openSources) {
+            if (!s?.id || privateIdSet.has(s.id)) continue
+            if (filterIds.size > 0 && !filterIds.has(s.id)) continue
+            const isUserEnabled = userStates[s.id] && typeof userStates[s.id].enabled === 'boolean'
+                ? userStates[s.id].enabled
+                : !!s.enabled
+            if (!s.enabled && !isUserEnabled) continue
+            if (!isAdmin) {
+                skippedOpenByPermission = true
+                continue
+            }
+            targets.push({ owner: 'open', id: s.id, name: s.name || s.id })
+        }
+
+        if (targets.length === 0 && skippedOpenByPermission) {
+            res.writeHead(403, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, error: '检查公开自定义源更新需要管理员权限。' }))
+            return
+        }
+
+        const updates: Array<{ id: string, name: string, owner: string, updateAlert: any }> = []
+        const failed: Array<{ id: string, name: string, owner: string, error: string }> = []
+
+        for (const target of targets) {
+            clearApiStatus(target.owner, target.id)
+            try {
+                await reloadSingleUserApi(target.owner, target.id)
+            } catch (err: any) {
+                failed.push({
+                    id: target.id,
+                    name: target.name,
+                    owner: target.owner,
+                    error: err?.message || '重新加载失败'
+                })
+                continue
+            }
+
+            const status = getApiStatus(target.owner, target.id)
+            if (status?.updateAlert && (status.updateAlert.log || status.updateAlert.updateUrl)) {
+                updates.push({
+                    id: target.id,
+                    name: target.name,
+                    owner: target.owner,
+                    updateAlert: status.updateAlert
+                })
+            } else if (status?.status === 'failed') {
+                failed.push({
+                    id: target.id,
+                    name: target.name,
+                    owner: target.owner,
+                    error: status.error || '加载失败'
+                })
+            }
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+            success: true,
+            checkedCount: targets.length,
+            updates,
+            failed
+        }))
+    } catch (err: any) {
+        console.error('[自定义源] 检查更新异常:', err)
+        res.writeHead(500, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ success: false, error: err?.message || '检查更新失败' }))
     }
 }
 

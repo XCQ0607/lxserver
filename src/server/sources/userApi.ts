@@ -13,23 +13,45 @@ const inflate = promisify(zlib.inflate)
 const deflate = promisify(zlib.deflate)
 
 // 彻底切断与沙箱上下文的联系
-function decontextify(obj: any): any {
+export function decontextify(
+    obj: any,
+    seen: WeakMap<object, any> = new WeakMap<object, any>(),
+    depth = 0,
+    maxDepth = 32
+): any {
     if (obj === null || obj === undefined) return obj
 
     // 非对象直接返回
     if (typeof obj !== 'object') return obj
 
+    // 检测循环引用，避免在 Proxy / 嵌套对象中反复触发 RangeError 造成指数级 CPU/内存爆炸
+    if (seen.has(obj)) return seen.get(obj)
+
+    // 限制最大递归深度，避免极端超深嵌套导致栈溢出或内存暴涨
+    if (depth >= maxDepth) return undefined
+
     // 处理 Buffer (极其重要：使用 Uint8Array 中转以切断 Proxy 链)
     try {
         if (Buffer.isBuffer(obj) || obj instanceof Uint8Array || (obj && obj.constructor && obj.constructor.name === 'Buffer')) {
-            return Buffer.from(Uint8Array.from(obj as any))
+            const buf = Buffer.from(Uint8Array.from(obj as any))
+            seen.set(obj, buf)
+            return buf
         }
     } catch (e) { }
 
     // 处理数组
     if (Array.isArray(obj)) {
+        const newArr: any[] = []
+        seen.set(obj, newArr)
         try {
-            return obj.map(item => decontextify(item))
+            for (let i = 0; i < obj.length; i++) {
+                try {
+                    newArr.push(decontextify(obj[i], seen, depth + 1, maxDepth))
+                } catch (e) {
+                    newArr.push(undefined)
+                }
+            }
+            return newArr
         } catch (e) {
             return []
         }
@@ -39,16 +61,18 @@ function decontextify(obj: any): any {
     if (obj instanceof Error || (obj && obj.constructor && obj.constructor.name === 'Error')) {
         const err = new Error(obj.message)
         err.stack = obj.stack
+        seen.set(obj, err)
         return err
     }
 
     // 处理普通对象 (预防 Proxy Traps)
     try {
         const newObj: any = {}
+        seen.set(obj, newObj)
         const keys = Object.keys(obj)
         for (const key of keys) {
             try {
-                newObj[key] = decontextify(obj[key])
+                newObj[key] = decontextify(obj[key], seen, depth + 1, maxDepth)
             } catch (e) { }
         }
         return newObj
@@ -1213,6 +1237,51 @@ export async function selectCandidateMusicUrl(
     throw finalError
 }
 
+// 扫描所有普通用户目录下的 states.json，收集被显式启用（enabled === true）的公开源 ID
+function collectUserEnabledOpenSourceIds(sourceRoot: string): Set<string> {
+    const enabledIds = new Set<string>()
+    if (!fs.existsSync(sourceRoot)) return enabledIds
+    let entries: fs.Dirent[]
+    try {
+        entries = fs.readdirSync(sourceRoot, { withFileTypes: true })
+    } catch {
+        return enabledIds
+    }
+    for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === '_open') continue
+        const statesPath = path.join(sourceRoot, entry.name, 'states.json')
+        if (!fs.existsSync(statesPath)) continue
+        try {
+            const states = JSON.parse(fs.readFileSync(statesPath, 'utf-8'))
+            if (!states || typeof states !== 'object') continue
+            for (const [key, state] of Object.entries(states)) {
+                if (state && typeof state === 'object' && (state as any).enabled === true) {
+                    enabledIds.add(key)
+                }
+            }
+        } catch { /* ignore malformed states.json */ }
+    }
+    return enabledIds
+}
+
+function hasEnabledSourceId(enabledIds: Set<string>, sourceId: string): boolean {
+    if (enabledIds.has(sourceId)) return true
+    try {
+        const decoded = decodeURIComponent(sourceId)
+        if (enabledIds.has(decoded)) return true
+    } catch { /* ignore invalid URI sequence */ }
+    try {
+        const encoded = encodeURIComponent(sourceId)
+        if (enabledIds.has(encoded)) return true
+    } catch { /* ignore */ }
+    return false
+}
+
+function isOpenSourceEnabledByAnyUser(sourceId: string, sourceRoot?: string): boolean {
+    const root = sourceRoot || path.join(process.env.DATA_PATH || path.join(process.cwd(), 'data'), 'users', 'source')
+    return hasEnabledSourceId(collectUserEnabledOpenSourceIds(root), sourceId)
+}
+
 // 辅助函数：加载指定目录下的源
 async function loadSourcesFromDir(dirPath: string, owner: string, stats: { loadedCount: number }) {
     const metaPath = path.join(dirPath, 'sources.json')
@@ -1241,11 +1310,19 @@ async function loadSourcesFromDir(dirPath: string, owner: string, stats: { loade
         }
         // =========================================================================
 
+        // 对公开源，仅在存在默认禁用源时扫描一次各用户的 states.json，避免无人启用的禁用源常驻 vm2 沙箱
+        let userEnabledOpenSourceIds: Set<string> | undefined
+        if (owner === 'open' && Array.isArray(sources) && sources.some((s: any) => !s.enabled)) {
+            userEnabledOpenSourceIds = collectUserEnabledOpenSourceIds(path.dirname(dirPath))
+        }
+
         for (const source of sources) {
-            if (!source.enabled && owner !== 'open') {
-                console.log(`[自定义源] [${owner}] 跳过已禁用: ${source.name}`)
-                apiStatus.delete(`${owner}_${source.id}`)
-                continue
+            if (!source.enabled) {
+                if (owner !== 'open' || !userEnabledOpenSourceIds || !hasEnabledSourceId(userEnabledOpenSourceIds, source.id)) {
+                    console.log(`[自定义源] [${owner}] 跳过已禁用: ${source.name}`)
+                    apiStatus.delete(`${owner}_${source.id}`)
+                    continue
+                }
             }
 
             const scriptPath = path.join(dirPath, source.id)
@@ -1395,7 +1472,7 @@ export async function reloadSingleUserApi(owner: string, sourceId: string): Prom
         return
     }
     const source = Array.isArray(sources) ? sources.find((s: any) => s.id === sourceId) : null
-    if (!source || (!source.enabled && owner !== 'open')) {
+    if (!source || (!source.enabled && (owner !== 'open' || !isOpenSourceEnabledByAnyUser(source.id, path.dirname(dirPath))))) {
         unloadSingleUserApi(owner, sourceId)
         return
     }
@@ -1480,12 +1557,21 @@ function startWatcher(sourceRoot: string) {
             }, 2000)) // 2秒防抖，等待文件写入完成
         })
 
+        fsWatcher.unref?.()
+
         // 进程退出时关闭监听
         process.on('exit', () => {
             if (fsWatcher) fsWatcher.close()
         })
     } catch (e) {
         console.error('[自定义源] 启动文件监控失败:', e)
+    }
+}
+
+export function closeSourceWatcher(): void {
+    if (fsWatcher) {
+        fsWatcher.close()
+        fsWatcher = null
     }
 }
 

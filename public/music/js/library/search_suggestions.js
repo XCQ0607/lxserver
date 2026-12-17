@@ -71,18 +71,29 @@
     window.MusicSuggestions = { create, merge };
     if (typeof document === 'undefined') return;
 
-    let engine, timer, composing = false, selected = -1, context = '', lastContext = '';
+    let engine, timer, composing = false, selected = -1, context = '', lastContext = '', requestToken = 0;
+    let press = null;
     const input = () => document.getElementById('search-input');
     const box = () => document.getElementById('search-suggestions');
     const list = () => document.getElementById('search-suggestions-list');
     function signature() {
         return JSON.stringify([input()?.value.trim(), document.getElementById('search-source')?.value || 'kw', document.getElementById('search-type')?.value || 'song', window.currentSearchScope]);
     }
+    function clearPress() {
+        if (!press) return;
+        if (selected < 0 || list()?.children[selected] !== press.item) {
+            press.item.classList.remove('t-bg-muted');
+        }
+        press = null;
+    }
     function hide() {
         clearTimeout(timer);
+        timer = null;
         engine?.cancel();
+        requestToken++;
         context = '';
         selected = -1;
+        clearPress();
         box()?.classList.add('hidden');
         input()?.setAttribute('aria-expanded', 'false');
         input()?.removeAttribute('aria-activedescendant');
@@ -100,13 +111,20 @@
         } else input()?.removeAttribute('aria-activedescendant');
     }
     function choose(text) {
-        input().value = text;
+        const field = input();
+        field.value = text;
         hide();
+        field.blur?.();
         window.doSearch();
     }
     function render(tips) {
         const target = list(), field = input(), container = box();
         if (!target || !field || !container) return;
+        // Late providers can reorder the options. Keep the pressed option in place.
+        if (press) {
+            press.tips = tips;
+            return;
+        }
         const previous = selected >= 0 ? target.children[selected]?.dataset.tip : null;
         target.replaceChildren();
         tips.forEach((tip, index) => {
@@ -122,41 +140,76 @@
             label.className = 'truncate';
             label.textContent = tip;
             item.append(icon, label);
-            item.onpointerdown = event => event.preventDefault();
-            item.onclick = event => { event.stopPropagation(); choose(tip); };
+            item.onclick = event => {
+                event.stopPropagation();
+                // Pointer selection is handled on release. Keep assistive clicks working.
+                if (event.detail === 0 && !container.classList.contains('hidden')) choose(tip);
+            };
             target.appendChild(item);
         });
         container.classList.toggle('hidden', !tips.length);
         field.setAttribute('aria-expanded', String(!!tips.length));
         select(previous ? tips.indexOf(previous) : -1);
     }
-    async function request(query = input()?.value.trim()) {
-        hide();
-        if (!query || composing || window.currentSearchScope !== 'network' || document.activeElement !== input()) return;
+    async function request(query = input()?.value.trim(), { keepVisible = false } = {}) {
+        if (keepVisible) {
+            clearTimeout(timer);
+            timer = null;
+            engine?.cancel();
+            requestToken++;
+            context = '';
+            clearPress();
+        } else {
+            hide();
+        }
+        if (!query || composing || window.currentSearchScope !== 'network' || document.activeElement !== input()) {
+            if (keepVisible) hide();
+            return;
+        }
         engine ||= create({ fetchTips: async (source, text, signal) => {
             const headers = typeof getUserAuthHeaders === 'function' ? getUserAuthHeaders() : {};
             const response = await fetch(`/api/music/tipSearch?name=${encodeURIComponent(text)}&source=${encodeURIComponent(source)}`, { signal, headers });
             if (!response.ok) throw new Error('Suggestion request failed');
             return response.json();
         } });
+        const token = ++requestToken;
         context = signature();
-        if (lastContext !== context) { list()?.replaceChildren(); lastContext = context; }
+        if (!keepVisible && lastContext !== context) list()?.replaceChildren();
+        lastContext = context;
         const owner = context;
         const source = document.getElementById('search-source')?.value || 'kw';
-        await engine.search(query, source, tips => {
-            if (context === owner && signature() === owner && !composing && document.activeElement === input()) render(tips);
+        let settled = false;
+        const isCurrent = () => token === requestToken && context === owner && signature() === owner && !composing && document.activeElement === input();
+        const finalTips = await engine.search(query, source, tips => {
+            if (isCurrent()) {
+                if (keepVisible && !settled && !tips.length) return;
+                render(tips);
+            }
         });
+        settled = true;
+        if (keepVisible && !finalTips.length && isCurrent()) {
+            render([]);
+        }
     }
     function schedule() {
-        hide();
+        clearTimeout(timer);
+        timer = null;
+        engine?.cancel();
+        requestToken++;
+        context = '';
+        clearPress();
         const query = input()?.value.trim();
-        if (composing || !query || window.currentSearchScope !== 'network') return;
-        timer = setTimeout(() => request(query), 300);
+        if (composing || !query || window.currentSearchScope !== 'network') {
+            hide();
+            return;
+        }
+        timer = setTimeout(() => { timer = null; request(query, { keepVisible: true }); }, 300);
     }
     function submit(event) {
         event.preventDefault();
         if (composing || event.isComposing || event.keyCode === 229) return;
         hide();
+        input()?.blur?.();
         window.doSearch();
     }
     function init() {
@@ -170,7 +223,44 @@
             if (!field.value.trim() && window.currentSearchScope === 'network') window.returnSearchHome?.();
         });
         field.addEventListener('focus', () => request());
-        field.addEventListener('blur', hide);
+        field.addEventListener('click', () => {
+            if (!context && !timer && container.classList.contains('hidden') && !composing && field.value.trim()) request();
+        });
+        field.addEventListener('blur', () => { if (!press) hide(); });
+        container.addEventListener('pointerdown', event => {
+            const item = event.target?.closest?.('.search-tip-item');
+            if (!item || !event.isPrimary || event.button !== 0) return;
+            clearPress();
+            press = { id: event.pointerId, item, x: event.clientX, y: event.clientY, moved: false, tips: null };
+            item.classList.add('t-bg-muted');
+            event.preventDefault();
+        });
+        function trackMovement(event) {
+            if (event.pointerId === press?.id && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+                press.moved = true;
+                if (selected < 0 || list()?.children[selected] !== press.item) {
+                    press.item.classList.remove('t-bg-muted');
+                }
+            }
+        }
+        function finishPress(event) {
+            if (!press || event.pointerId !== press.id) return;
+            trackMovement(event);
+            const { item, moved, tips } = press;
+            clearPress();
+            if (event.type === 'pointerup' && !moved &&
+                document.elementFromPoint(event.clientX, event.clientY)?.closest('.search-tip-item') === item) {
+                choose(item.dataset.tip);
+            } else if (document.activeElement !== field) {
+                hide();
+            } else if (tips) {
+                render(tips);
+            }
+        }
+        document.addEventListener('pointermove', trackMovement);
+        document.addEventListener('pointerup', finishPress);
+        document.addEventListener('pointercancel', finishPress);
+        window.addEventListener?.('blur', () => { if (press) hide(); });
         field.addEventListener('keydown', event => {
             if (composing || event.isComposing || event.keyCode === 229) return;
             const items = container.classList.contains('hidden') ? [] : list()?.querySelectorAll('.search-tip-item') || [];

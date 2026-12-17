@@ -20,6 +20,7 @@ import { ENV_PARAMS, File } from './constants'
 import { checkAndCreateDirSync } from './utils'
 import { getNextConfigBackupTime, configBackupTimerDelay } from './utils/configBackupSchedule'
 import { hasInterruptedRestore } from './server/openlist/openlistRestoreTasks'
+import { ensureFfmpegBinary } from './server/utils/ffmpeg'
 
 // Declare Env Params Type
 type ENV_PARAMS_Type = typeof ENV_PARAMS
@@ -955,6 +956,11 @@ cleanOldConfigBackups()
 const configCleanupTimer = setInterval(cleanOldConfigBackups, 24 * 60 * 60 * 1000)
 if (typeof configCleanupTimer.unref === 'function') configCleanupTimer.unref()
 
+// 开启 Subsonic 服务端转码时，后台按需检测/下载匹配当前平台的静态 ffmpeg 二进制（不阻塞服务启动）
+if (global.lx.config['subsonic.transcode.enabled'] === true) {
+  void ensureFfmpegBinary()
+}
+
 void startupWebdavRestore.then(() => startServer(global.lx.config.port, '0.0.0.0')).catch(error => {
   global.lx.restoreMaintenance = true
   console.error('[WebDAV] 启动恢复加载失败:', error)
@@ -995,6 +1001,9 @@ if (fs.existsSync(activeWatcherConfigPath)) {
               interval: global.lx.config['sync.interval'],
               backupInterval: global.lx.config['sync.backupInterval'],
             })
+          }
+          if (global.lx.config['subsonic.transcode.enabled'] === true) {
+            void ensureFfmpegBinary()
           }
         } catch (e) {
           console.error('Hot-reload config file failed:', e)

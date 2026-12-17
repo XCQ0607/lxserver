@@ -52,6 +52,10 @@ Web 播放器另有 `lx_player_session` Cookie，公开访问受播放器认证�
 
 - **Header Auth**: `x-user-token: <Token>`
 
+### 1.6 服务健康检查 (`GET / HEAD /api/health`)
+
+无需鉴权的健康检查接口，适用于容器探活或反向代理监控；`GET` 返回 `{"status":"ok"}`，`HEAD` 返回空响应体与 `200 OK`。
+
 ---
 
 ## 2. Token 安全管理 API
@@ -99,7 +103,8 @@ Web 播放器另有 `lx_player_session` Cookie，公开访问受播放器认证�
 
 ### 4.1 搜索与提示
 
-- `GET /api/music/search`: 音乐搜索（支持 `kw`, `kg`, `tx`, `wy`, `mg`）。
+- `GET /api/music/search`: 音乐搜索（支持 `kw`, `kg`, `tx`, `wy`, `mg` 及扩展源 `local`, `apple`, `deezer`, `ytm`, `qishui`, `spotify`）。
+- `GET /api/music/search/sources`: 获取当前可用的搜索源列表（支持可选查询参数 `appleCountry`）。
 - `GET /api/music/tipSearch`: 搜索关键词联想提示。
 - `GET /api/music/hotSearch`: 各平台实时热搜榜单。
 
@@ -108,10 +113,11 @@ Web 播放器另有 `lx_player_session` Cookie，公开访问受播放器认证�
 | 查询参数 | 说明 |
 | --- | --- |
 | `name` | 必填关键词，缺失返回 HTTP 400 文本 `Missing name` |
-| `source` | `kw`（默认）、`kg`、`tx`、`wy`、`mg`；聚合搜索由前端分别请求各源，不支持 `source=all` |
+| `source` | `kw`（默认）、`kg`、`tx`、`wy`、`mg` 及扩展源 `local`、`apple`、`deezer`、`ytm`、`qishui`、`spotify`；聚合搜索由前端分别请求各源，不支持 `source=all` |
 | `type` | `song`（默认）、`singer`、`album`、`playlist`，支持情况取决于音源 |
 | `page` | 默认 1；歌曲搜索仅在显式传入正数 `limit` 时用于上游分页 |
 | `limit` | 歌曲：正数表示只取指定页，实际每页数量不超过该源上限；省略或非正数则从第一页连续拉取。其他类型默认每页 20 条 |
+| `appleCountry` | 可选，Apple Music 国家/地区代码（如 `cn`、`us`、`jp`），用于 `source=apple` 或 `/api/music/search/sources` |
 
 ```http
 GET /api/music/search?name=周杰伦&source=kw
@@ -156,7 +162,7 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 - `POST /api/music/url`: 获取音乐播放直链。
   - **Header Support**: 可选 `x-req-id` 用于 SSE 进度追踪。
   - **Progress**: 可通过 `GET /api/music/progress?reqId=xxx` 订阅 SSE 获取自定义源解析进度。
-- `POST /api/music/lyric`: 获取歌词。
+- `GET / POST /api/music/lyric`: 获取歌词。支持 `albumName`、`publicLyricFallback`（`0`/`1`，是否允许开源歌词兜底）及 `lyricScript`（`s` 简体 / `t` 繁体，按需进行简繁转换）。
 - `POST /api/music/comment`: 获取歌曲评论（支持 hot/new 类型）。
 
 ### 4.4 下载与转发 (`GET /api/music/download`)
@@ -176,7 +182,7 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 - `POST /api/music/cache/download`: 触发服务器后台下载歌曲并缓存。
 - `POST /api/music/cache/remove`: 删除指定的缓存文件。
 - `POST /api/music/cache/clear`: 清理所有音乐缓存。
-- `POST /api/music/cache/lyric`: 保存或读取歌词缓存。
+- `GET / POST /api/music/cache/lyric`: 保存或读取歌词缓存（`GET` 支持 `lyricScript`：`s`/`t` 简繁转换）。
 
 ### 5.1 自定义音乐目录与洗版 (`/api/music/custom/*`)
 
@@ -202,6 +208,7 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 - `POST /api/custom-source/toggle`: 启用或禁用某个源。
 - `POST /api/custom-source/delete`: 删除自定义源。
 - `POST /api/custom-source/reorder`: 对自定义源进行排序。
+- `POST /api/custom-source/check-updates`: 检查自定义源脚本更新（可选请求体 `{ "username"?: "...", "sourceId"?: "...", "sourceIds"?: ["..."] }`）。
 
 ---
 
@@ -269,7 +276,7 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 
 - `POST /api/music/user/list/reorder`：用户 Token 鉴权；JSON `listId,orderedSongIds`，未列出的歌曲追加到末尾，成功返回文本。
 - `GET /api/music/auto-link/candidates?custom=true`：获取自定义目录候选；省略 custom 使用缓存目录。
-- `POST /api/music/auto-link/start`：JSON `keys,sources,custom,concurrency`；查询参数 `browseLocation` 指定本次浏览位置，自定义目录写入需要 `allowWriteCustomMusicDir`。
+- `POST /api/music/auto-link/start`：JSON `keys,sources,custom,concurrency,appleCountry,allowCrossLangDomestic,allowCrossLangExtended`；`sources` 除国内平台外还支持扩展源 `apple`、`deezer`、`ytm`、`qishui`、`spotify`（`appleCountry` 指定 Apple Music 区域，后两项分别控制国内源与扩展源的跨语言歌手匹配）；查询参数 `browseLocation` 指定本次浏览位置，自定义目录写入需要 `allowWriteCustomMusicDir`。
 - `GET /api/music/auto-link/status?offset=0&limit=200`、`POST /api/music/auto-link/cancel`：查看或取消自动匹配。
 - 自动匹配要求用户 Token；成功响应 `{ "success": true, "data": ... }`，业务错误返回 HTTP 400 与 `{ "success": false, "message": "..." }`。
 - 洗版另支持 `GET /api/music/remaster/status?offset=0&limit=200`、`POST /api/music/remaster/cancel`；启动参数为 `targetQuality,filenames,isCustomDir`。
@@ -282,13 +289,16 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 
 | 接口 | 用途 / 主要参数 |
 | --- | --- |
-| `POST /api/music/cache/config` | 设置 `location`（root/data）和 `namingPattern`；具名用户需要身份验证，公共用户及全局命名配置受管理员权限约束 |
+| `POST /api/music/cache/config` | 设置 `location`（root/data）、`namingPattern`、`customNamingTemplate` 与 `downloadDirTemplate`；具名用户需要身份验证，公共用户及全局命名配置受管理员权限约束 |
 | `GET /api/music/cache/directories` | 获取当前目录信息 |
 | `POST /api/music/cache/sync` | 重新扫描缓存索引 |
 | `GET /api/music/cache/subdirs` | 列出缓存子目录 |
 | `POST /api/music/cache/mkdir`、`POST /api/music/cache/categorize` | 创建子目录、分类移动 |
 | `POST /api/music/cache/subdirs/rename`、`POST /api/music/cache/subdirs/delete` | 子目录重命名、删除 |
-| `POST /api/music/cache/rename`、`POST /api/music/cache/move`、`POST /api/music/cache/switch-base` | 文件重命名、移动与存储位置切换 |
+| `POST /api/music/cache/rename`、`POST /api/music/cache/move`、`POST /api/music/cache/switch-base` | 批量重命名与按子目录模板整理（支持 `dryRun`、`renameFiles`、`applyDirTemplate`、`preserveManualSubPath`、`conflictStrategy: 'suffix' \| 'skip'`）、`cache`/`music` 互转（移入 `music` 自动套用目录与命名模板）及存储位置切换 |
+| `GET / POST / DELETE /api/music/naming-presets` | 读取、新增或删除用户自定义文件命名/子目录预设（持久化至各用户 `data.json`） |
+| `GET / PUT /api/music/naming-platform-templates` | 读取或保存按音乐平台（`tx`/`wy`/`kg`/`kw`/`mg`/`local`）独立覆盖的命名与子目录模板 |
+| `GET /api/music/naming-preview-samples` | 获取当前用户真实曲库抽样元数据，供可视化命名模板工作室实时预览对比 |
 | `POST /api/music/cache/select` | 在当前认证用户范围内查找完整的本地音频，不访问音源或 OpenList。请求体最多 24 KiB，包含 1–8 个歌曲标识（`id`、`source`、`name`、`singer`、`interval`）。命中返回文件地址、实际音质、目录及从零开始的 `memberIndex`。 |
 | `GET /api/music/cache/check`、`GET /api/music/cache/cover` | 检查缓存、读取封面 |
 | `GET /api/music/cache/queue` | 获取服务端持久下载队列 |
@@ -296,23 +306,24 @@ GET /api/music/search?name=周杰伦&source=kw&page=2&limit=20
 | `POST /api/music/cache/queue/concurrency` | 调整队列并发 |
 | `POST /api/music/cache/queue/resume`、`POST /api/music/cache/queue/remove` | 恢复或移除队列任务 |
 | `POST /api/music/cache/stop`、`GET /api/music/cache/progress` | 停止下载、查询进度 |
-| `GET /api/music/cache/lyric`、`POST /api/music/cache/lyric` | 读取、保存歌词缓存 |
+| `GET /api/music/cache/lyric`、`POST /api/music/cache/lyric` | 读取、保存歌词缓存（`GET` 支持 `lyricScript`：`s`/`t`） |
 | `POST /api/music/cache/lyric/clear` | 清空歌词缓存 |
 | `GET /api/music/cache/lyric/orphans`、`POST /api/music/cache/lyric/orphans/delete` | 查找与删除孤立歌词 |
 | `POST /api/music/cache/link`、`POST /api/music/cache/updateMetadata` | 手动关联、更新元数据 |
-| `GET /api/music/cache/embedLyric`、`POST /api/music/cache/embedLyric` | 查看歌词嵌入状态、执行嵌入 |
-| `GET /api/music/custom/embedLyric` | 查看自定义目录歌词嵌入状态 |
+| `GET /api/music/cache/embedLyric`、`POST /api/music/cache/embedLyric` | 查看歌词嵌入状态（`GET` 支持 `lyricScript`：`s`/`t`）、执行嵌入 |
+| `GET /api/music/custom/embedLyric` | 查看自定义目录歌词嵌入状态（支持 `lyricScript`：`s`/`t`） |
 | `POST /api/music/identify` | 识别本地音频 |
 | `POST /api/music/quality/size` | 探测音质文件大小 |
 
 ### 同步下载
 
 - `GET /api/user/sync-download/status`：同步状态及配置。
-- `PUT /api/user/sync-download/settings`：更新同步下载设置。
+- `PUT /api/user/sync-download/settings`：更新同步下载设置（支持 `skipExisting` 开启「本地已有直接跳过」、`applyDirTemplate` 等字段）。
 - `POST /api/user/sync-download/trigger`：手动启动。
 - `POST /api/user/sync-download/cancel`、`POST /api/user/sync-download/pause`：取消或暂停。
 - `GET /api/user/sync-download/progress`：查询同步进度。
 - `POST /api/user/sync-download/migrate-storage`：迁移同步下载存储。
+- `POST /api/user/sync-download/reorganize`：按 `applyDirTemplate` 布尔值实时重组已同步歌单目录（开启则移动至 `<歌单名>/<模板子目录>/歌曲`，关闭则恢复平铺至 `<歌单名>/歌曲`，支持 `root`/`data`/`custom`）。
 
 ### 定时任务
 

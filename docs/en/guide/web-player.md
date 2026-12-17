@@ -40,6 +40,8 @@ Prefer-server-local-lyrics is independent of save-lyrics-files:
 
 Turning local preference off skips standalone-LRC lookup in both frontend and backend. Unlinked local tracks can still use embedded lyrics. Local entries support adjacent LRC in music, cache and custom directories even without a platform identity. Roots are determined by the authenticated user; arbitrary paths and cross-user traversal are not permitted. Audio and lyrics resolve independently.
 
+When primary lyric lookup misses, the player and backend support multi-source open-source lyric fallback (`YouTube Music` & `Qishui` official native lyrics → `LyricsPlus` → `LRCLIB` → domestic 5-source fallback), controlled by the `enablePublicLyricFallback` toggle. The Web player also provides mutually-exclusive Simplified and Traditional Chinese lyric conversion powered by `opencc-js`.
+
 ### Subsonic
 
 Online IDs such as tx_... probe local music/cache when subsonic.playCacheFirst is on. OpenList follows only when the Subsonic OpenList option and openlist.playback.enable are both on; online sources follow on a miss. Turning cache-first off skips both local and OpenList for online IDs. Delivery is normally a redirect, or server-side transcoding when required and enabled. Online-ID lyrics now try local LRC before the SDK, including indexed custom-library lyrics.
@@ -62,6 +64,15 @@ WebDAV is not a live audio/lyrics fallback. Restore files manually or through ex
 
 Writing LRC and uploading LRC are separate. Disabling Web standalone-lyric saving stops implicit LRC creation during audio caching without deleting existing files. Ordinary music backups include existing audio, LRC, covers and indexes under data/music. openlist.includeNonAudio only controls the separate user-cache attachment pipeline. Ordinary backups exclude cache, cwd/music and external custom libraries.
 
+### Custom download subdirectories and naming templates
+
+Both the Web player (**Settings → Cache & Download**) and the Admin console provide a visual **Naming & Subdirectory Template Studio** supporting custom **filename templates**, **multi-level download subdirectory templates**, and **per-platform overrides** (`tx`/`wy`/`kg`/`kw`/`mg`/`local`):
+
+- **Scope & synced playlists**: Subdirectory templates (such as `{platform}/{singer}/{albumName|Single}`) apply only to `music/`, keeping temporary playback `cache/` flat. Moving tracks from `cache/` to `music/` automatically applies the active templates. Both the Sync-Download panel and the Template Studio include a synchronized `applyDirTemplate` toggle to overlay subdirectory templates inside synced playlist folders (`<playlist>/<templateSubDir>/` vs. flat `<playlist>/`), with real-time one-click reorganization across `root`, `data`, and `custom` storage locations; synced playlist folders are protected during regular library reorganization. Sync-download settings also support `skipExisting` (skip existing local files) to avoid re-downloading tracks already present on disk.
+- **Template syntax & studio workflow**: Supports 22 variables and aliases (`name`, `singer`, `albumName`, `albumArtist`, `albumId`, `platform`, `source`, `sourceName`, `quality`, `songmid`, `id`, `interval`, `track`, `disc`, `year`, `genre`, `language`, `company`, `bitrate`, `sampleRate`, `bitDepth`, `ext`), fallbacks (`{albumName|Single}`), case modifiers (`{$upper:singer}`, `{$lower:name}`), and conditional blocks (`[{track} - ]{name}`), with strict syntax validation, drag-and-drop tag editing, per-user saved presets (`data.json`), live expandable folder-tree previews, cross-platform sanitization, and a 5-level depth cap.
+- **Existing files & cloud sync**: Changing templates affects new downloads by default. The **Organize existing songs** modal previews conflict groups first, lets you choose between automatic `(ID)` suffixing or skipping conflicts, preserves manual/synced folders, and synchronizes changes with **OpenList**, **WebDAV**, and **Subsonic** local identities.
+- **Local library multi-level directory tree**: The local music table displays tail-preserving clickable subdirectory chips and a collapsible, searchable multi-select directory tree modal (with `Ctrl` multi-select, inline rename/delete, and nested folder creation).
+
 
 ## Playback, lyrics and appearance
 
@@ -83,9 +94,11 @@ The web player includes a **Discover** module that streams multi-platform recomm
 
 ## Search and aggregation
 
-Search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`), and Migu (`mg`). **Songs, artists, and albums** all support single-platform search and aggregate mode across all five platforms.
+Core search platforms are Kuwo (`kw`), Kugou (`kg`), QQ Music (`tx`), NetEase (`wy`), and Migu (`mg`), alongside six extended search sources: Local Library (`local`), Apple Music (`apple`, with configurable `appleCountry` storefront), Deezer (`deezer`), YouTube Music (`ytm`), Spotify (`spotify`), and Qishui Music (`qishui`). **Songs, artists, and albums** support single-platform search and aggregate mode across enabled platforms.
 
 - **Aggregate display and smart source selection**: Enabled by default to merge identical songs, artists, and albums across platforms with draggable primary-platform priority. Click a platform tag or `+N` badge on merged items to inspect all platform versions. Playback and downloads check local/cross-platform caches first, then select a source by target quality, source support, historical success rate, and latency.
+- **Extended source conversion & local fallback**: Tracks discovered from extended sources are matched to playable audio using configurable conversion strictness. When online resolution fails (or when local-first fallback is active), the player can fall back to matching local library files for playback.
+- **LX sync playlist favorite guard**: Built-in guards protect LX-synced playlists against accidental unfavorite or unintended favorite mutations during sync and playlist operations.
 - **Pagination and resolution**: Single-source song search fetches results serially on the server and paginates the received list locally; upstream depth limits and server budgets mean the received count may differ from a platform's reported total. Metadata search and audio resolution are separate—if a track appears in search but fails to play, check custom sources, quality, smart proxy, and network logs.
 
 ## Playlists, favorites, leaderboards and queue
@@ -114,7 +127,7 @@ The local music view covers server downloads, cache and authorized custom direct
 
 The persistent server download queue supports progress, concurrency changes, resume and removal. Closing a page does not itself cancel a server task.
 
-Automatic matching processes selected unlinked files, records per-track results and supports cancellation. It defaults to concurrency 2 (range 1–4). Restart marks an unfinished task as interrupted; review remaining files and start another task. Matching is not guaranteed to distinguish every live, remastered or similarly named recording.
+Automatic matching (Smart Detection) and Manual Link support both core domestic platforms and extended sources (`apple`, `deezer`, `ytm`, `qishui`, `spotify`, with configurable `appleCountry`), along with independent cross-language artist matching toggles (`allowCrossLangDomestic` for domestic sources and `allowCrossLangExtended` for extended sources). Automatic matching processes selected unlinked files, records per-track results and supports cancellation. It defaults to concurrency 2 (range 1–4). Restart marks an unfinished task as interrupted; review remaining files and start another task. Matching is not guaranteed to distinguish every live, remastered or similarly named recording.
 
 Mount an existing NAS library before assigning it to an account. With `/mnt/nas/music:/library:ro`, enter `/library` in the admin console, not the host path. Read-only mounts support browsing/playback; tag writes, deletion and replacement also require filesystem write access and account permission.
 

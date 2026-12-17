@@ -345,6 +345,8 @@
 
         const overlay = document.createElement('div');
         overlay.id = 'ph-notification-overlay';
+        overlay.className = 'fixed';
+        overlay.setAttribute('data-player-dialog', 'notification');
         overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.45);z-index:99999;display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,-apple-system,sans-serif;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);transition:opacity 0.3s;';
 
         const modal = document.createElement('div');
@@ -692,6 +694,8 @@
 
         const overlay = document.createElement('div');
         overlay.id = 'ph-notification-overlay';
+        overlay.className = 'fixed';
+        overlay.setAttribute('data-player-dialog', 'notification');
         overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.45);z-index:99999;display:flex;justify-content:center;align-items:center;font-family:Inter,system-ui,-apple-system,sans-serif;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);transition:opacity 0.25s;';
 
         const modal = document.createElement('div');

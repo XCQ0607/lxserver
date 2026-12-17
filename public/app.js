@@ -32,6 +32,7 @@ class App {
         this.currentView = 'dashboard';
         this.users = [];
         this.configLoaded = false;
+        this.cacheNamingSampleKey = 'standard';
         this.systemCpuHistory = [];
         this.processCpuHistory = [];
         this.systemMemHistory = [];
@@ -3078,6 +3079,20 @@ class App {
             if (form.elements['cache.namingPattern']) {
                 form.elements['cache.namingPattern'].value = config['cache.namingPattern'] || 'simple';
             }
+            if (form.elements['cache.customNamingTemplate']) {
+                form.elements['cache.customNamingTemplate'].value = config['cache.customNamingTemplate'] ?? '';
+            }
+            if (form.elements['cache.downloadDirTemplate']) {
+                form.elements['cache.downloadDirTemplate'].value = config['cache.downloadDirTemplate'] ?? '';
+            }
+            if (form.elements['cache.platformTemplates']) {
+                const pt = config['cache.platformTemplates'] && typeof config['cache.platformTemplates'] === 'object'
+                    ? config['cache.platformTemplates']
+                    : {};
+                form.elements['cache.platformTemplates'].value = JSON.stringify(pt);
+            }
+            this.bindCacheNamingControls();
+            this.updateCacheNamingUI();
             if (form.elements['system.allowUnsafeVM']) {
                 form.elements['system.allowUnsafeVM'].checked = config['system.allowUnsafeVM'] === true;
             }
@@ -3123,6 +3138,216 @@ class App {
             this.syncCustomSelects();
         } catch (err) {
             console.error('Failed to load config:', err);
+        }
+    }
+
+    bindCacheNamingControls() {
+        const patternEl = document.getElementById('config-cache-naming-pattern');
+        const customInput = document.getElementById('config-cache-custom-naming-template');
+        const dirInput = document.getElementById('config-cache-download-dir-template');
+
+        if (patternEl && !patternEl._lxNamingBound) {
+            patternEl._lxNamingBound = true;
+            patternEl.addEventListener('change', () => this.updateCacheNamingUI());
+        }
+        if (customInput && !customInput._lxNamingBound) {
+            customInput._lxNamingBound = true;
+            customInput.addEventListener('input', () => this.updateCacheNamingUI());
+        }
+        if (dirInput && !dirInput._lxNamingBound) {
+            dirInput._lxNamingBound = true;
+            dirInput.addEventListener('input', () => this.updateCacheNamingUI());
+        }
+
+        const cards = [
+            document.getElementById('config-cache-custom-naming-card'),
+            document.getElementById('config-cache-download-dir-card'),
+        ].filter(Boolean);
+
+        cards.forEach((card) => {
+            if (card._lxTplChipBound) return;
+            card._lxTplChipBound = true;
+            card.addEventListener('click', (e) => {
+                const insertBtn = e.target.closest('[data-tpl-insert]');
+                if (insertBtn) {
+                    const targetId = insertBtn.getAttribute('data-tpl-target');
+                    const token = insertBtn.getAttribute('data-tpl-insert') || '';
+                    const input = targetId ? document.getElementById(targetId) : null;
+                    if (!input || !token) return;
+                    const start = typeof input.selectionStart === 'number' ? input.selectionStart : input.value.length;
+                    const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : input.value.length;
+                    const before = input.value.slice(0, start);
+                    const after = input.value.slice(end);
+                    input.value = before + token + after;
+                    const nextPos = start + token.length;
+                    input.focus();
+                    try {
+                        input.setSelectionRange(nextPos, nextPos);
+                    } catch { }
+                    this.updateCacheNamingUI();
+                    return;
+                }
+                const presetBtn = e.target.closest('[data-tpl-preset]');
+                if (presetBtn) {
+                    const targetId = presetBtn.getAttribute('data-tpl-target');
+                    const preset = presetBtn.getAttribute('data-tpl-preset') ?? '';
+                    const input = targetId ? document.getElementById(targetId) : null;
+                    if (!input) return;
+                    input.value = preset;
+                    input.focus();
+                    this.updateCacheNamingUI();
+                }
+            });
+        });
+
+        const sampleSwitcher = document.getElementById('config-cache-preview-samples');
+        if (sampleSwitcher && !sampleSwitcher._lxSampleBound) {
+            sampleSwitcher._lxSampleBound = true;
+            sampleSwitcher.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-tpl-sample]');
+                if (!btn) return;
+                const key = btn.getAttribute('data-tpl-sample') || 'standard';
+                this.cacheNamingSampleKey = key;
+                this.updateCacheNamingUI();
+            });
+        }
+    }
+
+    _getCacheNamingSample() {
+        const samples = window.LxNamingTemplate?.PREVIEW_SAMPLES;
+        if (Array.isArray(samples) && samples.length > 0) {
+            return samples.find((item) => item.key === this.cacheNamingSampleKey) || samples[0];
+        }
+        return {
+            key: 'standard',
+            label: '标准专辑歌曲',
+            song: {
+                name: '晴天',
+                singer: '周杰伦',
+                albumName: '叶惠美',
+                albumArtist: '周杰伦',
+                source: 'tx',
+                sourceName: 'QQ音乐',
+                quality: 'flac',
+                id: 'tx_004Z8Ihr0JIu5s',
+                songmid: '004Z8Ihr0JIu5s',
+                track: 3,
+                disc: 1,
+                year: '2003',
+                bitrate: 960,
+                sampleRate: 44100,
+                bitDepth: 16,
+                ext: 'flac',
+            },
+            ext: 'flac',
+        };
+    }
+
+    _validateCacheNamingTemplates(pattern, customTemplate, dirTemplate) {
+        const engine = window.LxNamingTemplate;
+        const errors = [];
+        const warnings = [];
+        if (!engine) return { valid: true, errors, warnings };
+
+        const normalizedPattern = engine.normalizeNamingPattern(pattern);
+        if (normalizedPattern === 'custom') {
+            const nameRes = engine.validateNamingTemplate(customTemplate);
+            if (!nameRes.valid && nameRes.error) {
+                errors.push(`文件名模板：${nameRes.error}`);
+            }
+            if (Array.isArray(nameRes.warnings)) {
+                nameRes.warnings.forEach((w) => warnings.push(`文件名模板：${w}`));
+            }
+        }
+
+        const dirRes = engine.validateDirTemplate(dirTemplate);
+        if (!dirRes.valid && dirRes.error) {
+            errors.push(`下载子目录模板：${dirRes.error}`);
+        }
+        if (Array.isArray(dirRes.warnings)) {
+            dirRes.warnings.forEach((w) => warnings.push(`下载子目录模板：${w}`));
+        }
+
+        return { valid: errors.length === 0, errors, warnings };
+    }
+
+    updateCacheNamingUI() {
+        if (window.AdminNamingStudio && typeof window.AdminNamingStudio.syncSummary === 'function') {
+            window.AdminNamingStudio.syncSummary();
+        }
+        const engine = window.LxNamingTemplate;
+        const patternEl = document.getElementById('config-cache-naming-pattern');
+        const customCard = document.getElementById('config-cache-custom-naming-card');
+        const customInput = document.getElementById('config-cache-custom-naming-template');
+        const dirInput = document.getElementById('config-cache-download-dir-template');
+        const previewMusic = document.getElementById('config-cache-preview-music');
+        const previewCache = document.getElementById('config-cache-preview-cache');
+        const sampleMeta = document.getElementById('config-cache-preview-sample-meta');
+        const sampleSwitcher = document.getElementById('config-cache-preview-samples');
+        const validationBox = document.getElementById('config-cache-preview-validation');
+
+        const rawPattern = patternEl ? patternEl.value : 'simple';
+        const pattern = engine ? engine.normalizeNamingPattern(rawPattern) : rawPattern;
+        if (customCard) {
+            customCard.style.display = pattern === 'custom' ? '' : 'none';
+        }
+
+        const sample = this._getCacheNamingSample();
+        const song = sample.song;
+        const ext = sample.ext || song.ext || 'flac';
+        const customTpl = customInput ? customInput.value : '';
+        const dirTpl = dirInput ? dirInput.value : '';
+
+        if (sampleSwitcher) {
+            sampleSwitcher.querySelectorAll('[data-tpl-sample]').forEach((btn) => {
+                btn.classList.toggle('active', btn.getAttribute('data-tpl-sample') === sample.key);
+            });
+        }
+
+        if (sampleMeta) {
+            const metaParts = [
+                song.albumName ? `专辑：${song.albumName}` : '无专辑',
+                song.quality || 'flac',
+                song.bitrate ? `${song.bitrate}kbps` : '',
+                song.sampleRate ? `${song.sampleRate}Hz` : '',
+                song.bitDepth ? `${song.bitDepth}bit` : '',
+                song.sourceName || song.source || '',
+            ].filter(Boolean);
+            sampleMeta.textContent = `示例：${song.singer} · ${song.name}（${metaParts.join(' / ')}）`;
+        }
+
+        const fileBase = engine
+            ? engine.renderBaseNameBySettings(song, song.quality, {
+                serverCacheNamingPattern: pattern,
+                serverCacheCustomNamingTemplate: customTpl,
+            })
+            : `${song.name} - ${song.singer}`;
+        const fileName = `${fileBase}.${ext}`;
+        const ctx = engine ? engine.extractContext(song, song.quality) : song;
+        const subDir = engine ? engine.renderSubDirTemplate(dirTpl, ctx) : '';
+
+        const esc = (s) => this.escapeHtml(String(s ?? ''));
+        if (previewMusic) {
+            if (subDir) {
+                previewMusic.innerHTML = `music/&lt;user&gt;/<span class="tpl-preview-dir">${esc(subDir)}/</span><span class="tpl-preview-file">${esc(fileName)}</span>`;
+            } else {
+                previewMusic.innerHTML = `music/&lt;user&gt;/<span class="tpl-preview-file">${esc(fileName)}</span>`;
+            }
+        }
+        if (previewCache) {
+            previewCache.innerHTML = `cache/&lt;user&gt;/<span class="tpl-preview-file">${esc(fileName)}</span>`;
+        }
+
+        if (validationBox) {
+            const validation = this._validateCacheNamingTemplates(pattern, customTpl, dirTpl);
+            const items = [];
+            validation.errors.forEach((msg) => {
+                items.push(`<div class="tpl-validation-msg is-error">❌ ${esc(msg)}</div>`);
+            });
+            validation.warnings.forEach((msg) => {
+                items.push(`<div class="tpl-validation-msg is-warning">⚠️ ${esc(msg)}</div>`);
+            });
+            validationBox.innerHTML = items.join('');
         }
     }
 
@@ -3565,6 +3790,32 @@ class App {
         }
         if (pathError) return;
 
+        // 文件命名与下载子目录模板校验（阻断保存非法模板）
+        const namingPattern = formData.get('cache.namingPattern') || 'simple';
+        const customNamingTemplate = String(formData.get('cache.customNamingTemplate') ?? '');
+        const downloadDirTemplate = String(formData.get('cache.downloadDirTemplate') ?? '');
+        const tplValidation = typeof this._validateCacheNamingTemplates === 'function'
+            ? this._validateCacheNamingTemplates(namingPattern, customNamingTemplate, downloadDirTemplate)
+            : (() => {
+                const engine = typeof window !== 'undefined' ? window.LxNamingTemplate : null;
+                if (!engine) return { valid: true, errors: [], warnings: [] };
+                const errors = [];
+                if (engine.normalizeNamingPattern(namingPattern) === 'custom') {
+                    const nameRes = engine.validateNamingTemplate(customNamingTemplate);
+                    if (!nameRes.valid && nameRes.error) errors.push(`文件名模板：${nameRes.error}`);
+                }
+                const dirRes = engine.validateDirTemplate(downloadDirTemplate);
+                if (!dirRes.valid && dirRes.error) errors.push(`下载子目录模板：${dirRes.error}`);
+                return { valid: errors.length === 0, errors, warnings: [] };
+            })();
+        if (!tplValidation.valid) {
+            if (typeof this.updateCacheNamingUI === 'function') this.updateCacheNamingUI();
+            if (typeof showError === 'function') {
+                showError('无法保存配置：' + tplValidation.errors.join('；'));
+            }
+            return;
+        }
+
         // 备份相关字段已迁移至「备份管理」独立表单，此处仅提交「系统配置」表单自身字段，避免 FormData 缺失导致覆盖为默认值或 false
         const rawMaxAge = formData.get('cache.maxAgeDays');
         const parsedMaxAge = rawMaxAge !== null && rawMaxAge !== '' ? parseInt(rawMaxAge, 10) : NaN;
@@ -3605,6 +3856,16 @@ class App {
             ...(Number.isFinite(parsedMaxAge) ? { 'cache.maxAgeDays': Math.max(0, parsedMaxAge) } : {}),
             ...(Number.isFinite(parsedUnplayedMaxAge) ? { 'cache.unplayedMaxAgeDays': Math.max(0, parsedUnplayedMaxAge) } : {}),
             ...(formData.get('cache.namingPattern') ? { 'cache.namingPattern': formData.get('cache.namingPattern') } : {}),
+            ...(formData.get('cache.customNamingTemplate') !== null ? { 'cache.customNamingTemplate': String(formData.get('cache.customNamingTemplate') ?? '').trim() } : {}),
+            ...(formData.get('cache.downloadDirTemplate') !== null ? { 'cache.downloadDirTemplate': String(formData.get('cache.downloadDirTemplate') ?? '').trim() } : {}),
+            ...(formData.get('cache.platformTemplates') !== null ? (() => {
+                try {
+                    const parsed = JSON.parse(String(formData.get('cache.platformTemplates') || '{}'));
+                    return { 'cache.platformTemplates': (parsed && typeof parsed === 'object') ? parsed : {} };
+                } catch (_) {
+                    return {};
+                }
+            })() : {}),
             'admin.password': formData.get('admin.password'),
             'player.name': (formData.get('player.name') || '').trim() || 'LX Music Web',
             'player.enableAuth': formData.get('player.enableAuth') === 'on',
@@ -3786,6 +4047,9 @@ class App {
             if (form.elements['subsonic.lyricTranslation']) {
                 form.elements['subsonic.lyricTranslation'].checked = config['subsonic.lyricTranslation'] !== false;
             }
+            if (form.elements['subsonic.publicLyricFallback']) {
+                form.elements['subsonic.publicLyricFallback'].checked = config['subsonic.publicLyricFallback'] !== false;
+            }
             if (form.elements['subsonic.cacheOnPlay']) {
                 form.elements['subsonic.cacheOnPlay'].checked = config['subsonic.cacheOnPlay'] === true;
             }
@@ -3856,6 +4120,29 @@ class App {
             if (form.elements['subsonic.source.autoSwitchCustom']) {
                 form.elements['subsonic.source.autoSwitchCustom'].checked = config['subsonic.source.autoSwitchCustom'] !== false;
             }
+            if (form.elements['subsonic.transcode.enabled']) {
+                form.elements['subsonic.transcode.enabled'].checked = config['subsonic.transcode.enabled'] === true;
+            }
+            if (form.elements['subsonic.transcode.format']) {
+                form.elements['subsonic.transcode.format'].value = config['subsonic.transcode.format'] || 'mp3';
+            }
+            if (form.elements['subsonic.transcode.maxConcurrent']) {
+                form.elements['subsonic.transcode.maxConcurrent'].value = config['subsonic.transcode.maxConcurrent'] ?? 2;
+            }
+            const ffmpegStatusEl = document.getElementById('subsonic-ffmpeg-status');
+            if (ffmpegStatusEl && config.subsonicFfmpegStatus) {
+                const st = config.subsonicFfmpegStatus;
+                if (st.available) {
+                    const srcLabel = st.source === 'system' ? '系统已安装' : '内置已就绪';
+                    ffmpegStatusEl.textContent = `ffmpeg 状态：${srcLabel}`;
+                } else if (st.downloading) {
+                    ffmpegStatusEl.textContent = 'ffmpeg 状态：正在后台自动下载匹配当前平台的二进制，完成后自动生效…';
+                } else if (st.lastError) {
+                    ffmpegStatusEl.textContent = `ffmpeg 状态：未就绪（${st.lastError}）`;
+                } else {
+                    ffmpegStatusEl.textContent = 'ffmpeg 状态：未安装（开启并保存后将自动按平台下载，关闭时不占用空间）';
+                }
+            }
 
             this.initCustomSelects();
             this.syncCustomSelects();
@@ -3889,6 +4176,7 @@ class App {
             'subsonic.sharedListMode': (formData.get('subsonic.sharedListMode') || '').trim() || 'leaderboard',
             'subsonic.sharedListSort': (formData.get('subsonic.sharedListSort') || '').trim() || 'hot',
             'subsonic.lyricTranslation': formData.get('subsonic.lyricTranslation') === 'on',
+            'subsonic.publicLyricFallback': formData.get('subsonic.publicLyricFallback') === 'on',
             'subsonic.cacheOnPlay': formData.get('subsonic.cacheOnPlay') === 'on',
             'subsonic.addToDefaultList': formData.get('subsonic.addToDefaultList') === 'on',
             'subsonic.saveDownload': formData.get('subsonic.saveDownload') === 'on',
@@ -3911,6 +4199,9 @@ class App {
             'subsonic.source.priority': (formData.get('subsonic.source.priority') || '').trim() || 'kw,tx,wy,mg,kg',
             'subsonic.source.crossPlatform': formData.get('subsonic.source.crossPlatform') === 'on',
             'subsonic.source.autoSwitchCustom': formData.get('subsonic.source.autoSwitchCustom') === 'on',
+            'subsonic.transcode.enabled': formData.get('subsonic.transcode.enabled') === 'on',
+            'subsonic.transcode.format': (formData.get('subsonic.transcode.format') || 'mp3').trim(),
+            'subsonic.transcode.maxConcurrent': Math.max(1, Math.min(16, parseInt(formData.get('subsonic.transcode.maxConcurrent') || '2', 10) || 2)),
             'singer.sourcePriority': formData.get('singer.sourcePriority'),
         };
         // [校验] 启用独立监听端口时，端口必须是 1-65535 的合法整数，否则独立监听无法启动；
@@ -4615,7 +4906,12 @@ class App {
         const advice = document.getElementById('openlist-naming-advice')
         if (advice) {
             const pattern = this.loadedConfig?.['cache.namingPattern'] || 'simple'
-            const label = this._namingPatternLabel(pattern)
+            const detail = {
+                pattern,
+                customNamingTemplate: this.loadedConfig?.['cache.customNamingTemplate'] || '',
+                downloadDirTemplate: this.loadedConfig?.['cache.downloadDirTemplate'] || '',
+            }
+            const label = this._namingPatternLabel(pattern, detail)
             advice.textContent = '系统默认命名格式为「' + label + '」（仅作为用户未单独设定时的默认值；若用户在 Web 播放器「设置 → 歌曲命名方式」单独设定过，则以用户个人为准）。切换格式后已有文件不会自动改名，请先只读预览确认，再按各用户各自生效的格式同步改名。'
         }
         for (const id of ['openlist-operation-panel', 'openlist-rename-panel', 'openlist-cache-form', 'openlist-cache-shortcut']) {
@@ -4771,7 +5067,7 @@ class App {
         }
     }
 
-    _namingPatternLabel(pattern) {
+    _namingPatternLabel(pattern, detail) {
         const map = {
             simple: '歌名 - 歌手 - 音质 - 专辑',
             standard: '歌名_-_歌手_-_音源_-_ID_-_音质（标准）',
@@ -4779,7 +5075,20 @@ class App {
             singer_name: '歌手 - 歌名',
             name_singer: '歌名 - 歌手',
         }
-        return map[pattern] || String(pattern || '未知格式')
+        const detailObj = (detail && typeof detail === 'object') ? detail : null
+        const effectivePattern = pattern || detailObj?.pattern || ''
+        let baseLabel = ''
+        if (effectivePattern === 'custom') {
+            const customTpl = (typeof detail === 'string'
+                ? detail
+                : (detailObj?.customNamingTemplate || detailObj?.customTemplate || detailObj?.template || '')
+            ).trim()
+            baseLabel = customTpl ? ('自定义 (' + customTpl + ')') : '自定义模板'
+        } else {
+            baseLabel = map[effectivePattern] || String(effectivePattern || '未知格式')
+        }
+        const dirTpl = (detailObj?.downloadDirTemplate || detailObj?.dirTemplate || '').trim()
+        return dirTpl ? (baseLabel + ' · 目录(' + dirTpl + ')') : baseLabel
     }
 
     _formatRenameUser(user) {
@@ -4864,10 +5173,32 @@ class App {
 
         const metaTags = []
         if (isPreview) {
+            const dirOrganizeOn = Boolean(r.applyDirTemplate || document.getElementById('openlist-rename-apply-dir-template')?.checked)
             metaTags.push('<span class="ol-rename-tag ' + (r.cloudEnabled ? 'is-good' : 'is-muted') + '">' +
-                (r.cloudEnabled ? '云端同步：已启用（仅改文件名，不重传音频）' : '云端同步：未启用（仅改本地与备份库）') + '</span>')
-            for (const [u, p] of Object.entries(r.namingPatterns || {})) {
-                metaTags.push('<span class="ol-rename-tag is-info" title="' + esc(p) + '">' + esc(this._formatRenameUser(u)) + '：' + esc(this._namingPatternLabel(p)) + '</span>')
+                (r.cloudEnabled
+                    ? (dirOrganizeOn ? '云端同步：已启用（mkdir + move + rename，不重传音频）' : '云端同步：已启用（仅改文件名，不重传音频）')
+                    : '云端同步：未启用（仅改本地与备份库）') + '</span>')
+            if (dirOrganizeOn) {
+                metaTags.push('<span class="ol-rename-tag is-accent">目录整理：已启用（music/ 跨目录移动，保留手动分类）</span>')
+            }
+            const namingDetails = (r.namingDetails && typeof r.namingDetails === 'object') ? r.namingDetails : null
+            const namingPatterns = (r.namingPatterns && typeof r.namingPatterns === 'object') ? r.namingPatterns : {}
+            const userKeys = Array.from(new Set([
+                ...Object.keys(namingDetails || {}),
+                ...Object.keys(namingPatterns || {}),
+            ]))
+            for (const u of userKeys) {
+                const det = namingDetails ? namingDetails[u] : null
+                const p = (det && typeof det === 'object' ? det.pattern : null) || namingPatterns[u] || 'simple'
+                const label = this._namingPatternLabel(p, det)
+                const titleParts = [p]
+                if (det && typeof det === 'object') {
+                    const cTpl = (det.customNamingTemplate || det.customTemplate || det.template || '').trim()
+                    const dTpl = (det.downloadDirTemplate || det.dirTemplate || '').trim()
+                    if (cTpl) titleParts.push('模板: ' + cTpl)
+                    if (dTpl) titleParts.push('目录: ' + dTpl)
+                }
+                metaTags.push('<span class="ol-rename-tag is-info" title="' + esc(titleParts.join(' | ')) + '">' + esc(this._formatRenameUser(u)) + '：' + esc(label) + '</span>')
             }
         }
         const metaHtml = metaTags.length
@@ -4920,6 +5251,11 @@ class App {
             const st = statusMeta[item.status] || { label: item.status || '未知', cls: '', group: 'all' }
             const visible = defaultFilter === 'all' || st.group === defaultFilter
             const sameName = item.oldFilename === item.newFilename
+            const oldStr = String(item.oldFilename || '')
+            const newStr = String(item.newFilename || '')
+            const oldDir = oldStr.includes('/') ? oldStr.slice(0, oldStr.lastIndexOf('/')) : ''
+            const newDir = newStr.includes('/') ? newStr.slice(0, newStr.lastIndexOf('/')) : ''
+            const dirChanged = Boolean(item.dirChanged || item.crossDir || (!sameName && oldDir !== newDir))
             const userLabel = this._formatRenameUser(item.user)
             const folderLabel = this._formatRenameFolder(item.folder)
             const hasLrc = !!(item.oldLyricFilename && item.newLyricFilename && item.oldLyricFilename !== item.newLyricFilename)
@@ -4929,6 +5265,7 @@ class App {
                 '<span class="ol-rename-tag is-user">' + esc(userLabel) + '</span>' +
                 '<span class="ol-rename-tag is-muted">' + esc(folderLabel) + '</span>' +
                 '<span class="ol-rename-tag ' + st.cls + '">' + esc(st.label) + '</span>' +
+                (dirChanged ? '<span class="ol-rename-tag is-accent">跨目录移动</span>' : '') +
                 (hasLrc ? '<span class="ol-rename-tag is-info">含歌词</span>' : '') +
                 (item.reason ? '<span class="ol-rename-tag is-warn">' + esc(item.reason) + '</span>' : '') +
                 '</div>' +
@@ -4966,10 +5303,14 @@ class App {
     async previewCacheRename() {
         const out = document.getElementById('openlist-rename-result')
         const btn = document.getElementById('openlist-rename-preview-btn')
+        const applyDirTemplate = !!document.getElementById('openlist-rename-apply-dir-template')?.checked
         if (btn) btn.disabled = true
         try {
             if (window.showInfo) window.showInfo('正在只读生成改名清单…')
-            const r = await this.request('/api/openlist/cache/rename', { method: 'POST', body: JSON.stringify({ mode: 'preview', limit: 200 }) })
+            const r = await this.request('/api/openlist/cache/rename', {
+                method: 'POST',
+                body: JSON.stringify({ mode: 'preview', limit: 200, applyDirTemplate, preserveManualSubPath: true })
+            })
             if (!r || !r.success) throw new Error((r && r.error) || '预览失败')
             this._renderCacheRenameResult('preview', r)
             if (window.showSuccess) window.showSuccess('预览完成（只读，未改动任何内容）')
@@ -4987,23 +5328,34 @@ class App {
     async applyCacheRename() {
         const out = document.getElementById('openlist-rename-result')
         const btn = document.getElementById('openlist-rename-apply-btn')
+        const applyDirTemplate = !!document.getElementById('openlist-rename-apply-dir-template')?.checked
         if (btn) btn.disabled = true
         try {
-            const ready = await this.request('/api/openlist/cache/rename', { method: 'POST', body: JSON.stringify({ mode: 'preview', limit: 1 }) })
+            const ready = await this.request('/api/openlist/cache/rename', {
+                method: 'POST',
+                body: JSON.stringify({ mode: 'preview', limit: 1, applyDirTemplate, preserveManualSubPath: true })
+            })
             if (!ready || !ready.success) {
                 if (window.showError) window.showError('无法预览：' + ((ready && ready.error) || '未知错误'))
                 return
             }
             const confirmed = await this._confirmDialog({
-                title: '确认同步重命名',
-                message: '将按各用户当前生效的命名格式重命名 ' + ready.ready + ' 个文件（同步更新本地文件、缓存索引、备份库记录与云端文件名）。',
-                subtext: '检测到 ' + ready.conflicts + ' 项冲突将被自动跳过（不会覆盖已有文件）；云端仅修改文件名元数据，不会重新上传音频。',
+                title: applyDirTemplate ? '确认同步重命名并整理目录' : '确认同步重命名',
+                message: applyDirTemplate
+                    ? '将按各用户当前生效的命名格式与目录模板处理 ' + ready.ready + ' 个文件（同步更新本地文件与 music/ 子目录、缓存索引、备份库记录及云端路径，保留手动分类）。'
+                    : '将按各用户当前生效的命名格式重命名 ' + ready.ready + ' 个文件（同步更新本地文件、缓存索引、备份库记录与云端文件名）。',
+                subtext: applyDirTemplate
+                    ? '检测到 ' + ready.conflicts + ' 项冲突将被自动跳过（不会覆盖已有文件）；云端将通过 OpenList mkdir + move + rename 移动云端文件，不重传音频。'
+                    : '检测到 ' + ready.conflicts + ' 项冲突将被自动跳过（不会覆盖已有文件）；云端仅修改文件名元数据，不会重新上传音频。',
                 confirmText: '确认执行',
                 cancelText: '取消',
             })
             if (!confirmed) return
-            if (window.showInfo) window.showInfo('正在同步重命名…')
-            const r = await this.request('/api/openlist/cache/rename', { method: 'POST', body: JSON.stringify({ mode: 'apply', limit: 2000 }) })
+            if (window.showInfo) window.showInfo(applyDirTemplate ? '正在同步重命名并整理目录…' : '正在同步重命名…')
+            const r = await this.request('/api/openlist/cache/rename', {
+                method: 'POST',
+                body: JSON.stringify({ mode: 'apply', limit: 2000, applyDirTemplate, preserveManualSubPath: true })
+            })
             if (!r || !r.success) throw new Error((r && r.error) || '执行失败')
             this._renderCacheRenameResult('apply', r)
             if (window.showSuccess) window.showSuccess('重命名完成：成功 ' + r.renamed + '，失败 ' + r.failed)
@@ -7346,6 +7698,7 @@ class App {
                     </div>
                 </div>`;
             document.body.appendChild(modal);
+            this.initCustomSelects();
             const close = (result) => { modal.remove(); resolve(result); };
             modal.querySelector('#snapshot-import-target-ok').onclick = () => close(modal.querySelector('#snapshot-import-target-user').value);
             modal.querySelector('#snapshot-import-target-cancel').onclick = () => close(null);
@@ -8367,7 +8720,7 @@ class App {
     }
 
     initCustomSelects() {
-        const selects = document.querySelectorAll('select.config-input, select.form-input, .config-field select, select.olb-select');
+        const selects = document.querySelectorAll('select.config-input, select.form-input, .config-field select, select.olb-select, select.select-input, select.sort-select, select#snapshot-import-target-user');
         selects.forEach(sel => {
             if (sel._lxInit) {
                 sel._lxRender?.();
@@ -8483,6 +8836,7 @@ document.addEventListener('click', (e) => {
 
 // 初始化应用
 const app = new App();
+window.app = app;
 
 // Shared overflow handling for admin list labels. Keep existing nodes and events.
 (() => {

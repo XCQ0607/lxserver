@@ -289,7 +289,7 @@ export async function proxyCoverImage(res: http.ServerResponse, picUrl: string, 
     }
 }
 
-const PROXY_COVER_SOURCES = new Set(['ytm', 'deezer', 'apple', 'listenbrainz'])
+const PROXY_COVER_SOURCES = new Set(['ytm', 'deezer', 'apple', 'listenbrainz', 'spotify'])
 const PROXY_COVER_HOST_SUFFIXES = [
     'googleusercontent.com',
     'ggpht.com',
@@ -346,14 +346,14 @@ export function rewriteDiscoverCovers<T>(payload: T, inheritedSource?: string): 
         if (!cloned) cloned = { ...obj }
         return cloned
     }
-    for (const field of ['img', 'cover'] as const) {
+    for (const field of ['img', 'cover', 'picUrl', 'avatar'] as const) {
         if (typeof obj[field] === 'string' && obj[field]) {
             const proxied = toProxiedCoverUrl(obj[field], effectiveSource)
             if (proxied !== obj[field]) ensureClone()[field] = proxied
         }
     }
     for (const key of Object.keys(obj)) {
-        if (key === 'img' || key === 'cover') continue
+        if (key === 'img' || key === 'cover' || key === 'picUrl' || key === 'avatar') continue
         const val = obj[key]
         if (val && typeof val === 'object') {
             const rewritten = rewriteDiscoverCovers(val, effectiveSource)

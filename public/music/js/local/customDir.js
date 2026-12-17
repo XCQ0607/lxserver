@@ -998,9 +998,9 @@ window.CustomDirManager = {
             const canDelete = !!window.userAllowOperateCustomDir;
 
             html += `
-            <div class="flex items-center gap-2 sm:grid sm:grid-cols-12 md:gap-4 px-2.5 py-2 sm:p-2 rounded-xl hover:t-bg-item-hover transition-all t-border-main border-b last:border-b-0 group relative ${isSelected ? 't-bg-item-hover ring-1 ring-emerald-500/30' : ''}" data-lm-row-index="${index}">
+            <div class="lm-grid-row px-2.5 py-2 sm:px-3 sm:py-2 rounded-xl hover:t-bg-item-hover transition-all t-border-main border-b last:border-b-0 group relative ${isSelected ? 't-bg-item-hover ring-1 ring-emerald-500/30' : ''}" data-lm-row-index="${index}">
                 <!-- # / Batch -->
-                <div class="w-5 flex-shrink-0 sm:w-auto sm:col-span-1 text-center text-[11px] sm:text-xs font-mono t-text-muted flex items-center justify-center">
+                <div class="w-5 flex-shrink-0 sm:w-auto text-center text-[11px] sm:text-xs font-mono t-text-muted flex items-center justify-center">
                     <div class="${this.batchMode ? 'hidden' : 'block'}">${index + 1}</div>
                     <div class="${this.batchMode ? 'block' : 'hidden'}">
                         <label class="flex items-center justify-center w-full h-full cursor-pointer">
@@ -1011,7 +1011,7 @@ window.CustomDirManager = {
                 </div>
 
                 <!-- Song & Cover -->
-                <div class="flex-1 min-w-0 sm:col-span-5 md:col-span-4 lg:col-span-4 flex items-center pr-1 sm:pr-2 cursor-pointer" data-lm-action="play" data-lm-index="${index}">
+                <div class="flex-1 min-w-0 flex items-center pr-1 sm:pr-2 cursor-pointer" data-lm-action="play" data-lm-index="${index}">
                     ${coverHtml}
                     <div class="min-w-0 flex-1">
                         <!-- Song Name -->
@@ -1071,36 +1071,35 @@ window.CustomDirManager = {
                 </div>
 
                 <!-- Singer -->
-                <div class="hidden sm:block sm:col-span-4 md:col-span-3 lg:col-span-2 text-xs t-text-main truncate pr-2">
+                <div class="hidden sm:block min-w-0 text-xs t-text-main truncate pr-1" title="${safeSinger}">
                     ${safeSinger}
                 </div>
 
                 <!-- Album -->
-                <div class="hidden lg:block lg:col-span-2 text-xs t-text-muted truncate pr-2">
+                <div class="hidden lg:block min-w-0 text-xs t-text-muted truncate pr-1" title="${safeAlbum}">
                     ${safeAlbum}
                 </div>
 
                 <!-- Source/Info with Metadata Status -->
-                <div class="hidden md:flex flex-col md:col-span-2 lg:col-span-1 text-xs t-text-muted pr-2">
-                    <div class="flex items-center gap-1 mb-1">
+                <div class="hidden md:flex flex-col gap-1 min-w-0 overflow-hidden text-xs t-text-muted">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                         ${folderIcon}
                         <span class="truncate font-medium" title="${safeSourceTitle}">${safeSource}</span>
+                        ${missingID3 ? '<span class="px-1.5 py-0.5 bg-red-100/90 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded text-[9px] font-bold leading-none shrink-0">缺标签</span>' : ''}
+                        ${missingCover ? '<span class="px-1.5 py-0.5 bg-orange-100/90 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400 rounded text-[9px] font-bold leading-none shrink-0">缺封面</span>' : ''}
+                        ${missingLyric ? '<span class="px-1.5 py-0.5 bg-amber-100/90 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 rounded text-[9px] font-bold leading-none shrink-0">缺词</span>' : ''}
+                        ${(!missingID3 && !missingCover && !missingLyric) ? '<span class="px-1.5 py-0.5 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 rounded text-[9px] font-semibold leading-none shrink-0">完整</span>' : ''}
                     </div>
                     ${subPathHtml}
-                    <div class="flex flex-wrap gap-1">
-                        ${missingID3 ? '<span class="px-1 py-0 bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 rounded text-[9px] font-bold">缺标签</span>' : ''}
-                        ${missingCover ? '<span class="px-1 py-0 bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400 rounded text-[9px] font-bold">缺封面</span>' : ''}
-                        ${missingLyric ? '<span class="px-1 py-0 bg-yellow-100 text-yellow-600 dark:bg-yellow-900/30 dark:text-yellow-400 rounded text-[9px] font-bold">缺词</span>' : ''}
-                        ${(!missingID3 && !missingCover && !missingLyric) ? '<span class="px-1 py-0 bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 rounded text-[9px] font-bold">完整</span>' : ''}
+                    <div class="flex items-center gap-1.5 text-[10px] font-mono opacity-75 min-w-0 truncate leading-tight">
+                        <span class="shrink-0 font-medium">${formatSize(item.size)}</span>
+                        <span class="opacity-45 shrink-0">·</span>
+                        <span class="truncate">${formatTime(item.mtime)}</span>
                     </div>
-                    <div class="text-[9px] mt-1 opacity-70 scale-90 origin-left">${formatTime(item.mtime)}</div>
                 </div>
 
                 <!-- Action Buttons -->
-                <div class="flex-shrink-0 sm:col-span-2 md:col-span-2 lg:col-span-2 flex items-center justify-end gap-0.5 md:gap-2">
-                    <div class="hidden lg:block text-xs text-right pr-2 font-mono t-text-muted shrink-0 mr-1">
-                        ${formatSize(item.size)}
-                    </div>
+                <div class="flex-shrink-0 flex items-center justify-end gap-0.5 md:gap-1.5">
                     ${(isUnindexed || this.enableReMapping) ? `
                         <button data-lm-action="manual" data-lm-index="${index}"
                                 class="hidden sm:flex w-8 h-8 md:w-7 md:h-7 items-center justify-center rounded-full bg-emerald-500 text-white hover:bg-emerald-600 transition-all shadow-sm shrink-0" title="手动关联">

@@ -16,6 +16,12 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | --- | --- | --- |
 | GET | `/api/status` | — |
 
+## health
+
+| Method | Path | Direct fields (partial) |
+| --- | --- | --- |
+| GET / HEAD | `/api/health` | — (unauthenticated healthcheck, returns `{"status":"ok"}`) |
+
 ## dashboard
 
 | Method | Path | Direct fields (partial) |
@@ -148,12 +154,13 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | Method | Path | Direct fields (partial) |
 | --- | --- | --- |
 | GET | `/api/user/sync-download/status` | — |
-| PUT | `/api/user/sync-download/settings` | — |
+| PUT | `/api/user/sync-download/settings` | `skipExisting`, `applyDirTemplate` |
 | POST | `/api/user/sync-download/trigger` | `playlistId` |
 | POST | `/api/user/sync-download/cancel` | — |
 | POST | `/api/user/sync-download/pause` | — |
 | GET | `/api/user/sync-download/progress` | — |
 | POST | `/api/user/sync-download/migrate-storage` | — |
+| POST | `/api/user/sync-download/reorganize` | `applyDirTemplate` |
 
 ## user/settings
 
@@ -218,7 +225,13 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/music/cache/categorize` | — |
 | POST | `/api/music/cache/subdirs/rename` | — |
 | POST | `/api/music/cache/subdirs/delete` | — |
-| POST | `/api/music/cache/rename` | — |
+| POST | `/api/music/cache/rename` | `dryRun`, `renameFiles`, `applyDirTemplate`, `preserveManualSubPath`, `conflictStrategy` |
+| GET | `/api/music/naming-presets` | — |
+| POST | `/api/music/naming-presets` | `name`, `type`, `template` |
+| DELETE | `/api/music/naming-presets` | `id` |
+| GET | `/api/music/naming-platform-templates` | — |
+| PUT | `/api/music/naming-platform-templates` | `platformTemplates` |
+| GET | `/api/music/naming-preview-samples` | — |
 | GET | `/api/music/cache/check` | `name`, `singer`, `source`, `songmid`, `songId`, `quality`, `exactQuality`, `includeOpenlist`, `openlistOnly` |
 | POST | `/api/music/cache/select` | `songs` (1–8 playback identities), `quality`, `exactQuality`, `allowCrossSource`, `excludeFiles` (up to 8); completed local files only |
 | GET | `/api/music/cache/queue` | — |
@@ -240,10 +253,10 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/music/cache/move` | — |
 | POST | `/api/music/cache/switch-base` | — |
 | POST | `/api/music/cache/updateMetadata` | — |
-| GET | `/api/music/cache/embedLyric` | `filename`, `folder` |
+| GET | `/api/music/cache/embedLyric` | `filename`, `folder`, `lyricScript` |
 | POST | `/api/music/cache/embedLyric` | — |
 | POST | `/api/music/cache/link` | — |
-| GET | `/api/music/cache/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer` |
+| GET | `/api/music/cache/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `lyricScript` |
 | POST | `/api/music/cache/lyric` | — |
 
 ## utils/check-dir
@@ -263,7 +276,7 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | POST | `/api/music/custom/remove` | — |
 | POST | `/api/music/custom/link` | — |
 | POST | `/api/music/custom/updateMetadata` | — |
-| GET | `/api/music/custom/embedLyric` | `filename` |
+| GET | `/api/music/custom/embedLyric` | `filename`, `lyricScript` |
 | POST | `/api/music/custom/embedLyric` | — |
 
 ## music/identify
@@ -276,8 +289,8 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 
 | Method | Path | Direct fields (partial) |
 | --- | --- | --- |
-| GET | `/api/music/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `hash`, `interval`, `copyrightId`, `albumId`, `lrcUrl`, `mrcUrl`, `trcUrl` |
-| POST | `/api/music/lyric` | — |
+| GET | `/api/music/lyric` | `source`, `songmid`, `songId`, `id`, `name`, `singer`, `albumName`, `hash`, `interval`, `copyrightId`, `albumId`, `lrcUrl`, `mrcUrl`, `trcUrl`, `publicLyricFallback`, `lyricScript` |
+| POST | `/api/music/lyric` | `albumName`, `publicLyricFallback` (`0`/`1`), `lyricScript` (`s`/`t`) |
 
 ## music/download
 
@@ -327,7 +340,8 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 
 | Method | Path | Direct fields (partial) |
 | --- | --- | --- |
-| GET | `/api/music/search` | `name`, `singer`, `source`, `type`, `limit`, `page` |
+| GET | `/api/music/search` | `name`, `singer`, `source` (`kw`, `kg`, `tx`, `wy`, `mg`, `local`, `apple`, `deezer`, `ytm`, `qishui`, `spotify`), `type`, `limit`, `page`, `appleCountry` |
+| GET | `/api/music/search/sources` | `appleCountry` |
 
 ## music/tipSearch
 
@@ -474,6 +488,12 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | --- | --- | --- |
 | POST | `/api/custom-source/update-platforms` | — |
 
+## custom-source/check-updates
+
+| Method | Path | Direct fields (partial) |
+| --- | --- | --- |
+| POST | `/api/custom-source/check-updates` | `username`, `sourceId`, `sourceIds` |
+
 ## config
 
 | Method | Path | Direct fields (partial) |
@@ -597,7 +617,7 @@ See [API reference](./reference.md). File operations are delegated to VueFinder 
 | --- | --- | --- |
 | GET | `/api/music/auto-link/status` | — |
 | GET | `/api/music/auto-link/candidates` | — |
-| POST | `/api/music/auto-link/start` | — |
+| POST | `/api/music/auto-link/start` | `keys`, `sources`, `custom`, `concurrency`, `appleCountry`, `allowCrossLangDomestic`, `allowCrossLangExtended` |
 | POST | `/api/music/auto-link/cancel` | — |
 
 ## music/remaster

@@ -9,8 +9,8 @@ import { URL } from 'url'
 import { getUserSpace, getUserDirname, getUserConfig } from '@/user'
 import { createRatingSnapshot, withMetaLock } from '../rating/ratingSnapshot'
 import { callUserApiGetMusicUrl } from '@/server/sources/userApi'
-import { downloadAndCache, checkCache, serveCacheFile, getFileName, getCacheDir } from '@/server/music/fileCache'
-import { resolveOpenlistCacheEntry, onSongPlayed, onExplicitDownload } from '@/server/openlist/openlistBackup'
+import { downloadAndCache, checkCache, serveCacheFile, getFileName, getSubPath, getCacheDir, getCacheCover } from '@/server/music/fileCache'
+import { resolveOpenlistCacheEntry, onSongPlayed, onExplicitDownload, isOpenlistCacheFirstEnabled } from '@/server/openlist/openlistBackup'
 import {
     getSingerPic, getSingerDetail, getSingerMid, nameSimilarity,
     resolveSingerSources, getOrderedSingerSources, normalizeName as normalizeSingerName,
@@ -27,10 +27,10 @@ import { subsonicLog } from '@/utils/log4js'
 import { fetchGenres, fetchRadios, fetchPlaylistsByGenre, fetchRadioSongs, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
-import { getCustomMusicDir } from '@/server/music/customMusicManager'
+import { getCustomMusicDir, serveCustomFile, getCustomCover } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
 import { readSubsonicData, subsonicFilePath, updateSubsonicField } from '@/server/music/subsonicStore'
-import { checkLyricCache } from '@/server/music/fileCache'
+import { probeFfmpeg, getFfmpegPath } from '@/server/utils/ffmpeg'
 import { parseLyrics } from '@/utils/lrcTool'
 import type { LocalTrack } from '@/server/music/subsonicLocal'
 
@@ -178,24 +178,8 @@ function interleaveBySource<T>(groups: T[][], max: number): T[] {
 }
 
 // ─────────────────────────────────────────────
-// Subsonic 服务端转码:ffmpeg 可用性检测 + 并发限流
+// Subsonic 服务端转码:并发限流（ffmpeg 探测与按需下载见 @/server/utils/ffmpeg）
 // ─────────────────────────────────────────────
-let ffmpegProbeDone = false
-let ffmpegAvailable = false
-async function probeFfmpeg(): Promise<boolean> {
-    if (ffmpegProbeDone) return ffmpegAvailable
-    try {
-        await new Promise<void>((resolve) => {
-            const p = spawn('ffmpeg', ['-version'])
-            p.on('error', () => { ffmpegAvailable = false; resolve() })
-            p.on('close', code => { ffmpegAvailable = code === 0; resolve() })
-        })
-    } catch {
-        ffmpegAvailable = false
-    }
-    ffmpegProbeDone = true
-    return ffmpegAvailable
-}
 
 class TranscodeSemaphore {
     private active = 0
@@ -1583,13 +1567,22 @@ class SubsonicHandler {
         const local = localLyrics(track)
         if (local.trim()) return parseLyrics(local)
         const match = /^(wy|tx|kw|kg|mg|bd)_(.+)$/.exec(track.platformId || '')
-        const songInfo: any = { id: track.platformId || track.id, source: match?.[1] || 'local', songmid: match?.[2] || '', name: track.title, singer: track.artist }
+        const songInfo: any = { id: track.platformId || track.id, source: match?.[1] || 'local', songmid: match?.[2] || '', name: track.title, singer: track.artist, includeEmbedded: true }
         // Reuse the website's indexed lyric lookup, including name/artist fallback.
         try {
             const cached = lookupLocalLyrics(songInfo, user)
             if (cached.exists && (cached.content?.lyric || cached.content?.lrc)) return { ...cached.content, lyric: cached.content.lyric || cached.content.lrc }
         } catch { /* Missing cache must not prevent an online fallback. */ }
-        if (!match || !musicSdk[match[1]]?.getLyric) return { lyric: '' }
+        const tryExtended = async () => {
+            if (global.lx.config['subsonic.publicLyricFallback'] === false) return { lyric: '' }
+            try {
+                const { fetchExtendedLyric } = await import('../discover/extendedLyrics.js')
+                const ext = await withTimeout(fetchExtendedLyric({ ...songInfo, interval: track.duration }), 8000)
+                if (ext?.lyric) return ext
+            } catch { /* ignore */ }
+            return { lyric: '' }
+        }
+        if (!match || !musicSdk[match[1]]?.getLyric) return await tryExtended()
         const key = JSON.stringify([user, track.id, track.mtime, track.platformId])
         const cached = this.localLyricCache.get(key)
         if (cached && Date.now() - cached.at < 5 * 60_000) return cached.data
@@ -1604,13 +1597,16 @@ class SubsonicHandler {
                     copyrightId: m.copyrightId || m.meta?.copyrightId || '', albumId: m.albumId || m.meta?.albumId || '',
                 })
                 const result = await withTimeout(Promise.resolve(request.promise || request), 8000)
-                const data = { ...result, lyric: result?.lyric || result?.lrc || '' }
+                let data: any = { ...result, lyric: result?.lyric || result?.lrc || '' }
+                if (!data.lyric) data = await tryExtended()
                 if (data.lyric) {
                     if (this.localLyricCache.size >= 500) this.localLyricCache.delete(this.localLyricCache.keys().next().value!)
                     this.localLyricCache.set(key, { at: Date.now(), data })
                 }
                 return data
             } catch (err) {
+                const ext = await tryExtended()
+                if (ext.lyric) return ext
                 subsonicLog.warn('[Subsonic] Local lyric fallback failed:', briefErrorText(err))
                 return { lyric: '' }
             }
@@ -2019,11 +2015,15 @@ class SubsonicHandler {
             }
         } catch { /* 资料缺失时继续现有解析路径 */ }
 
+        const seenRatingKeys = new Set<string>()
         for (const [id, music] of all) {
-            const star = ratings[(music.meta as any)?.localTrack ? localRatingId((music.meta as any).localTrack) : id]
+            const ratingKey = (music.meta as any)?.localTrack ? localRatingId((music.meta as any).localTrack) : id
+            const star = ratings[ratingKey]
             // ratings 来自可手工编辑的 subsonic-meta.json；只接受 1~5 的整数，
             // 否则 groups.get(1.5) 为 undefined，push 会让整个 getPlaylists 请求 500。
             if (typeof star === 'number' && Number.isInteger(star) && star >= 1 && star <= 5) {
+                if (seenRatingKeys.has(ratingKey)) continue
+                seenRatingKeys.add(ratingKey)
                 groups.get(star)!.push(music)
             }
         }
@@ -6228,7 +6228,7 @@ class SubsonicHandler {
 
         let ffmpegOk = false
         try { ffmpegOk = await probeFfmpeg() } catch { ffmpegOk = false }
-        if (localTrack && !global.lx.config['subsonic.transcode.enabled']) ffmpegOk = false
+        if (!global.lx.config['subsonic.transcode.enabled']) ffmpegOk = false
 
         const targetFormat = String(global.lx.config['subsonic.transcode.format'] || 'mp3').toLowerCase()
         const targetBitrate = 320 // kbps
@@ -6290,6 +6290,7 @@ class SubsonicHandler {
         if (!mediaId) return this.sendError(res, 10, 'Required parameter is missing: mediaId', format)
         const decision = verifyTranscodeParams(params.get('transcodeParams') || '')
         if (!decision) return this.sendError(res, 10, 'Invalid or expired transcodeParams', format)
+        if (decision.id !== mediaId) return this.sendError(res, 10, 'Ticket media mismatch', format)
 
         const offset = Math.max(0, Math.floor(Number(params.get('offset') || 0)) || 0)
         const targetFormat = String(decision.format || 'mp3').toLowerCase()
@@ -6318,6 +6319,18 @@ class SubsonicHandler {
         const source = musicInfo.source || ''
         const songmid = String(musicInfo.songmid || musicInfo.meta?.songmid || musicInfo.meta?.songId || '')
         if (!source || !songmid) return this.sendError(res, 0, 'Could not resolve media', format)
+
+        if (global.lx.config['subsonic.playCacheFirst'] !== false) {
+            const probe = this.getCacheProbeOrder('flac', 0, undefined, true)
+            for (const q of probe.qualities) {
+                const c = checkCache({ source, songmid, id: mediaId, quality: q, exactQuality: true }, username, false)
+                if (c.exists && c.path) {
+                    subsonicLog.debug(`[Subsonic] getTranscodeStream hit local cache for ${mediaId} (${c.quality || q}): ${c.filename} (${c.folder})`)
+                    await this.transcodeStream(req, res, c.path, bitrate, format, offset, targetFormat)
+                    return
+                }
+            }
+        }
 
         let result: { url: string, quality: string } | null = null
         try {
@@ -6511,16 +6524,27 @@ class SubsonicHandler {
             // 按确定性规则探测缓存(精确优先 + cap 内降序, 见 getCacheProbeOrder)，命中即直接回传本地文件；
             // 播放与下载共用此逻辑，仅在投递层做附件头区分，不针对 download 做特殊降级。
             if (global.lx.config['subsonic.playCacheFirst'] !== false) {
-                const probe = this.getCacheProbeOrder(quality, maxBitrate)
+                const probe = this.getCacheProbeOrder(
+                    quality,
+                    maxBitrate,
+                    this.getRequestedAudioFormat(params),
+                    Boolean(global.lx.config['subsonic.transcode.enabled']),
+                )
                 for (const q of probe.qualities) {
                     const c = checkCache({ source, songmid, id, quality: q, exactQuality: true }, username, false)
                     if (c.exists && c.filename) {
                         subsonicLog.debug(`[Subsonic] ${method} hit local cache for ${id} (${c.quality || q}): ${c.filename} (${c.folder})`)
-                        // 命中缓存但客户端音频格式与缓存容器不一致 → 走服务端转码（需 subsonic.transcode.enabled 开启，否则发原始缓存文件）
-                        if (this.shouldTranscodeFormat(params, c.filename) && global.lx.config['subsonic.transcode.enabled']) {
+                        // 命中缓存但客户端音频格式/码率上限/断点位置需要转码 → 走服务端转码（需 subsonic.transcode.enabled 开启）
+                        const needTranscode = this.shouldTranscodeFormat(params, c.filename) ||
+                            this.isQualityOverCap(c.quality || q, maxBitrate) ||
+                            timeOffsetSec > 0
+                        if (needTranscode && global.lx.config['subsonic.transcode.enabled']) {
                             const tcBitrate = maxBitrate === 0 ? 320 : maxBitrate
                             await this.transcodeStream(req, res, c.path || c.filename, tcBitrate, format, timeOffsetSec, this.getRequestedAudioFormat(params))
                             return
+                        }
+                        if (c.folder === 'custom') {
+                            return serveCustomFile(req, res, c.filename, username)
                         }
                         return serveCacheFile(req, res, c.filename, username, c.folder === 'music' ? 'music' : 'cache')
                     }
@@ -6544,17 +6568,26 @@ class SubsonicHandler {
             // OpenList 命中后交付：本地缓存未命中但 OpenList 已有该文件时，
             // 按「交付方式」配置决定：direct=302 直链（客户端直连，省服务器出向流量）；proxy=服务端代理转发（兼容不支持跳转的客户端）。
             // 仅在「缓存优先 + 优先使用 OpenList」同时开启时生效。
-            if ((method === 'stream' || method === 'download') && global.lx.config['subsonic.playCacheFirst'] !== false && global.lx.config['subsonic.playCacheFirstUseOpenlist'] === true) {
+            const openlistPlaybackEnabled = typeof isOpenlistCacheFirstEnabled === 'function'
+                ? isOpenlistCacheFirstEnabled()
+                : (global.lx.config['openlist.playback.enable'] === true || (global.lx.config['openlist.playback.enable'] === undefined && global.lx.config['subsonic.playCacheFirstUseOpenlist'] === true))
+            if ((method === 'stream' || method === 'download') && global.lx.config['subsonic.playCacheFirst'] !== false && openlistPlaybackEnabled) {
               let openlistHit: Awaited<ReturnType<typeof resolveOpenlistCacheEntry>> = null
               const playbackSignal = AbortSignal.timeout(4000)
-              const cloudQualities = this.getCacheProbeOrder(quality, maxBitrate).qualities
-              if (global.lx.config['subsonic.transcode.enabled']) {
-                for (const q of this.getCacheProbeOrder('flac', 0).qualities) if (!cloudQualities.includes(q)) cloudQualities.push(q)
-              }
+              const cloudQualities = this.getCacheProbeOrder(
+                quality,
+                maxBitrate,
+                this.getRequestedAudioFormat(params),
+                Boolean(global.lx.config['subsonic.transcode.enabled']),
+              ).qualities
               for (const q of cloudQualities) {
                 for (const folder of ['cache', 'music'] as const) {
                   const openlistBase = getFileName(musicInfo, q, folder === 'music', username)
-                  openlistHit = await resolveOpenlistCacheEntry(username, folder, openlistBase, { id: musicInfo.id || id, source, quality: q }, playbackSignal)
+                  const openlistSubPath = (folder === 'music' && typeof getSubPath === 'function')
+                    ? getSubPath(musicInfo, q, true, username)
+                    : ''
+                  const openlistTarget = openlistSubPath ? `${openlistSubPath}/${openlistBase}` : openlistBase
+                  openlistHit = await resolveOpenlistCacheEntry(username, folder, openlistTarget, { id: musicInfo.id || id, source, quality: q }, playbackSignal)
                   if (openlistHit) break
                 }
                 if (openlistHit) break
@@ -6865,21 +6898,72 @@ class SubsonicHandler {
      *  - 候选 = 优先级列表中 KBPS ≤ cap 的音质, 按码率降序(更大码率优先)
      *  - 客户端请求的精确音质若落在 cap 内, 提到最前(精确优先, 满足则不凑其他码率)
      */
-    private getCacheProbeOrder(requestedQuality: string, maxBitrate: number): { qualities: string[] } {
+    private getCacheProbeOrder(
+        requestedQuality: string,
+        maxBitrate: number,
+        requestedFormat = '',
+        includeOverCap = false,
+    ): { qualities: string[] } {
         const cfg = global.lx.config
-        const KBPS: Record<string, number> = { master: 9999, hires: 9999, 'flac24bit': 9999, flac: 9999, '320k': 320, '192k': 192, '128k': 128 }
+        const KBPS: Record<string, number> = {
+            master: 9999,
+            hires: 9999,
+            flac24bit: 9999,
+            flac: 9999,
+            atmos: 9999,
+            atmos_plus: 9999,
+            '320k': 320,
+            '192k': 192,
+            '128k': 128,
+        }
+        const kbpsOf = (q: string): number => {
+            const k = String(q).toLowerCase()
+            if (k in KBPS) return KBPS[k]
+            return /flac|master|hires|atmos/i.test(k) ? 9999 : (parseInt(k, 10) || 128)
+        }
+        const containerOf = (q: string): string => {
+            const k = String(q).toLowerCase()
+            if (k === 'atmos' || k === 'atmos_plus') return 'mp4'
+            return /flac|master|hires/i.test(k) ? 'flac' : 'mp3'
+        }
         const pri = String(cfg['subsonic.quality.priority'] || 'flac,320k,128k').split(',').map(s => s.trim()).filter(Boolean)
         const cap = maxBitrate === 0 ? Infinity : maxBitrate
-        const inCap = (q: string) => (KBPS[q] ?? 128) <= cap
+        const inCap = (q: string) => kbpsOf(q) <= cap
         // 候选: 优先级列表中 ≤ cap 的音质, 按码率降序(更大优先)
         const ordered = pri.filter(inCap)
-        ordered.sort((a, b) => (KBPS[b] ?? 128) - (KBPS[a] ?? 128))
+        ordered.sort((a, b) => kbpsOf(b) - kbpsOf(a))
         // 精确优先: 请求的精确音质若落在 cap 内, 提到最前(即使不在优先级列表也探测一次)
         const req = String(requestedQuality).toLowerCase()
-        if ((KBPS[req] ?? 128) <= cap) {
-            const i = ordered.indexOf(req)
+        if (kbpsOf(req) <= cap) {
+            const i = ordered.findIndex(q => q.toLowerCase() === req)
             if (i > 0) ordered.unshift(ordered.splice(i, 1)[0])
             else if (i === -1) ordered.unshift(req)
+        }
+        // 开启服务端转码时，追加超出 cap 的高音质候选作为兜底（用于降码率/换容器转码）
+        if (includeOverCap) {
+            const extras = [...pri]
+            if (!extras.some(q => q.toLowerCase() === 'flac')) extras.unshift('flac')
+            extras.sort((a, b) => kbpsOf(b) - kbpsOf(a))
+            for (const q of extras) {
+                if (!ordered.some(item => item.toLowerCase() === q.toLowerCase())) ordered.push(q)
+            }
+        }
+        // [clientFormatFirst] 客户端显式声明 format 时，对完整候选列表重排：
+        //   1) cap(maxBitrate) 内的候选优先，超出上限的兜底候选靠后；
+        //   2) 容器匹配的候选优先（请求 mp3 优先 mp3 副本，flac 副本排最后）；
+        //   3) 同组内按码率降序。
+        // 客户端未声明 format 时保持原顺序，由 quality.priority 主导。
+        const reqFmt = String(requestedFormat || '').toLowerCase()
+        if (reqFmt) {
+            ordered.sort((a, b) => {
+                const capA = kbpsOf(a) <= cap ? 0 : 1
+                const capB = kbpsOf(b) <= cap ? 0 : 1
+                if (capA !== capB) return capA - capB
+                const contA = containerOf(a) === reqFmt ? 0 : 1
+                const contB = containerOf(b) === reqFmt ? 0 : 1
+                if (contA !== contB) return contA - contB
+                return kbpsOf(b) - kbpsOf(a)
+            })
         }
         return { qualities: ordered }
     }
@@ -6968,11 +7052,14 @@ class SubsonicHandler {
         subsonicLog.info(`[Subsonic] transcode start: target=${maxBitrate}k format=${targetFormat} url=${String(url).slice(0, 60)}`)
 
         // [transcodeOffset] 从指定秒数开始转码（-ss 放在 -i 前做快速定位），用于客户端在转码流里跳转
+        // [transcodeCoverArt] -vn 丢弃内嵌封面图等视频流：带封面的 flac/mp3 在受限带宽的网盘直链上，
+        // 探测阶段会被封面图拖住 6~15 秒才吐出第一个音频包（实测封面版 mp3 15.05s、flac 6.60s）。
+        // 只取音频流后首包降到 0.4~1.3 秒，且输出本就是纯音频，不影响音质。
         const args = [
             ...(timeOffsetSec > 0 ? ['-ss', String(timeOffsetSec)] : []),
-            '-i', url, '-b:a', `${maxBitrate}k`, '-ar', '48000', '-f', targetFormat, '-',
+            '-i', url, '-vn', '-b:a', `${maxBitrate}k`, '-ar', '48000', '-f', targetFormat, '-',
         ]
-        const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] })
+        const proc = spawn(getFfmpegPath(), args, { stdio: ['ignore', 'pipe', 'pipe'] })
         const contentType = targetFormat === 'mp3' ? 'audio/mpeg'
             : targetFormat === 'opus' ? 'audio/ogg'
                 : targetFormat === 'aac' ? 'audio/aac'
@@ -7256,6 +7343,19 @@ class SubsonicHandler {
                 const songmid = ['alb', 'art', 'hot-songs'].includes(parts[0]) ? parts.slice(2).join('_') : parts.slice(1).join('_')
 
                 if (musicSdk[source]) {
+                    const localCached = checkCache({ source, songmid, id }, username, false)
+                    if (localCached.exists && localCached.filename) {
+                        const localArt = localCached.folder === 'custom'
+                            ? await getCustomCover(localCached.filename, username)
+                            : await getCacheCover(localCached.filename, username)
+                        if (localArt?.data?.length) {
+                            res.writeHead(200, {
+                                'Content-Type': localArt.mime || 'image/jpeg',
+                                'Cache-Control': 'private, max-age=86400',
+                            })
+                            return res.end(localArt.data)
+                        }
+                    }
                     const music: any = { source, id, songmid, name: '', singer: '' }
                     const sdkPic = await getPicViaSDK(music as any)
                     if (sdkPic) return this.proxyCover(res, sdkPic)
@@ -7923,8 +8023,21 @@ class SubsonicHandler {
         )
 
         if (found) {
-            params.set('id', found.id)
-            return this.handleGetLyricsBySongId(res, username, params, format)
+            if (isLocalSong(found.id)) {
+                const track = await findLocalTrack(username, found.id)
+                if (track) {
+                    const lyricData = await this.resolveLocalLyrics(username, track)
+                    const value = lyricData?.lyric || ''
+                    if (value.trim()) {
+                        const lyricsData = { artist: track.artist || artist, title: track.title || title, value }
+                        if (format === 'json') return this.sendResponse(res, { lyrics: lyricsData }, format)
+                        return this.sendResponse(res, { lyrics: { attrs: { artist: lyricsData.artist, title: lyricsData.title }, value } }, format)
+                    }
+                }
+            } else {
+                params.set('id', found.id)
+                return this.handleGetLyricsBySongId(res, username, params, format)
+            }
         }
 
         const lyricsData = {
@@ -8032,7 +8145,7 @@ class SubsonicHandler {
                 singer: params.get('artist') || ''
             } as any
 
-            const localLyric = lookupLocalLyrics(musicMeta, username)
+            const localLyric = lookupLocalLyrics({ ...musicMeta, includeEmbedded: true }, username)
             let hash = (musicMeta as any).hash || (musicMeta as any).meta?.hash || ''
             if (!localLyric.exists && source === 'kg' && !hash) {
                 try {
@@ -8059,7 +8172,20 @@ class SubsonicHandler {
                 lrcUrl: (musicMeta as any).lrcUrl || (musicMeta as any).meta?.lrcUrl || '',
             }
 
-            const lyricInfo = localLyric.exists ? localLyric.content : await musicSdk[source].getLyric(songInfo).promise
+            let lyricInfo: any = localLyric.exists ? localLyric.content : null
+            if (!lyricInfo && musicSdk[source]?.getLyric) {
+                try {
+                    lyricInfo = await musicSdk[source].getLyric(songInfo).promise
+                } catch { /* fallback below */ }
+            }
+            if (!(lyricInfo?.lyric || lyricInfo?.lrc)?.trim() && global.lx.config['subsonic.publicLyricFallback'] !== false) {
+                try {
+                    const { fetchExtendedLyric } = await import('../discover/extendedLyrics.js')
+                    const ext = await fetchExtendedLyric({ ...songInfo, source })
+                    if (ext?.lyric) lyricInfo = ext
+                } catch { /* ignore */ }
+            }
+            lyricInfo = lyricInfo || { lyric: '', tlyric: '' }
 
             const rawLrc = lyricInfo.lyric || ''
             const transLrc = lyricInfo.tlyric || ''

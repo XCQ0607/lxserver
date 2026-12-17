@@ -1,6 +1,36 @@
 /* Server-owned matching jobs: closing the panel or refreshing never stops a job. */
 window.AutoLinkPanel = (() => {
-    const platforms = { tx: 'QQ 音乐', wy: '网易云音乐', kg: '酷狗音乐', kw: '酷我音乐', mg: '咪咕音乐' };
+    const domesticPlatforms = { tx: 'QQ 音乐', wy: '网易云音乐', kg: '酷狗音乐', kw: '酷我音乐', mg: '咪咕音乐' };
+    const extendedPlatformNames = { apple: 'Apple Music', deezer: 'Deezer', ytm: 'YouTube Music', qishui: '汽水音乐', spotify: 'Spotify' };
+    const platforms = { ...domesticPlatforms, ...extendedPlatformNames };
+
+    function getAvailablePlatforms() {
+        const result = { ...domesticPlatforms };
+        const ext = window.ExtendedSearch;
+        const s = window.settings || {};
+        if (ext && s.enableExtendedSearch !== false) {
+            const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
+            const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
+            for (const item of catalog) {
+                if (!item || item.id === 'local' || !extendedPlatformNames[item.id]) continue;
+                if (enabledMap[item.id] === false || item.available === false) continue;
+                result[item.id] = item.name || extendedPlatformNames[item.id];
+            }
+        }
+        return result;
+    }
+
+    function renderPlatformCheckboxes() {
+        const container = el('platforms');
+        if (!container) return;
+        const available = getAvailablePlatforms();
+        container.innerHTML = Object.entries(available).map(([key, name]) => `
+            <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main text-[11px] font-medium cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+              <input type="checkbox" value="${key}" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+              <span>${escape(name)}</span>
+            </label>
+        `).join('');
+    }
     const defaultTagColors = {
         tx: 't-badge-green border-green-200 dark:border-emerald-500/30',
         wy: 't-badge-red border-red-200 dark:border-red-500/30',
@@ -48,6 +78,53 @@ window.AutoLinkPanel = (() => {
 
     function saveConcurrency(val) {
         localStorage.setItem('lx_autolink_concurrency', String(val));
+    }
+
+    function getSavedWriteOptions() {
+        try {
+            const raw = localStorage.getItem('lx_autolink_write_options');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                return {
+                    renameFile: parsed.renameFile !== false,
+                    writeTags: parsed.writeTags !== false,
+                    writeCover: parsed.writeCover !== false,
+                    writeLyric: parsed.writeLyric !== false,
+                };
+            }
+        } catch { /* ignore */ }
+        return { renameFile: true, writeTags: true, writeCover: true, writeLyric: true };
+    }
+
+    function saveWriteOptionsFromUi() {
+        const opts = {
+            renameFile: Boolean(el('write-rename')?.checked ?? true),
+            writeTags: Boolean(el('write-tags')?.checked ?? true),
+            writeCover: Boolean(el('write-cover')?.checked ?? true),
+            writeLyric: Boolean(el('write-lyric')?.checked ?? true),
+        };
+        localStorage.setItem('lx_autolink_write_options', JSON.stringify(opts));
+        return opts;
+    }
+
+    function syncWriteOptionsUi() {
+        const opts = getSavedWriteOptions();
+        if (el('write-rename')) el('write-rename').checked = opts.renameFile;
+        if (el('write-tags')) el('write-tags').checked = opts.writeTags;
+        if (el('write-cover')) el('write-cover').checked = opts.writeCover;
+        if (el('write-lyric')) el('write-lyric').checked = opts.writeLyric;
+    }
+
+    function syncCrossLangToggles() {
+        const domCb = el('cross-lang-domestic');
+        const extCb = el('cross-lang-extended');
+        if (domCb) {
+            domCb.checked = localStorage.getItem('lx_autolink_cross_lang_domestic') === '1';
+        }
+        if (extCb) {
+            const savedExt = localStorage.getItem('lx_autolink_cross_lang_extended');
+            extCb.checked = savedExt === null ? true : savedExt === '1';
+        }
     }
 
     function mount() {
@@ -147,10 +224,10 @@ window.AutoLinkPanel = (() => {
               </div>
 
               <!-- Right Panel: Controls, Dashboard & Results (5 cols) -->
-              <div class="md:col-span-5 flex flex-col gap-3 min-h-0">
+              <div class="md:col-span-5 flex flex-col gap-2.5 min-h-0 overflow-y-auto custom-scrollbar pr-0.5">
 
                 <!-- Platform Settings & Trigger Console -->
-                <div class="p-3 rounded-xl border t-border-main bg-gray-50/60 dark:bg-white/[0.02] shadow-xs shrink-0 space-y-2.5">
+                <div class="p-2.5 rounded-xl border t-border-main bg-gray-50/60 dark:bg-white/[0.02] shadow-xs shrink-0 space-y-2">
                   <div>
                     <div class="flex items-center justify-between mb-1.5">
                       <label class="text-xs font-bold t-text-main flex items-center gap-1.5">
@@ -178,12 +255,82 @@ window.AutoLinkPanel = (() => {
                       <span>识别并发线程</span>
                     </label>
                     <div class="flex items-center gap-2">
-                      <select id="al-concurrency" class="h-7 px-2 rounded-lg text-xs font-medium t-bg-main border t-border-main focus:ring-2 focus:ring-emerald-500/30 transition-all cursor-pointer">
+                      <select id="al-concurrency" class="lm-select !py-1 text-xs font-medium">
                         <option value="1">1 线程 (单任务顺序)</option>
                         <option value="2">2 线程 (默认推荐)</option>
                         <option value="3">3 线程 (极速并发)</option>
                         <option value="4">4 线程 (激进模式)</option>
                       </select>
+                    </div>
+                  </div>
+
+                  <!-- Cross-Language Artist Matching Toggles (Domestic vs Extended) -->
+                  <div class="pt-1.5 border-t t-border-main space-y-1.5">
+                    <div class="text-xs font-bold t-text-main flex items-center gap-1.5">
+                      <i class="fas fa-language text-[11px] text-emerald-500"></i>
+                      <span>跨语种歌手匹配</span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                      <div class="flex items-center justify-between px-2 py-1.5 rounded-lg border t-border-main t-bg-main/60">
+                        <div class="flex items-center gap-1 min-w-0">
+                          <label for="al-cross-lang-domestic" class="text-[11px] font-medium t-text-main truncate cursor-pointer leading-none">主要源</label>
+                          <div class="relative group inline-flex items-center shrink-0">
+                            <span class="inline-flex items-center justify-center w-3.5 h-3.5 text-[11px] leading-none t-text-muted hover:text-emerald-500 cursor-help">
+                              <i class="fas fa-question-circle"></i>
+                            </span>
+                            <div class="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 w-56 p-2.5 rounded-lg text-[11px] leading-relaxed bg-gray-900 text-white dark:bg-gray-800 border border-white/10 shadow-xl z-[120]">
+                              国内 5 源（QQ/网易/酷狗/酷我/咪咕）跨语种匹配。一般不开启，避免误配英文翻唱或 DJ 版。
+                            </div>
+                          </div>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input type="checkbox" id="al-cross-lang-domestic" class="sr-only peer">
+                          <div class="w-9 h-5 bg-gray-300 dark:bg-white/15 rounded-full peer peer-checked:bg-emerald-500 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                        </label>
+                      </div>
+                      <div class="flex items-center justify-between px-2 py-1.5 rounded-lg border t-border-main t-bg-main/60">
+                        <div class="flex items-center gap-1 min-w-0">
+                          <label for="al-cross-lang-extended" class="text-[11px] font-medium t-text-main truncate cursor-pointer leading-none">额外源</label>
+                          <div class="relative group inline-flex items-center shrink-0">
+                            <span class="inline-flex items-center justify-center w-3.5 h-3.5 text-[11px] leading-none t-text-muted hover:text-emerald-500 cursor-help">
+                              <i class="fas fa-question-circle"></i>
+                            </span>
+                            <div class="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 mb-2 w-56 p-2.5 rounded-lg text-[11px] leading-relaxed bg-gray-900 text-white dark:bg-gray-800 border border-white/10 shadow-xl z-[120]">
+                              Apple Music / Spotify 等扩展源跨语种匹配。一般建议开启，以便匹配中文歌名 + 英文/拼音艺人（如 李志 ↔ Li Zhi）。
+                            </div>
+                          </div>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input type="checkbox" id="al-cross-lang-extended" class="sr-only peer" checked>
+                          <div class="w-9 h-5 bg-gray-300 dark:bg-white/15 rounded-full peer peer-checked:bg-emerald-500 after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Post-Link Write Options -->
+                  <div class="pt-1.5 border-t t-border-main space-y-1.5">
+                    <div class="text-xs font-bold t-text-main flex items-center gap-1.5">
+                      <i class="fas fa-pen-to-square text-[11px] text-emerald-500"></i>
+                      <span>关联后写入</span>
+                    </div>
+                    <div class="flex flex-wrap gap-1.5 text-[11px]">
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-rename" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>重命名</span>
+                      </label>
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-tags" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>ID3 标签</span>
+                      </label>
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-cover" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>封面</span>
+                      </label>
+                      <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border t-border-main t-bg-main cursor-pointer hover:t-bg-track select-none transition-all has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10 has-[:checked]:text-emerald-600 dark:has-[:checked]:text-emerald-400">
+                        <input type="checkbox" id="al-write-lyric" checked class="accent-emerald-500 w-3 h-3 rounded cursor-pointer">
+                        <span>歌词</span>
+                      </label>
                     </div>
                   </div>
 
@@ -258,7 +405,7 @@ window.AutoLinkPanel = (() => {
                 </div>
 
                 <!-- Live Results List -->
-                <div class="flex-1 min-h-[160px] flex flex-col border t-border-main rounded-xl overflow-hidden shadow-xs bg-gray-50/20 dark:bg-white/[0.01]">
+                <div class="flex-1 flex flex-col border t-border-main rounded-xl overflow-hidden shadow-xs bg-gray-50/20 dark:bg-white/[0.01]" style="min-height: 220px;">
                   <div class="px-3 py-2 t-bg-main border-b t-border-main text-xs font-bold flex items-center justify-between shrink-0">
                     <div class="flex items-center gap-1.5">
                       <i class="fas fa-square-poll-vertical text-emerald-500 text-xs"></i>
@@ -315,6 +462,7 @@ window.AutoLinkPanel = (() => {
         });
 
         el('concurrency').value = String(getSavedConcurrency());
+        window.CustomSelectManager?.init?.(el('concurrency'));
         el('concurrency').onchange = () => {
             saveConcurrency(el('concurrency').value);
         };
@@ -327,6 +475,16 @@ window.AutoLinkPanel = (() => {
         el('result-prev').onclick = () => { resultPage--; renderResults(); };
         el('result-next').onclick = () => { resultPage++; renderResults(); };
         el('platforms').onchange = controls;
+        if (el('cross-lang-domestic')) {
+            el('cross-lang-domestic').onchange = (e) => {
+                localStorage.setItem('lx_autolink_cross_lang_domestic', e.target.checked ? '1' : '0');
+            };
+        }
+        if (el('cross-lang-extended')) {
+            el('cross-lang-extended').onchange = (e) => {
+                localStorage.setItem('lx_autolink_cross_lang_extended', e.target.checked ? '1' : '0');
+            };
+        }
 
         el('songs').onchange = event => {
             if (busy) return;
@@ -338,6 +496,9 @@ window.AutoLinkPanel = (() => {
         };
 
         el('reload').onclick = () => reload(session).catch(fail);
+        for (const id of ['write-rename', 'write-tags', 'write-cover', 'write-lyric']) {
+            if (el(id)) el(id).onchange = saveWriteOptionsFromUi;
+        }
         el('start').onclick = start;
         el('cancel').onclick = async () => {
             el('cancel').disabled = true;
@@ -347,6 +508,7 @@ window.AutoLinkPanel = (() => {
 
     function close() {
         session++; pollRevision++; clearTimeout(timer);
+        window.CustomSelectManager?.closeAll?.();
         if (modal) {
             modal.classList.add('hidden');
             modal.classList.remove('flex');
@@ -420,6 +582,7 @@ window.AutoLinkPanel = (() => {
 
         el('platforms').disabled = busy;
         el('concurrency').disabled = busy;
+        window.CustomSelectManager?.syncUI?.(el('concurrency'));
         for (const id of ['all', 'none', 'reload']) {
             if (el(id)) el(id).disabled = busy;
         }
@@ -556,7 +719,7 @@ window.AutoLinkPanel = (() => {
                 statusTextClass = 'text-emerald-600 dark:text-emerald-400 font-medium';
                 rowBgClass = 'bg-emerald-500/[0.04] dark:bg-emerald-500/[0.06]';
             } else if (status === 'searching') {
-                statusIcon = `<i class="fas fa-magnifying-glass fa-pulse text-blue-500 text-xs shrink-0 mt-1"></i>`;
+                statusIcon = `<i class="fas fa-circle-notch fa-spin text-blue-500 text-xs shrink-0 mt-1"></i>`;
                 statusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-500/30 animate-pulse shrink-0">多平台搜索</span>`;
                 statusTextClass = 'text-blue-600 dark:text-blue-400 font-medium';
                 rowBgClass = 'bg-blue-500/[0.04] dark:bg-blue-500/[0.06]';
@@ -658,7 +821,11 @@ window.AutoLinkPanel = (() => {
                 custom,
                 keys: [...selected],
                 sources: [...el('platforms').querySelectorAll('input:checked')].map(i => i.value),
-                concurrency
+                concurrency,
+                appleCountry: window.settings?.appleSearchCountry || 'us',
+                allowCrossLangDomestic: Boolean(el('cross-lang-domestic')?.checked),
+                allowCrossLangExtended: el('cross-lang-extended') ? Boolean(el('cross-lang-extended').checked) : true,
+                writeOptions: saveWriteOptionsFromUi()
             });
             if (token !== session) return;
             taskId = ''; results = []; resultPage = 1;
@@ -822,7 +989,9 @@ window.AutoLinkPanel = (() => {
         el('scope-badge').textContent = locationName;
         el('scope').textContent = `待检测目录：${locationName} · 声学指纹深度识别与多平台歌曲匹配`;
 
-        el('platforms').querySelectorAll('input').forEach(i => { i.checked = true; });
+        renderPlatformCheckboxes();
+        syncCrossLangToggles();
+        syncWriteOptionsUi();
 
         modal.classList.remove('hidden');
         modal.classList.add('flex');

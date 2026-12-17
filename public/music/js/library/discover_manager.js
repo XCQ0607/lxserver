@@ -349,7 +349,12 @@ window.DiscoverManager = (function () {
                     const res = await fetch('/api/music/discover/convert', {
                         method: 'POST',
                         headers: authHeaders({ 'Content-Type': 'application/json' }),
-                        body: JSON.stringify({ song, convertOrder: cfg.convertOrder, skipCache: retryFailed }),
+                        body: JSON.stringify({
+                            song,
+                            convertOrder: cfg.convertOrder,
+                            skipCache: retryFailed,
+                            matchOptions: window.ExtendedSearch?.getMatchOptions?.(),
+                        }),
                     });
                     const data = await res.json();
                     if (convertTokens[regionKey] !== token) return;
@@ -506,7 +511,11 @@ window.DiscoverManager = (function () {
         const res = await fetch('/api/music/discover/convert', {
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ song, convertOrder: cfg.convertOrder }),
+            body: JSON.stringify({
+                song,
+                convertOrder: cfg.convertOrder,
+                matchOptions: window.ExtendedSearch?.getMatchOptions?.(),
+            }),
         });
         const data = await res.json();
         if (!res.ok || !data?.song) {
@@ -664,6 +673,7 @@ window.DiscoverManager = (function () {
                         ${renderSourceTag(single.source)}
                         ${currentBadge}
                         ${qualityTags}
+                        ${window.SongMvManager ? window.SongMvManager.renderBadge(single) : ''}
                     </div>
                     <div class="text-xs t-text-muted truncate mt-1">
                         <span>${esc(single.singer || song.singer || '未知歌手')}</span>
@@ -718,6 +728,7 @@ window.DiscoverManager = (function () {
 
         modal.classList.remove('hidden');
         modal.classList.add('flex');
+        window.SongMvManager?.hydrateContainer(listEl);
     }
 
     function getBanners() {
@@ -1692,7 +1703,7 @@ window.DiscoverManager = (function () {
             const mSource = m.source || 'wy';
             const row = document.createElement('div');
             row.className = 'flex items-center gap-3 p-2.5 sm:p-3 rounded-xl border t-border-main t-bg-main/40 hover:t-bg-item-hover hover:border-emerald-500/40 transition-all cursor-pointer';
-            const thumbUrl = esc(m.img || m.picUrl || entity.img || '/music/assets/logo.svg');
+            const thumbUrl = m.img || m.picUrl || entity.img || '';
             const avatarCls = isAlbum ? 'rounded-lg' : 'rounded-full';
             const hostBadge = memberIdx === 0
                 ? '<span class="song-tag t-badge-green border-emerald-200 dark:border-emerald-500/30">主显示</span>'
@@ -1704,7 +1715,7 @@ window.DiscoverManager = (function () {
 
             row.innerHTML = `
                 <div class="w-11 h-11 ${avatarCls} overflow-hidden flex-shrink-0 border t-border-main bg-gray-200 dark:bg-gray-800">
-                    <img src="${thumbUrl}" onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover" alt="">
+                    ${renderCoverWithTextFallback(thumbUrl, m.name || entity.name || 'LX Music', '', 120, 120, { compact: true, className: 'w-full h-full object-cover' })}
                 </div>
                 <div class="flex-1 min-w-0">
                     <div class="flex items-center gap-1.5 flex-wrap">
@@ -1734,6 +1745,7 @@ window.DiscoverManager = (function () {
 
         modal.classList.remove('hidden');
         modal.classList.add('flex');
+        window.SongMvManager?.hydrateContainer(listEl);
     }
 
     function renderArtists() {
@@ -1848,6 +1860,7 @@ window.DiscoverManager = (function () {
                 height,
                 compact: extra.compact,
                 className: extra.className || 'w-full h-full object-cover transition-transform duration-500 group-hover:scale-105',
+                attrs: extra.attrs || '',
             });
         }
         return `<img src="${esc(imgUrl || '/music/assets/logo.svg')}" alt="${esc(title || '')}" loading="lazy" class="w-full h-full object-cover">`;
@@ -3064,8 +3077,7 @@ window.DiscoverManager = (function () {
             <button type="button" onclick="window.DiscoverManager.openQishuiHubPlaylist('${esc(pl.id)}', '${esc(pl.ownerId || '')}', '${esc(pl.name)}')"
                 class="text-left rounded-2xl p-2.5 border transition-all ${active ? 'border-cyan-500 bg-cyan-500/10 shadow-md' : 't-bg-panel t-border-main hover:border-cyan-500/40'}">
                 <div class="relative w-full aspect-square rounded-xl overflow-hidden mb-2 bg-gray-200 dark:bg-gray-800">
-                    <img src="${esc(pl.img || '/music/assets/logo.svg')}" alt="${esc(pl.name)}" loading="lazy" referrerpolicy="no-referrer"
-                         onerror="this.src='/music/assets/logo.svg'" class="w-full h-full object-cover">
+                    ${renderCoverWithTextFallback(pl.img || '', pl.name || '汽水歌单', '', 240, 240, { subtitle: pl.author || '汽水', badge: '歌单', className: 'w-full h-full object-cover', attrs: 'referrerpolicy="no-referrer"' })}
                     <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">${badge}</span>
                 </div>
                 <div class="font-bold text-xs t-text-main truncate">${esc(pl.name)}</div>
@@ -3530,8 +3542,7 @@ window.DiscoverManager = (function () {
                                 <i class="fas fa-arrow-right text-[10px] text-cyan-500 shrink-0"></i>
                             </div>
                             <div class="flex items-center gap-2 min-w-0">
-                                <img src="${esc(m.qishuiSong.img || '/music/assets/logo.svg')}" alt="" referrerpolicy="no-referrer"
-                                    onerror="this.src='/music/assets/logo.svg'" class="w-9 h-9 rounded-lg object-cover shrink-0 bg-gray-200 dark:bg-gray-800">
+                                ${renderCoverWithTextFallback(m.qishuiSong.img || '', m.qishuiSong.name || '汽水歌曲', '', 120, 120, { compact: true, className: 'w-9 h-9 rounded-lg object-cover shrink-0 bg-gray-200 dark:bg-gray-800', attrs: 'referrerpolicy="no-referrer"' })}
                                 <div class="min-w-0 flex-1 space-y-0.5">
                                     <div class="flex items-center gap-1.5 min-w-0">
                                         <span class="song-tag t-badge-cyan border-cyan-200 dark:border-cyan-500/30 shrink-0">汽水</span>
@@ -3584,7 +3595,10 @@ window.DiscoverManager = (function () {
             </div>` : ''}
         `;
         const footerSel = resBox.querySelector('select[onchange*="syncQishuiTargetFromFooter"]');
-        if (footerSel && targetValue) footerSel.value = targetValue;
+        if (footerSel) {
+            if (targetValue) footerSel.value = targetValue;
+            window.CustomSelectManager?.init?.(footerSel);
+        }
         updateQishuiSyncConfirmLabel();
     }
 
@@ -3607,6 +3621,7 @@ window.DiscoverManager = (function () {
         if (preserveValue && editable.some(p => String(p.id) === String(preserveValue))) {
             targetSel.value = preserveValue;
         }
+        window.CustomSelectManager?.syncUI?.(targetSel);
         updateQishuiSyncConfirmLabel();
     }
 

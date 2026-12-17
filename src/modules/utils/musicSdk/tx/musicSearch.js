@@ -132,7 +132,7 @@ export default {
         return this.musicSearch(str, page, limit, ++retryNum)
       }
       return req.data
-    })
+    }).catch(() => this.musicSearch(str, page, limit, ++retryNum))
   },
   getSearchId() {
     let guid = ''
@@ -155,11 +155,16 @@ export default {
         albumName = item.album.name
         albumId = item.album.mid
       }
+      const pubDate = item.time_public || item.album?.time_public || ''
+      const yearMatch = String(pubDate).match(/\b((?:19|20)\d{2})\b/)
       list.push({
         singer: formatSingerName(item.singer, 'name'),
         name: item.title || item.name + (item.title_extra ?? ''),
         albumName,
         albumId,
+        year: yearMatch ? yearMatch[1] : undefined,
+        track: Number(item.index_album) > 0 ? Number(item.index_album) : undefined,
+        disc: typeof item.index_cd === 'number' && item.index_cd >= 0 ? item.index_cd + 1 : undefined,
         source: 'tx',
         interval: formatPlayTime(item.interval),
         songId: item.id,

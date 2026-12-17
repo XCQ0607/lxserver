@@ -483,6 +483,12 @@ declare namespace LX {
     'subsonic.lyricTranslation'?: boolean
 
     /**
+     * 是否在 Subsonic 歌词未命中时启用公开词库兜底 (LyricsPlus / LRCLIB)
+     * @default true
+     */
+    'subsonic.publicLyricFallback'?: boolean
+
+    /**
      * 是否在 Subsonic 播放音乐时触发服务器缓存保存 (默认 false)
      * 开启后,每次通过 Subsonic 协议播放的曲目会在后台落盘到该用户的缓存目录,
      * 已缓存的曲目会被 downloadAndCache 自动跳过,不会重复下载。
@@ -573,6 +579,23 @@ declare namespace LX {
      * 缓存命名规则
      */
     'cache.namingPattern'?: string
+    /**
+     * 自定义文件命名模板（当 cache.namingPattern === 'custom' 时生效）
+     */
+    'cache.customNamingTemplate'?: string
+    /**
+     * 下载目录自定义子目录模板（如 {singer}/{albumName}，仅作用于下载目录 music/，留空不分子目录）
+     */
+    'cache.downloadDirTemplate'?: string
+    /**
+     * 系统默认按音乐平台独立覆盖的命名与目录模板
+     */
+    'cache.platformTemplates'?: Record<string, {
+      enabled?: boolean
+      namingPattern?: string
+      customNamingTemplate?: string
+      downloadDirTemplate?: string
+    }>
     /**
      * 缓存存储位置
      */

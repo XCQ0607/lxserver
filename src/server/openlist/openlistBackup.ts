@@ -146,7 +146,7 @@ export async function getOpenlistRecoveryHistory() {
 }
 
 import { OpenListClient, OpenListNotFoundError } from './openlistClient'
-import { registerOpenListCacheFile, unregisterOpenListCacheFile, getCacheDir, getIndexItemByFilename, findCachedFilesBySongId, getUserNamingPattern } from '@/server/music/fileCache'
+import { registerOpenListCacheFile, unregisterOpenListCacheFile, getCacheDir, getIndexItemByFilename, findCachedFilesBySongId, getUserNamingPattern, getUserCustomNamingTemplate } from '@/server/music/fileCache'
 import { parseCloudFilename } from './openlistFilenameParser'
 import { callUserApiGetMusicUrl } from '@/server/sources/userApi'
 import { getUserDirname } from '@/user/data'
@@ -533,7 +533,7 @@ function resolveUserDir(entry: UserBackupCfg, folderType: 'cache' | 'music' | 'l
   const legacy = folderType === 'music' ? entry.downloadDir : entry.cacheDir
   if (legacy && fs.existsSync(legacy)) return legacy
   try {
-    return getCacheDir(entry.user, folderType === 'music')
+    return getCacheDir(entry.user, folderType === 'music', undefined, false)
   } catch {
     return null
   }
@@ -659,7 +659,7 @@ function registerDownloadedCache(user: string, folderType: 'cache' | 'music', lo
   try { metadata = JSON.parse(row?.cache_metadata || '{}') } catch { /* 旧记录无元数据 */ }
   // 数据库/清单丢失时，按「该用户配置的命名模式」反解析文件名补出歌名、歌手、专辑、音质；
   // 不硬编码任何命名格式，也不因为解析失败去改写文件名。
-  const parsed = parseCloudFilename(base, getUserNamingPattern(normalizeUser(user)))
+  const parsed = parseCloudFilename(base, getUserNamingPattern(normalizeUser(user)), getUserCustomNamingTemplate(normalizeUser(user)))
   const id = (row && row.songmid) ? row.songmid : (parsed.songId || base.slice(0, Math.max(0, base.length - ext.length)))
   let size = 0
   let mtime = Date.now()
@@ -668,6 +668,9 @@ function registerDownloadedCache(user: string, folderType: 'cache' | 'music', lo
     size = st.size
     mtime = st.mtimeMs
   } catch { /* ignore */ }
+  const rel = path.relative(getCacheDir(user, folderType === 'music'), localPath).replace(/\\/g, '/')
+  const relDir = path.posix.dirname(rel)
+  const subPath = relDir === '.' ? '' : relDir
   registerOpenListCacheFile(normalizeUser(user), {
     id,
     songmid: id,
@@ -686,7 +689,8 @@ function registerDownloadedCache(user: string, folderType: 'cache' | 'music', lo
     sourceName: metadata.sourceName || '',
     origin: 'openlist',
     quality: row?.quality || parsed.quality || 'unknown',
-    filename: path.relative(getCacheDir(user, folderType === 'music'), localPath).replace(/\\/g, '/'),
+    filename: rel,
+    subPath,
     folder: folderType,
     mtime,
     size,
@@ -750,7 +754,7 @@ async function uploadOne(row: any, cl: OpenListClient, mode: SyncMode, retries =
       setBackupStatus(row.id, 'uploading', { error: null })
       const before = fs.statSync(row.local_path)
       const localHash = hashFile(row.local_path)
-      await cl.mkdir(path.posix.dirname(row.remote_path))
+      await cl.ensureDir(path.posix.dirname(row.remote_path))
       const info = await cl.upload(row.local_path, row.remote_path)
       const after = fs.statSync(row.local_path)
       if (before.mtimeMs !== after.mtimeMs || before.size !== after.size || localHash !== hashFile(row.local_path) || info.size !== after.size) {
@@ -858,18 +862,74 @@ export function isOpenlistCacheFirstEnabled(): boolean {
   return c['openlist.playback.enable'] === true || (c['openlist.playback.enable'] === undefined && c['subsonic.playCacheFirst'] !== false && c['subsonic.playCacheFirstUseOpenlist'] === true)
 }
 
-/** 在 OpenList 备份中按「确定性缓存文件名 base」匹配 verified/completed 记录 */
-function findOpenlistBackupRow(user: string, folderType: 'cache' | 'music', baseName: string): any | null {
-  const rows = listBackupsByUserFolder(user, folderType)
-  for (const row of rows) {
-    if (row.status !== 'verified' && row.status !== 'completed') continue
-    if (row.cloud_missing_count > 0) continue
-    if (!row.remote_path) continue
-    const rowBase = path.basename(row.local_path, path.extname(row.local_path))
-    if (rowBase !== baseName) continue
-    return row
+/** 将 hires 与 flac24bit 视为等价音质档位 */
+function isEquivalentQuality(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  const norm = (q: string) => (q === 'hires' || q === 'flac24bit') ? 'flac24bit' : q
+  return norm(a) === norm(b)
+}
+
+/** 在 OpenList 备份中按「确定性缓存文件名 base（或含子目录的相对路径）」匹配 verified/completed 记录 */
+function findOpenlistBackupRow(
+  user: string,
+  folderType: 'cache' | 'music',
+  baseName: string,
+  quality?: string,
+  targetDir?: string,
+): any | null {
+  const dbUser = normalizeUser(user)
+  const candidates: any[] = [...listBackupsByUserFolder(dbUser, folderType)]
+  // 统一备份模式下，位于 CACHE_ROOTS.DATA 的 music 文件归属 _system/data（_data/music/<user>/...）
+  if (folderType === 'music' && (global.lx?.config as any)?.['backup.openlist.types'] !== undefined) {
+    const dataMusicDir = path.resolve(global.lx.dataPath, 'music', dbUser)
+    for (const row of listBackupsByUserFolder('_system', 'data')) {
+      if (isSubPath(row.local_path, dataMusicDir)) candidates.push(row)
+    }
   }
-  return null
+
+  const eligible = candidates.filter((row: any) => {
+    if (row.status !== 'verified' && row.status !== 'completed') return false
+    if (row.cloud_missing_count > 0) return false
+    if (!row.remote_path || !row.local_path) return false
+    if (quality && quality !== 'unknown' && row.quality && !isEquivalentQuality(row.quality, quality)) return false
+    return true
+  })
+
+  const normalizedBase = String(baseName || '').replace(/\\/g, '/').replace(/^\/+/, '')
+  const hasSubDir = normalizedBase.includes('/')
+
+  // 1. 若调用方提供了 targetDir（如 tryRestoreFromOpenlist），遍历全部候选行按精确解析路径匹配，
+  //    避免不同子目录下同名歌曲（如 晴天.flac）因仅看第一条 basename 而错配或恢复失败。
+  if (targetDir) {
+    return eligible.find((row: any) => {
+      const ext = path.extname(row.local_path) || path.extname(row.remote_path) || ''
+      const expectedPath = path.resolve(targetDir, normalizedBase + ext)
+      return path.resolve(row.local_path) === expectedPath
+    }) || null
+  }
+
+  // 2. 若 baseName 本身含 `/` 相对路径，优先按相对路径匹配（同时兼容带/不带扩展名）。
+  if (hasSubDir) {
+    let baseDir: string | null = null
+    try { baseDir = getCacheDir(dbUser, folderType === 'music', undefined, false) } catch { baseDir = null }
+    return eligible.find((row: any) => {
+      if (baseDir && isSubPath(row.local_path, baseDir)) {
+        const rel = path.relative(baseDir, row.local_path).replace(/\\/g, '/')
+        const relNoExt = rel.slice(0, rel.length - path.extname(rel).length)
+        if (relNoExt === normalizedBase || rel === normalizedBase) return true
+      }
+      const remoteNorm = String(row.remote_path).replace(/\\/g, '/')
+      const remoteNoExt = remoteNorm.slice(0, remoteNorm.length - path.extname(remoteNorm).length)
+      return remoteNoExt.endsWith(`/${normalizedBase}`) || remoteNorm.endsWith(`/${normalizedBase}`)
+    }) || null
+  }
+
+  // 3. 纯 basename 匹配
+  return eligible.find((row: any) => {
+    const rowBase = path.basename(row.local_path, path.extname(row.local_path))
+    return rowBase === normalizedBase
+  }) || null
 }
 
 /**
@@ -885,9 +945,11 @@ export async function tryRestoreFromOpenlist(
   quality: string,
   signal?: AbortSignal,
 ): Promise<{ size: number } | null> {
+  const dbUser = normalizeUser(user)
   const cfg = getConfig()
-  if (!cfg.enable || !isOpenlistCacheFirstEnabled() || !folderEnabled(user, folderType, cfg)) return null
-  const row = findOpenlistBackupRow(user, folderType, baseName)
+  const allowUnifiedMusic = folderType === 'music' && (global.lx?.config as any)?.['backup.openlist.types'] !== undefined
+  if (!cfg.enable || !isOpenlistCacheFirstEnabled() || (!allowUnifiedMusic && !folderEnabled(dbUser, folderType, cfg))) return null
+  const row = findOpenlistBackupRow(dbUser, folderType, baseName, quality, dir)
   if (!row) return null
   try {
     const cl = getClient()
@@ -899,8 +961,8 @@ export async function tryRestoreFromOpenlist(
     fs.mkdirSync(path.dirname(finalPath), { recursive: true })
     await cl.download(row.remote_path, finalPath, signal, undefined, row.local_hash || undefined)
     if (signal?.aborted) return null
-    upsertLocalFile({ user, source: row.source, folderType, localPath: finalPath })
-    registerDownloadedCache(user, folderType, finalPath)
+    upsertLocalFile({ user: dbUser, source: row.source, folderType, localPath: finalPath })
+    registerDownloadedCache(dbUser, folderType, finalPath)
     await downloadAttachmentsForFile(row, cl)
     let size = 0
     try { size = fs.statSync(finalPath).size } catch { /* ignore */ }
@@ -935,14 +997,32 @@ export async function resolveOpenlistCacheEntry(
   song?: { id: string; source: string; quality: string },
   signal?: AbortSignal,
 ): Promise<{ url: string; filename: string; quality: string } | null> {
+  const dbUser = normalizeUser(user)
   const cfg = getConfig()
   if (signal?.aborted) return null
   if (!cfg.enable) return null
-  if (!folderEnabled(user, folderType, cfg)) return null
+  const allowUnifiedMusic = folderType === 'music' && (global.lx?.config as any)?.['backup.openlist.types'] !== undefined
+  if (!allowUnifiedMusic && !folderEnabled(dbUser, folderType, cfg)) return null
   if (!isOpenlistCacheFirstEnabled()) return null
-  const row = song ? listBackupsByUserFolder(user, folderType).find(r =>
-    ['verified', 'completed'].includes(r.status) && !(r.cloud_missing_count > 0) && r.songmid === song.id && r.source === song.source && r.quality === song.quality,
-  ) || findOpenlistBackupRow(user, folderType, baseName) : findOpenlistBackupRow(user, folderType, baseName)
+  const songCandidates = song ? (() => {
+    const rows: any[] = [...listBackupsByUserFolder(dbUser, folderType)]
+    if (folderType === 'music') {
+      const dataMusicDir = path.resolve(global.lx.dataPath, 'music', dbUser)
+      for (const r of listBackupsByUserFolder('_system', 'data')) {
+        if ((r.local_path && isSubPath(r.local_path, dataMusicDir)) || displayBackupUser(r) === dbUser) {
+          rows.push(r)
+        }
+      }
+    }
+    return rows
+  })() : []
+  const row = song ? songCandidates.find(r =>
+    ['verified', 'completed'].includes(r.status)
+    && !(r.cloud_missing_count > 0)
+    && r.songmid === song.id
+    && r.source === song.source
+    && isEquivalentQuality(r.quality, song.quality),
+  ) || findOpenlistBackupRow(dbUser, folderType, baseName, song.quality) : findOpenlistBackupRow(dbUser, folderType, baseName)
   if (!row) return null
   try {
     const cl = getClient()
@@ -986,7 +1066,7 @@ async function uploadAttachment(att: any, cl: OpenListClient): Promise<void> {
   try {
     setAttachmentStatus(att.id, 'uploading')
     if (att.local_path && fs.existsSync(att.local_path)) {
-      await cl.mkdir(path.posix.dirname(att.remote_path))
+      await cl.ensureDir(path.posix.dirname(att.remote_path))
       const hash = hashFile(att.local_path)
       const info = await cl.upload(att.local_path, att.remote_path)
       setAttachmentStatus(att.id, 'completed', { size: info.size, localHash: hash })
@@ -1149,9 +1229,12 @@ function isSongPlayed(user: string, ids: Array<string | null | undefined>, requi
 }
 
 /** onlyPlayed 只约束播放缓存（cache），已下载歌曲目录（music）与常规数据备份不受影响。 */
-function shouldSkipUnplayed(cfg: BackupConfig, user: string, folderType: 'cache' | 'music' | 'list', songId?: string | null, localPath?: string): boolean {
+function shouldSkipUnplayed(cfg: BackupConfig, user: string, folderType: 'cache' | 'music' | 'list', songId?: string | null, localPath?: string, dir?: string): boolean {
   if (!cfg.onlyPlayed || folderType !== 'cache') return false
-  const item = localPath ? getIndexItemByFilename(path.basename(localPath), user) : null
+  const rel = (localPath && dir) ? path.relative(dir, localPath).replace(/\\/g, '/') : ''
+  const item = localPath
+    ? ((rel ? getIndexItemByFilename(rel, user) : null) || getIndexItemByFilename(path.basename(localPath), user))
+    : null
   return !isSongPlayed(user, [songId, item?.id, item?.songmid], cfg.onlyPlayedCompleted)
 }
 
@@ -1216,7 +1299,7 @@ export function onFileCached(
   if (mode === 'download') return
   // [onlyPlayed] 预加载/探测落盘的文件先不排队，等客户端上报播放（scrobble）后由 onSongPlayed 补传。
   // 用户在客户端显式点「下载」属于明确要留档，即使没有播放记录也照常上传。
-  if (!meta.explicit && shouldSkipUnplayed(cfg, user, folderType, meta.songmid, localPath)) return
+  if (!meta.explicit && shouldSkipUnplayed(cfg, user, folderType, meta.songmid, localPath, dir)) return
 
   const cl = getClient()
   if (!cl) return
@@ -1235,15 +1318,15 @@ export function onFileCached(
     return
   }
 
-  const item = getIndexItemByFilename(path.basename(localPath), user)
+  const item = getIndexItemByFilename(relative, user) || getIndexItemByFilename(path.basename(localPath), user)
   const row = upsertBackupFile({
     user,
     folderType,
     localPath,
     remotePath,
-    source: meta.source || null,
-    songmid: meta.songmid || null,
-    quality: meta.quality || null,
+    source: meta.source || item?.source || existing?.source || null,
+    songmid: meta.songmid || item?.id || existing?.songmid || null,
+    quality: meta.quality || item?.quality || existing?.quality || null,
     mode,
     status: 'pending',
     direction: 'upload',
@@ -1320,18 +1403,18 @@ export async function triggerBackfillUploadDelete(user: string): Promise<void> {
       const existing = getBackupByLocalPath(user, folderType, localPath)
       if (existing && enqueuedIds.has(`f:${existing.id}`)) continue
       // [onlyPlayed] 回填迁移同样只处理播放过的缓存，避免把预加载文件批量搬上云
-      if (shouldSkipUnplayed(cfg, user, folderType, existing?.songmid, localPath)) continue
+      if (shouldSkipUnplayed(cfg, user, folderType, existing?.songmid, localPath, dir)) continue
       const relative = path.relative(dir, localPath).replace(/\\/g, '/')
       const remotePath = cl.resolveRemotePath(`${user}/${folderType}/${relative}`)
-      const item = getIndexItemByFilename(path.basename(localPath), user)
+      const item = getIndexItemByFilename(relative, user) || getIndexItemByFilename(path.basename(localPath), user)
       const row = upsertBackupFile({
         user,
         folderType,
         localPath,
         remotePath,
-        source: existing?.source || null,
-        songmid: existing?.songmid || null,
-        quality: existing?.quality || null,
+        source: existing?.source || item?.source || null,
+        songmid: existing?.songmid || item?.id || null,
+        quality: existing?.quality || item?.quality || null,
         mode: 'upload-delete',
         status: 'pending',
         direction: 'upload',
@@ -1796,7 +1879,7 @@ async function backupSystemConfigFile(cl: OpenListClient, _cfg: BackupConfig, su
   const configPath: string = lx?.configPath || process.env.CONFIG_PATH || path.join(lx?.dataPath || '.', 'config.js')
   if (!configPath || !fs.existsSync(configPath)) return
   const remotePath = cl.resolveRemotePath('_system/config.js')
-  await cl.mkdir(path.posix.dirname(remotePath))
+  await cl.ensureDir(path.posix.dirname(remotePath))
   const info = await cl.upload(configPath, remotePath)
   upsertBackupFile({
     user: '_system',
@@ -1830,7 +1913,7 @@ async function backupSystemConfigHistory(cl: OpenListClient, cfg: BackupConfig, 
 
   const fingerprint = crypto.createHash('md5').update(fs.readFileSync(configPath)).digest('hex').slice(0, 8)
   const historyDir = cl.resolveRemotePath('_system/config-history')
-  await cl.mkdir(historyDir)
+  await cl.ensureDir(historyDir)
   let files: Awaited<ReturnType<OpenListClient['listFilesRecursive']>> = []
   try { files = await cl.listFilesRecursive(historyDir) } catch (e) { if (!(e instanceof OpenListNotFoundError)) throw e }
   const historyNameRe = /^config-\d{4}-\d{2}-\d{2}_\d{6}-[0-9a-f]{8}\.js$/
@@ -1855,10 +1938,467 @@ function dataBackupContext() {
   return { dataPath: global.lx.dataPath, configPath: global.lx.configPath, config: global.lx.config as any }
 }
 
+const SHARED_COVER_STEMS = new Set(['cover', 'folder', 'front'])
+
+function normFsComparePath(p: string): string {
+  const resolved = path.resolve(p)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function isSubPathCaseAware(child: string, parent: string): boolean {
+  const nc = normFsComparePath(child)
+  const np = normFsComparePath(parent)
+  return nc === np || nc.startsWith(np + path.sep)
+}
+
+function rewritePathPrefix(filePath: string | null | undefined, oldDir: string, newDir: string): string | null {
+  if (!filePath) return null
+  const resolved = path.resolve(filePath)
+  const oldResolved = path.resolve(oldDir)
+  const newResolved = path.resolve(newDir)
+  const cmpFile = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  const cmpOld = process.platform === 'win32' ? oldResolved.toLowerCase() : oldResolved
+  if (cmpFile === cmpOld) return newResolved
+  if (cmpFile.startsWith(cmpOld + path.sep)) {
+    const rel = resolved.slice(oldResolved.length + 1)
+    return path.join(newResolved, rel)
+  }
+  return null
+}
+
+/**
+ * 云端安全移动/重命名（纯元数据操作，零字节重传）：
+ * - 同目录改名：rename(oldRemotePath, newBase)
+ * - 跨目录不改名：ensureDir(newDir) -> move(oldDir, newDir, [oldBase])
+ * - 跨目录且同时改名：先在 oldDir 内 rename（若 newBase 在 oldDir 无冲突直接改 newBase，
+ *   否则改唯一临时名 .lx-mv-<8hex><ext>），再 ensureDir(newDir) -> move(oldDir, newDir, [stagedName])，
+ *   若使用了临时名再在 newDir 内 rename 成 newBase；彻底避免目标目录已存在同名旧 oldBase 导致的中转冲突。
+ */
+async function moveRemotePathSafely(cl: OpenListClient, oldRemotePath: string, newRemotePath: string): Promise<void> {
+  if (oldRemotePath === newRemotePath) return
+  const oldDir = path.posix.dirname(oldRemotePath)
+  const newDir = path.posix.dirname(newRemotePath)
+  const oldBase = path.posix.basename(oldRemotePath)
+  const newBase = path.posix.basename(newRemotePath)
+  if (oldDir === newDir) {
+    if (oldBase !== newBase) await cl.rename(oldRemotePath, newBase)
+    return
+  }
+  if (oldBase === newBase) {
+    await cl.ensureDir(newDir)
+    await cl.move(oldDir, newDir, [oldBase])
+    return
+  }
+  // 跨目录且同时改名：先在源目录内改名或暂存为唯一临时名，再 move 到目标目录
+  let newBaseInOldDir = false
+  try {
+    await cl.getFileInfo(path.posix.join(oldDir, newBase))
+    newBaseInOldDir = true
+  } catch (e) {
+    if (!(e instanceof OpenListNotFoundError)) throw e
+  }
+  const stagedName = newBaseInOldDir
+    ? `.lx-mv-${crypto.randomBytes(4).toString('hex')}${path.posix.extname(newBase)}`
+    : newBase
+  await cl.rename(oldRemotePath, stagedName)
+  await cl.ensureDir(newDir)
+  await cl.move(oldDir, newDir, [stagedName])
+  if (stagedName !== newBase) {
+    await cl.rename(path.posix.join(newDir, stagedName), newBase)
+  }
+}
+
+/**
+ * 基于 SHA-256 的自动本地 Move 识别（Move Reconciliation）：
+ * 当用户在 NAS / 文件管理器中手动移动或重命名已备份文件时，在删除检测 / 上传下载之前
+ * 按 size O(1) 预过滤 + SHA-256 严格 1:1 匹配，执行云端元数据移动（零字节重传）并原子更新 SQLite，
+ * 避免触发误删、删除熔断或全量重传。
+ */
+export async function reconcileLocalMoves(
+  cl: OpenListClient,
+  dbUser: string,
+  folderType: 'cache' | 'music' | 'list' | 'data',
+  localDir: string,
+  options?: { isUnifiedData?: boolean },
+): Promise<{ moved: number; skipped: number; failed: number }> {
+  const result = { moved: 0, skipped: 0, failed: 0 }
+  if (!localDir || !fs.existsSync(localDir)) return result
+  ensureBackupTables()
+  const db = getBackupDb()
+  const isUnifiedData = options?.isUnifiedData === true || (dbUser === '_system' && folderType === 'data')
+  const effectiveUser = isUnifiedData ? '_system' : dbUser
+  const effectiveFolder = isUnifiedData ? 'data' : folderType
+  const resolvedRoot = path.resolve(localDir)
+
+  // 1) 查询当前作用域下本地已缺失但有有效 SHA-256 与 size>0 的已同步记录
+  const allScopeRows = db.prepare(
+    `SELECT * FROM openlist_backup_files
+     WHERE user = ? AND folder_type = ? AND deleted_at IS NULL`,
+  ).all(effectiveUser, effectiveFolder) as any[]
+
+  const trackedPaths = new Set<string>()
+  const missingRows: any[] = []
+  for (const row of allScopeRows) {
+    if (row.local_path) trackedPaths.add(normFsComparePath(row.local_path))
+    if (!['completed', 'verified'].includes(row.status)) continue
+    if (!row.local_path || !row.local_hash || !(Number(row.size) > 0)) continue
+    if (enqueuedIds.has(`f:${row.id}`)) continue
+    if (!isSubPathCaseAware(row.local_path, resolvedRoot)) continue
+    if (!fs.existsSync(row.local_path)) {
+      missingRows.push(row)
+    }
+  }
+  if (!missingRows.length) return result
+
+  // 2) 建立 size 分桶预过滤，仅对 size 命中的未登记本地文件计算 SHA-256
+  const missingSizes = new Set<number>(missingRows.map(r => Number(r.size)))
+  const rawLocals: string[] = isUnifiedData
+    ? Array.from(walkLocalAll(resolvedRoot).values())
+    : walkLocal(resolvedRoot, effectiveFolder as 'cache' | 'music' | 'list')
+
+  const localByHash = new Map<string, Array<{ localPath: string; size: number; mtimeMs: number }>>()
+  for (const lp of rawLocals) {
+    if (trackedPaths.has(normFsComparePath(lp))) continue
+    let st: fs.Stats
+    try { st = fs.statSync(lp) } catch { continue }
+    if (!st.isFile() || !missingSizes.has(st.size)) continue
+    let hash: string
+    try { hash = hashBackupFile(lp) } catch { continue }
+    let bucket = localByHash.get(hash)
+    if (!bucket) {
+      bucket = []
+      localByHash.set(hash, bucket)
+    }
+    bucket.push({ localPath: lp, size: st.size, mtimeMs: st.mtimeMs })
+  }
+  if (!localByHash.size) return result
+
+  // 3) 按 local_hash 严格 1:1 匹配；同 hash 多候选先按 basename 消歧，仍有歧义则保守跳过
+  const missingByHash = new Map<string, any[]>()
+  for (const row of missingRows) {
+    const h = String(row.local_hash)
+    let bucket = missingByHash.get(h)
+    if (!bucket) {
+      bucket = []
+      missingByHash.set(h, bucket)
+    }
+    bucket.push(row)
+  }
+
+  const matchedPairs: Array<{ row: any; cand: { localPath: string; size: number; mtimeMs: number } }> = []
+  for (const [hash, mRows] of missingByHash.entries()) {
+    const cands = localByHash.get(hash)
+    if (!cands || !cands.length) continue
+    if (mRows.length === 1 && cands.length === 1) {
+      matchedPairs.push({ row: mRows[0], cand: cands[0] })
+      continue
+    }
+    // 同 hash 多副本：先按 basename 尝试精确消歧
+    const mBaseCount = new Map<string, number>()
+    const cBaseCount = new Map<string, number>()
+    for (const r of mRows) {
+      const b = path.basename(r.local_path)
+      mBaseCount.set(b, (mBaseCount.get(b) || 0) + 1)
+    }
+    for (const c of cands) {
+      const b = path.basename(c.localPath)
+      cBaseCount.set(b, (cBaseCount.get(b) || 0) + 1)
+    }
+    const usedCandPaths = new Set<string>()
+    let unmatchedRows = 0
+    for (const r of mRows) {
+      const b = path.basename(r.local_path)
+      if (mBaseCount.get(b) === 1 && cBaseCount.get(b) === 1) {
+        const cand = cands.find(c => path.basename(c.localPath) === b && !usedCandPaths.has(c.localPath))
+        if (cand) {
+          usedCandPaths.add(cand.localPath)
+          matchedPairs.push({ row: r, cand })
+          continue
+        }
+      }
+      unmatchedRows++
+    }
+    // 仍存在歧义的记录全部保守跳过，绝不误移
+    result.skipped += unmatchedRows
+  }
+
+  // 4) 对每个唯一匹配对执行云端元数据移动 + 同 stem 附件联动 + SQLite 原子更新
+  const dataRoot = path.resolve((globalThis as any).lx?.dataPath || resolvedRoot)
+  for (const { row, cand } of matchedPairs) {
+    try {
+      const relFromScope = path.relative(resolvedRoot, cand.localPath).replace(/\\/g, '/')
+      let newRemotePath: string
+      let newDbName: string
+      if (isUnifiedData) {
+        const relFromData = isSubPathCaseAware(cand.localPath, dataRoot)
+          ? path.relative(dataRoot, cand.localPath).replace(/\\/g, '/')
+          : relFromScope
+        newRemotePath = cl.resolveRemotePath('_data/' + relFromData)
+        newDbName = relFromData
+      } else {
+        newRemotePath = cl.resolveRemotePath(`${effectiveUser}/${effectiveFolder}/${relFromScope}`)
+        newDbName = path.basename(cand.localPath)
+      }
+
+      const oldRemotePath = String(row.remote_path || '')
+      if (oldRemotePath && oldRemotePath !== newRemotePath) {
+        let oldExists = false
+        try { await cl.getFileInfo(oldRemotePath); oldExists = true } catch (e) {
+          if (!(e instanceof OpenListNotFoundError)) throw e
+        }
+        let newExists = false
+        try { await cl.getFileInfo(newRemotePath); newExists = true } catch (e) {
+          if (!(e instanceof OpenListNotFoundError)) throw e
+        }
+        if (oldExists && newExists) {
+          // 目标已存在且源也存在：保守跳过，绝不覆盖
+          result.skipped++
+          continue
+        }
+        if (!oldExists && !newExists) {
+          // 云端两边都不存在：跳过，交由后续上传流程处理
+          result.skipped++
+          continue
+        }
+        if (oldExists) {
+          await moveRemotePathSafely(cl, oldRemotePath, newRemotePath)
+        }
+      }
+
+      // 同步移动同 stem 附件（.lrc 等，排除 cover/folder/front 共享封面）
+      const oldStem = path.basename(row.local_path, path.extname(row.local_path))
+      const newStem = path.basename(cand.localPath, path.extname(cand.localPath))
+      const newRemoteDir = path.posix.dirname(newRemotePath)
+      const newLocalDir = path.dirname(cand.localPath)
+      const attUpdates: Array<{ id: number; newLocalPath: string | null; newRemotePath: string }> = []
+
+      for (const att of listAttachments(row.id)) {
+        const attName = path.posix.basename(att.remote_path || att.local_path || '')
+        if (!attName) continue
+        const attExt = path.extname(attName)
+        const attStem = attName.slice(0, attName.length - attExt.length)
+        if (SHARED_COVER_STEMS.has(attStem.toLowerCase())) continue
+        if (attStem !== oldStem) continue
+        const nextAttName = newStem + attExt
+        const nextAttRemotePath = path.posix.join(newRemoteDir, nextAttName)
+        const nextAttLocalPath = att.local_path ? path.join(newLocalDir, nextAttName) : null
+
+        if (att.remote_path && att.remote_path !== nextAttRemotePath) {
+          try {
+            let attOldExists = false
+            try { await cl.getFileInfo(att.remote_path); attOldExists = true } catch (e) {
+              if (!(e instanceof OpenListNotFoundError)) throw e
+            }
+            let attNewExists = false
+            try { await cl.getFileInfo(nextAttRemotePath); attNewExists = true } catch (e) {
+              if (!(e instanceof OpenListNotFoundError)) throw e
+            }
+            if (attOldExists && !attNewExists) {
+              await moveRemotePathSafely(cl, att.remote_path, nextAttRemotePath)
+            }
+          } catch (e: any) {
+            console.warn('[openlist-reconcile] 附件云端移动失败:', att.remote_path, e?.message || e)
+          }
+        }
+        if (att.local_path && nextAttLocalPath && att.local_path !== nextAttLocalPath) {
+          if (fs.existsSync(att.local_path) && !fs.existsSync(nextAttLocalPath)) {
+            try {
+              fs.mkdirSync(path.dirname(nextAttLocalPath), { recursive: true })
+              fs.renameSync(att.local_path, nextAttLocalPath)
+            } catch { /* ignore */ }
+          }
+        }
+        attUpdates.push({ id: att.id, newLocalPath: nextAttLocalPath, newRemotePath: nextAttRemotePath })
+      }
+
+      // 更新 cache_metadata 中的 filename / subPath / 同 stem lyricFilename
+      const relDir = path.posix.dirname(relFromScope)
+      const newSubPath = relDir === '.' ? '' : relDir
+      let nextMetadata = row.cache_metadata || ''
+      if (row.cache_metadata) {
+        try {
+          const parsed = JSON.parse(row.cache_metadata)
+          if (parsed && typeof parsed === 'object') {
+            parsed.filename = relFromScope
+            parsed.subPath = newSubPath
+            if (typeof parsed.lyricFilename === 'string' && parsed.lyricFilename) {
+              const lrcBase = path.posix.basename(parsed.lyricFilename.replace(/\\/g, '/'))
+              const lrcExt = path.extname(lrcBase)
+              const lrcStem = lrcBase.slice(0, lrcBase.length - lrcExt.length)
+              if (lrcStem === oldStem && !SHARED_COVER_STEMS.has(lrcStem.toLowerCase())) {
+                const nextLrcBase = newStem + lrcExt
+                parsed.lyricFilename = newSubPath ? path.posix.join(newSubPath, nextLrcBase) : nextLrcBase
+              }
+            }
+            nextMetadata = JSON.stringify(parsed)
+          }
+        } catch { /* keep original */ }
+      }
+
+      // 原子更新三张 SQLite 表
+      const ts = Date.now()
+      db.exec('BEGIN')
+      try {
+        db.prepare(
+          `DELETE FROM openlist_backup_files
+           WHERE user = ? AND folder_type = ? AND local_path = ? AND id != ? AND deleted_at IS NOT NULL`,
+        ).run(row.user, row.folder_type, cand.localPath, row.id)
+        db.prepare(
+          `UPDATE openlist_backup_files
+           SET local_path = ?, remote_path = ?, name = ?, local_mtime = ?, cache_metadata = ?, updated_at = ?
+           WHERE id = ?`,
+        ).run(cand.localPath, newRemotePath, newDbName, cand.mtimeMs, nextMetadata, ts, row.id)
+
+        db.prepare(
+          `DELETE FROM openlist_local_files
+           WHERE user = ? AND local_path = ? AND deleted_at IS NOT NULL`,
+        ).run(row.user, cand.localPath)
+        db.prepare(
+          `UPDATE openlist_local_files
+           SET local_path = ?, filename = ?, file_modified_at = ?, updated_at = ?
+           WHERE user = ? AND local_path = ?`,
+        ).run(cand.localPath, path.basename(cand.localPath), Math.round(cand.mtimeMs), ts, row.user, row.local_path)
+
+        for (const att of attUpdates) {
+          if (att.newLocalPath) {
+            db.prepare(
+              `DELETE FROM openlist_backup_attachments
+               WHERE user = ? AND folder_type = ? AND local_path = ? AND id != ? AND deleted_at IS NOT NULL`,
+            ).run(row.user, row.folder_type, att.newLocalPath, att.id)
+          }
+          db.prepare(
+            `UPDATE openlist_backup_attachments
+             SET local_path = ?, remote_path = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(att.newLocalPath, att.newRemotePath, ts, att.id)
+        }
+        db.exec('COMMIT')
+      } catch (dbErr) {
+        db.exec('ROLLBACK')
+        throw dbErr
+      }
+
+      result.moved++
+    } catch (e: any) {
+      console.warn('[openlist-reconcile] 移动对账失败:', row.local_path, '->', cand.localPath, e?.message || e)
+      result.failed++
+    }
+  }
+
+  return result
+}
+
+/**
+ * 当 serverCacheLocation（root <-> data）切换并搬移目录时，
+ * 原子重定位 DB 中 openlist_backup_files / openlist_local_files / openlist_backup_attachments 的 local_path 前缀，
+ * 避免触发删除检测熔断或全量重传。
+ */
+export function relocateOpenlistBackupRoot(
+  username: string,
+  folder: 'cache' | 'music',
+  oldDir: string,
+  newDir: string,
+): number {
+  if (!oldDir || !newDir) return 0
+  const oldNorm = path.resolve(oldDir)
+  const newNorm = path.resolve(newDir)
+  if (normFsComparePath(oldNorm) === normFsComparePath(newNorm)) return 0
+
+  ensureBackupTables()
+  const db = getBackupDb()
+  const dbUser = normalizeUser(username)
+  const ts = Date.now()
+  let updatedFiles = 0
+
+  const scopes: Array<{ user: string; folderType: string }> = [{ user: dbUser, folderType: folder }]
+  if (folder === 'music') {
+    scopes.push({ user: '_system', folderType: 'data' })
+  }
+
+  db.exec('BEGIN')
+  try {
+    for (const scope of scopes) {
+      const backupRows = db.prepare(
+        `SELECT id, local_path FROM openlist_backup_files WHERE user = ? AND folder_type = ?`,
+      ).all(scope.user, scope.folderType) as Array<{ id: number; local_path: string }>
+      for (const row of backupRows) {
+        const nextLocal = rewritePathPrefix(row.local_path, oldNorm, newNorm)
+        if (!nextLocal || nextLocal === row.local_path) continue
+        db.prepare(
+          `DELETE FROM openlist_backup_files
+           WHERE user = ? AND folder_type = ? AND local_path = ? AND id != ? AND deleted_at IS NOT NULL`,
+        ).run(scope.user, scope.folderType, nextLocal, row.id)
+        const conflict = db.prepare(
+          `SELECT id FROM openlist_backup_files
+           WHERE user = ? AND folder_type = ? AND local_path = ? AND id != ?`,
+        ).get(scope.user, scope.folderType, nextLocal, row.id)
+        if (conflict) continue
+        db.prepare(
+          `UPDATE openlist_backup_files SET local_path = ?, updated_at = ? WHERE id = ?`,
+        ).run(nextLocal, ts, row.id)
+        updatedFiles++
+      }
+
+      const localRows = db.prepare(
+        `SELECT id, local_path FROM openlist_local_files WHERE user = ? AND folder_type = ?`,
+      ).all(scope.user, scope.folderType) as Array<{ id: number; local_path: string }>
+      for (const row of localRows) {
+        const nextLocal = rewritePathPrefix(row.local_path, oldNorm, newNorm)
+        if (!nextLocal || nextLocal === row.local_path) continue
+        db.prepare(
+          `DELETE FROM openlist_local_files
+           WHERE user = ? AND local_path = ? AND id != ? AND deleted_at IS NOT NULL`,
+        ).run(scope.user, nextLocal, row.id)
+        const conflict = db.prepare(
+          `SELECT id FROM openlist_local_files WHERE user = ? AND local_path = ? AND id != ?`,
+        ).get(scope.user, nextLocal, row.id)
+        if (conflict) continue
+        db.prepare(
+          `UPDATE openlist_local_files SET local_path = ?, updated_at = ? WHERE id = ?`,
+        ).run(nextLocal, ts, row.id)
+      }
+
+      const attRows = db.prepare(
+        `SELECT id, local_path FROM openlist_backup_attachments WHERE user = ? AND folder_type = ? AND local_path IS NOT NULL`,
+      ).all(scope.user, scope.folderType) as Array<{ id: number; local_path: string | null }>
+      for (const row of attRows) {
+        const nextLocal = rewritePathPrefix(row.local_path, oldNorm, newNorm)
+        if (!nextLocal || nextLocal === row.local_path) continue
+        db.prepare(
+          `DELETE FROM openlist_backup_attachments
+           WHERE user = ? AND folder_type = ? AND local_path = ? AND id != ? AND deleted_at IS NOT NULL`,
+        ).run(scope.user, scope.folderType, nextLocal, row.id)
+        const conflict = db.prepare(
+          `SELECT id FROM openlist_backup_attachments
+           WHERE user = ? AND folder_type = ? AND local_path = ? AND id != ?`,
+        ).get(scope.user, scope.folderType, nextLocal, row.id)
+        if (conflict) continue
+        db.prepare(
+          `UPDATE openlist_backup_attachments SET local_path = ?, updated_at = ? WHERE id = ?`,
+        ).run(nextLocal, ts, row.id)
+      }
+    }
+    db.exec('COMMIT')
+  } catch (err) {
+    db.exec('ROLLBACK')
+    throw err
+  }
+
+  return updatedFiles
+}
+
 /** 数据备份使用统一的相对目录布局，与播放缓存和旧版按用户同步分开。 */
 async function backupSelectedData(cl: OpenListClient, summary: SyncSummary): Promise<void> {
   const context = dataBackupContext()
   const types = getBackupTypes('openlist', context.config)
+  const dataMusicDir = path.join(context.dataPath, 'music')
+  if (types.includes('music') && fs.existsSync(dataMusicDir)) {
+    try {
+      await reconcileLocalMoves(cl, '_system', 'data', dataMusicDir, { isUnifiedData: true })
+    } catch (e: any) {
+      summary.errors.push(`data/music reconcile: ${openlistError(e).message}`)
+    }
+  }
   for (const [relative, local] of scanBackupFiles(context, types)) {
     const existing = getBackupByLocalPath('_system', 'data', local)
     if ((existing?.deleted_at || existing?.status === 'deleted') && !localChanged(existing)) continue
@@ -2004,7 +2544,7 @@ async function runSyncImpl(opts: { user?: string; folder?: 'cache' | 'music' | '
     try { await cl.testConnection() } catch (e: any) {
       // 挂载下的新备份子目录可由首次备份创建；挂载本身缺失/无权限则直接报告。
       if (!(e instanceof OpenListNotFoundError) && !/no such file|object not found/i.test(e?.message || '')) throw e
-      await cl.mkdir(cl.resolveRemotePath(''))
+      await cl.ensureDir(cl.resolveRemotePath(''))
       await cl.testConnection()
     }
     await probeOpenlistConnection()
@@ -2021,6 +2561,9 @@ async function runSyncImpl(opts: { user?: string; folder?: 'cache' | 'music' | '
       if (!dir) continue
       if (ft === 'music' && musicDirCoveredByDataBackup(dir)) continue
       try {
+        if (mode === 'sync' || mode === 'upload' || mode === 'upload-delete') {
+          await reconcileLocalMoves(cl, entry.user, ft, dir)
+        }
         if (mode === 'sync') await deletionDetection(entry, cl, cfg, ft, summary)
         if (mode === 'download' || mode === 'sync') await downloadDirection(entry, cl, cfg, ft, summary)
         if (mode === 'sync') {

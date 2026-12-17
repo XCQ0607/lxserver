@@ -13,7 +13,8 @@
         return url.origin === location.origin ? url.pathname + url.search : url.href;
     };
     const mimeFor = (source, song = {}) => {
-        const name = new URL(source, location.href).searchParams.get('url') || source;
+        const parsed = new URL(source, location.href);
+        const name = parsed.searchParams.get('url') || parsed.searchParams.get('filename') || parsed.pathname;
         if (/\.flac(?:[?#]|$)/i.test(name) || /flac/i.test(song.quality || '')) return 'audio/flac';
         if (/\.(m4a|mp4)(?:[?#]|$)/i.test(name)) return 'audio/mp4';
         if (/\.aac(?:[?#]|$)/i.test(name)) return 'audio/aac';

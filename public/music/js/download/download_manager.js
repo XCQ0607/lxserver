@@ -961,8 +961,21 @@ class DownloadManager {
                 ext = this.getDownloadExtension(finalUrl, resolvedQuality);
             }
 
-            // Determine filename with collision handling
-            let filename = `${task.song.singer} - ${task.song.name}`;
+            // Determine filename with template engine & collision handling
+            let baseFilename = '';
+            if (window.LxNamingTemplate && typeof window.LxNamingTemplate.renderBrowserFileName === 'function') {
+                baseFilename = window.LxNamingTemplate.renderBrowserFileName(task.song, task.quality || quality, window.settings);
+            }
+            if (!baseFilename) {
+                baseFilename = `${task.song.singer || 'Unknown'} - ${task.song.name || 'Unknown'}`;
+            }
+            // Sanitize illegal filename chars and path separators for browser download
+            baseFilename = (window.LxNamingTemplate && typeof window.LxNamingTemplate.sanitizePathSegment === 'function')
+                ? window.LxNamingTemplate.sanitizePathSegment(baseFilename)
+                : baseFilename.replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_').trim();
+            if (!baseFilename) baseFilename = 'Unknown';
+
+            let filename = baseFilename;
             if (task.collisionInfo) {
                 const currentMid = task.song.songmid || task.song.id;
                 // If it's a collision (detected during addTasks), apply same suffixing as server
@@ -982,8 +995,8 @@ class DownloadManager {
                 }
             }
 
-            // [优化] 如果是本地缓存文件，不需要经过下载代理（已经有标签了）
-            const isLocalCache = finalUrl.startsWith('/api/music/cache/file');
+            // [优化] 如果是本地缓存/自定义目录文件，不需要经过下载代理（已经有标签了）
+            const isLocalCache = finalUrl.startsWith('/api/music/cache/file') || finalUrl.startsWith('/api/music/custom/file');
             finalUrl = this.extractRawDownloadUrl(finalUrl);
 
             if (shouldProxyDownload && !finalUrl.startsWith('/api/music/download') && !isLocalCache) {
@@ -991,8 +1004,10 @@ class DownloadManager {
                 const albumName = task.song.albumName || (task.song.album && typeof task.song.album === 'string' ? task.song.album : (task.song.album?.name || ''));
                 let coverUrl = this.getSongCover(task.song);
 
-                // [Critical Fix] 相对路径改为绝对路径，服务器才能正确抓取并嵌入封面
-                if (coverUrl && coverUrl.startsWith('/')) {
+                // [Critical Fix] 相对路径改为绝对路径，服务器才能正确抓取并嵌入封面；服务端本地封面接口保持相对路径
+                if (coverUrl && coverUrl.startsWith('/') &&
+                    !coverUrl.startsWith('/api/music/cache/cover') &&
+                    !coverUrl.startsWith('/api/music/custom/cover')) {
                     coverUrl = window.location.origin + coverUrl;
                 }
 

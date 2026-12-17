@@ -3,6 +3,31 @@ import { decodeName, formatPlayTime, sizeFormate } from '../../index'
 import { formatSingerName } from '../utils'
 
 
+const normalizeMobileItem = item => ({
+  FileHash: item.hash || '',
+  FileSize: Number(item.filesize || 0),
+  HQFileHash: item['320hash'] || '',
+  HQFileSize: Number(item['320filesize'] || 0),
+  SQFileHash: item.sqhash || '',
+  SQFileSize: Number(item.sqfilesize || 0),
+  ResFileHash: item.res_hash || '',
+  ResFileSize: Number(item.res_filesize || 0),
+  PublishDate: item.publish_date || '',
+  Singers: item.singername ? [{ name: item.singername }] : [],
+  OriSongName: item.songname_original || item.songname || '',
+  Suffix: '',
+  SongName: item.songname || '',
+  AlbumName: item.album_name || '',
+  AlbumID: item.album_id || '',
+  Audioid: item.audio_id,
+  MixSongID: item.album_audio_id,
+  MvHash: item.mvhash || '',
+  Duration: Number(item.duration || 0),
+  Image: item.trans_param?.union_cover || '',
+  trans_param: item.trans_param,
+  Grp: Array.isArray(item.group) ? item.group.map(normalizeMobileItem) : [],
+})
+
 export default {
   // 每页条数：2026-10-09 串行实测（关键词「周杰伦」，平台报 total=480）。kg 的墙是 page × pagesize ≤ 480，
   // 不是每页上限，所以每页越小、能拿回的总条数越多：
@@ -13,14 +38,52 @@ export default {
   total: 0,
   page: 0,
   allPage: 1,
-  // Legacy implementation retained for reference; inactive.
-  // musicSearch(str, page, limit) {
-  //     const searchRequest = httpFetch(`https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(str)}&page=${page}&pagesize=${limit}&userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&privilege_filter=0&area_code=1`)
-  //     return searchRequest.promise.then(({ body }) => body)
-  //   }
-  musicSearch(str, page, limit) {
+  async requestSongSearchV2(str, page, limit) {
     const searchRequest = httpFetch(`http://songsearch.kugou.com/song_search_v2?platform=AndroidFilter&iscorrection=1&keyword=${encodeURIComponent(str)}&hifiquality=0&pagesize=${limit}&PrivilegeFilter=0&page=${page}`)
-    return searchRequest.promise.then(({ body }) => body)
+    const { body } = await searchRequest.promise
+    return typeof body === 'string' ? JSON.parse(body) : body
+  },
+  async requestMobileSearchV3(str, page, limit) {
+    const searchRequest = httpFetch(`http://mobilecdnbj.kugou.com/api/v3/search/song?format=json&keyword=${encodeURIComponent(str)}&page=${page}&pagesize=${limit}&showtype=1`)
+    const { body } = await searchRequest.promise
+    const parsed = typeof body === 'string' ? JSON.parse(body) : body
+    if (!parsed || parsed.errcode !== 0 || !parsed.data) return parsed
+    return {
+      error_code: 0,
+      data: {
+        total: Number(parsed.data.total || 0),
+        lists: Array.isArray(parsed.data.info) ? parsed.data.info.map(normalizeMobileItem) : [],
+      },
+    }
+  },
+  async musicSearch(str, page, limit) {
+    let primaryResult = null
+    let primaryError = null
+    try {
+      primaryResult = await this.requestSongSearchV2(str, page, limit)
+      if (
+        primaryResult &&
+        primaryResult.error_code === 0 &&
+        Array.isArray(primaryResult.data?.lists) &&
+        (primaryResult.data.lists.length > 0 || Number(primaryResult.data.total || 0) > 0)
+      ) {
+        return primaryResult
+      }
+    } catch (err) {
+      primaryError = err
+    }
+
+    try {
+      const fallbackResult = await this.requestMobileSearchV3(str, page, limit)
+      if (fallbackResult && fallbackResult.error_code === 0 && Array.isArray(fallbackResult.data?.lists)) {
+        return fallbackResult
+      }
+      if (primaryResult) return primaryResult
+      return fallbackResult
+    } catch (fallbackErr) {
+      if (primaryResult) return primaryResult
+      throw primaryError || fallbackErr
+    }
   },
   filterData(rawData) {
     const types = []
@@ -57,11 +120,13 @@ export default {
         hash: rawData.ResFileHash,
       }
     }
+    const kgYearMatch = String(rawData.PublishDate || '').match(/\b((?:19|20)\d{2})\b/)
     return {
       singer: decodeName(formatSingerName(rawData.Singers, 'name')),
       name: decodeName(rawData.OriSongName ? `${rawData.OriSongName}${rawData.Suffix ? ` ${rawData.Suffix}` : ''}` : rawData.SongName),
       albumName: decodeName(rawData.AlbumName),
       albumId: rawData.AlbumID,
+      year: kgYearMatch ? kgYearMatch[1] : undefined,
       songmid: rawData.Audioid,
       albumAudioId: rawData.MixSongID,
       mvId: rawData.MvHash ? String(rawData.MvHash) : undefined,
@@ -86,8 +151,8 @@ export default {
       if (ids.has(key)) return
       ids.add(key)
       list.push(this.filterData(item))
-      for (const childItem of item.Grp) {
-        const key = item.Audioid + item.FileHash
+      for (const childItem of item.Grp || []) {
+        const key = childItem.Audioid + childItem.FileHash
         if (ids.has(key)) continue
         ids.add(key)
         list.push(this.filterData(childItem))
@@ -116,6 +181,6 @@ export default {
         total: this.total,
         source: 'kg',
       })
-    })
+    }).catch(() => this.search(str, page, limit, retryNum))
   },
 }

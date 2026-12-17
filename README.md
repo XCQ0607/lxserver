@@ -103,6 +103,8 @@ docker compose logs -f --tail=100
 
 `cache` 和 `music` 挂载用于程序根目录存储模式；选择数据目录存储后，相应文件位于 `/server/data` 下。保留这三个挂载，可以在切换存储模式和更新容器时继续使用原文件。
 
+Docker 镜像默认设置 `NODE_OPTIONS='--max-old-space-size=1024'`（可通过环境变量按宿主机内存调整），并内置 `HEALTHCHECK` 探针定期检测免鉴权的 `GET /api/health`；仓库中的 `docker-compose.yml` 另提供 `memory: 2G` 容器内存限制参考。为保持镜像精简，镜像默认不打包 `ffmpeg`；启用 Subsonic 服务端转码后会在后台自动下载静态 `ffmpeg` 至 `/server/data/bin/ffmpeg`。
+
 ### Docker Run
 
 以下为 Bash 示例，路径相对于当前目录：
@@ -121,7 +123,7 @@ docker run -d \
   xcq0607/lxserver:latest
 ```
 
-Windows PowerShell 用户可以使用上面的 Compose 文件，避免多行命令和路径语法的差异。
+Windows PowerShell 用户可以使用上面的 Compose 文件，避免多行命令和路径语法的差异。如需调整镜像默认的 V8 堆内存上限，可额外传入 `-e NODE_OPTIONS='--max-old-space-size=2048'`。
 
 ### 从源码运行
 
@@ -133,7 +135,7 @@ npm run build
 npm start
 ```
 
-构建会生成服务端 JavaScript、播放器样式和文件管理器前端资源，并检查音频指纹工具。安装和首次构建需要访问依赖仓库及相关二进制下载地址。
+构建会生成服务端 JavaScript、播放器样式和文件管理器前端资源，并检查音频指纹工具。安装和首次构建需要访问依赖仓库及相关二进制下载地址。如需提前下载静态 `ffmpeg` 用于 Subsonic 服务端转码，可执行 `node scripts/download-binary.js --ffmpeg`。
 
 本地开发使用 `npm run dev`。修改 TypeScript 源码后，生产运行方式需要重新执行 `npm run build`；`npm start` 加载的是 `server/` 中的编译结果。
 
@@ -240,6 +242,10 @@ Subsonic 本地曲库按当前账号的持久化存储设置读取音乐和缓�
 
 默认返回只读的“本地歌曲”歌单；自定义目录可以单独显示。纯本地歌单保存在服务端，不进入 LX 官方客户端同步；混合歌单中的在线歌曲和本地成员分别保存。详情见 [Subsonic 本地音乐库](docs/guide/subsonic-local-library.md)。
 
+服务端支持基于 `ffmpeg` 的音频转码（目标格式支持 `mp3` / `opus` / `aac`，可配置 `maxConcurrent` 最大并发数）。Docker 镜像默认不内置 `ffmpeg`，开启转码且本机缺少 `ffmpeg` 时会在后台按需自动下载静态二进制至 `/server/data/bin/ffmpeg`（也可通过 `scripts/download-binary.js --ffmpeg` 下载）。转码默认附加 `-vn` 跳过内嵌封面视频流以降低首包延迟；当客户端显式指定 `format` 时，缓存与 OpenList 探测会优先匹配目标容器副本，避免无谓转码。
+
+支持通过 `subsonic.publicLyricFallback`（默认 `true`）开启 Subsonic 公开词库兜底：当本地 `.lrc`、音频内嵌歌词及国内音源均未命中时，自动回退至 `LyricsPlus` / `LRCLIB` 等公开词库获取歌词。
+
 <p align="center">
   <img src="md/subsonic.png" width="500" alt="Subsonic 客户端连接">
   <img src="md/subsonic-search.png" width="300" alt="Subsonic 在线搜索">
@@ -253,6 +259,8 @@ Subsonic 本地曲库按当前账号的持久化存储设置读取音乐和缓�
 
 页面会显示版本与构建指纹，例如 `v2.1.4 · build 123abcd`。版本来自 `package.json`，指纹由构建或启动脚本刷新，排查同一版本下的自定义改动时可以一并提供。
 
+- **多源歌词解析与简繁转换**：支持 `YouTube Music` 与 `汽水音乐` 官方原生歌词 → `LyricsPlus (YouLy+)` → `LRCLIB` → 国内 5 源的多级歌词解析与原曲变体过滤（自动剔除 Live/Remix/Cover/伴奏）；「设置 → 歌词与缓存」新增 **「启用公开词库兜底」**（`enablePublicLyricFallback`）以及互斥的 **「简体中文歌词」/「繁体中文歌词」** 开关（基于 `opencc-js` 同步转换歌词正文与翻译并保留时间轴）。
+
 <p align="center"><img src="md/player.png" width="800" alt="Web 播放器主界面"></p>
 <p align="center"><img src="md/controller.png" width="800" alt="播放控制栏"></p>
 
@@ -263,7 +271,7 @@ Web 播放器提供「发现」页面，聚合多平台推荐与榜单内容，�
 - **覆盖平台与内容**：整合 `tx`、`wy`、`kg`、`kw`、`mg` 与汽水音乐（`qishui`）、YouTube Music（`ytm`）、Apple Music、Deezer、ListenBrainz，提供精选海报、新歌速递、精选歌单、场景电台、新碟播客、歌手广场、MV 精选与榜单速览。
 - **跨平台转源与衍生雷达**：对于无内置音源 SDK 的平台（如汽水音乐、YouTube Music 等），点击播放或收藏时自动按优先级在可播放平台匹配同曲目；支持以歌单或单曲为种子生成个性化推荐。
 - **汽水音乐用户画像**：在播放器设置中开启后，可在「匿名设备」与「汽水账号」（扫码绑定）间切换，在场景电台中使用「汽水私人漫游」（熟悉 / 尝鲜模式），并支持将收藏或不喜欢操作同步回传至汽水音乐。
-- **全平台 MV 播放**：支持 `wy`、`tx`、`kg`、`kw`、`mg` 歌曲 MV 解析与播放。列表与播放栏在存在 MV 时显示 `MV` 徽章，内置播放器支持多清晰度切换（最高 4K）、同曲多版本切换及 HLS 代理播放。
+- **全平台 MV 播放**：支持 `wy`、`tx`、`kg`、`kw`、`mg` 歌曲 MV 解析与播放。列表与播放栏在存在 MV 时显示 `MV` 徽章，搜索页「多平台版本」弹窗（`openMergedSourcesModal`）与发现页「多平台切换」弹窗（`pickAlternateSource`）也支持展示各平台独立 `MV` 角标并点击直接播放对应平台 MV；内置播放器支持多清晰度切换（最高 4K）、同曲多版本切换及 HLS 代理播放。
 
 <p align="center"><img src="md/discover.png" width="800" alt="发现音乐"></p>
 <p align="center">
@@ -274,9 +282,11 @@ Web 播放器提供「发现」页面，聚合多平台推荐与榜单内容，�
 
 ### 搜索、歌手与专辑
 
-在线搜索使用酷我（`kw`）、酷狗（`kg`）、QQ 音乐（`tx`）、网易云（`wy`）和咪咕（`mg`）等平台数据，**歌曲、歌手、专辑**均已支持上述全平台单源检索与聚合模式。
+在线搜索除原有的国内 5 大平台（`kw`、`kg`、`tx`、`wy`、`mg`）外，还接入了 **6 大扩展搜索源**（`GET /api/music/search/sources`）：**本地歌曲**、**Apple Music**（支持切换 `us`/`hk`/`tw`/`jp`/`kr`/`gb`/`cn` 地区）、**Deezer**、**YouTube Music**、**Spotify**（免登录匿名 Pathfinder 通道）及 **汽水音乐**（仅歌曲），支持歌曲、歌手与专辑的单源检索、聚合显示及详情浏览。
 
 - **聚合显示与智能选源**：默认开启聚合显示，自动合并不同平台上的同一首歌曲、歌手或专辑，并支持拖动调整主平台展示优先级；点击合并条目的平台标签或 `+N` 徽章可打开多平台版本弹窗。播放或下载时优先命中本地/跨平台同名缓存，再按音质、解析源支持、历史成功率与耗时自动选源。
+- **「额外搜索源」面板、转源严格度与本地兜底**：在「设置 → 逻辑」的「额外搜索源」面板中，支持独立启用各扩展源、拖动排序「转换平台优先级」、开启「搜索页自动匹配可播源」（带实时匹配进度条与失败重试）及「播放兜底本地歌曲」（国内 5 源无版权时回退匹配本地音频）；支持配置「转源匹配严格度」（严格 / 平衡 / 宽松 / 自定义）。
+- **洛雪同步歌单收藏守卫**：将扩展源歌曲加入喜欢或个人歌单时，会自动尝试转换为国内 5 大可同步音源；未匹配可同步音源或本地歌曲未关联平台 ID 时会拦截写入并提示，避免向洛雪客户端同步无效条目。
 - **分页与检索边界**：单源歌曲搜索由服务端连续获取结果，前端在收到的列表中分页。平台可能限制结果深度，服务端也设有页数和耗时预算，因此页面显示的结果数不一定等于平台自报总数。
 - **检索与解析分离**：搜索到歌曲信息与取得可播放链接是两个步骤：前者来自音乐平台检索，后者由自定义音源解析。能搜到歌曲但无法播放时，应先检查自定义源、音质、智能代理和网络请求，而不是反复清空搜索结果。
 
@@ -307,7 +317,11 @@ Web 播放器提供「发现」页面，聚合多平台推荐与榜单内容，�
 
 ### 本地音乐与下载
 
-本地音乐页用于查看服务器上的音频文件，包括下载目录、缓存目录和已授权的自定义音乐目录。可查看音频规格、封面、歌词和关联状态，使用 `&`、`|`、`!` 组合条件筛选，并执行批量操作。
+本地音乐页用于查看服务器上的音频文件，包括下载目录、缓存目录和已授权的自定义音乐目录。列表采用统一响应式网格（`.lm-grid-row`）展示音频规格、封面、歌词、平台与多级目录胶囊；非自定义目录支持可折叠多级目录树形多选筛选与目录管理，同时支持使用 `&`、`|`、`!` 组合条件筛选并执行批量操作。
+
+- **可视化文件命名与多级下载子目录模板工作室**：支持 22 个规范变量（如 `{platform}`、`{albumArtist}`、`{year}`、`{genre}`、`{track}`、`{disc}`、`{bitrate}`、`{sampleRate}`、`{bitDepth}`、`{ext}` 等），支持缺省兜底（`{albumName|单曲}`）、大小写转换（`{$upper:singer}` / `{$lower:name}`）、条件块省略（`[{track} - ]{name}`）与最多 5 级子目录；可为 `tx` / `wy` / `kg` / `kw` / `mg` / `local` 分别配置独立命名与目录覆盖规则，提供实时文件夹结构预览、整理前冲突预检与策略选择（追加 ID 或跳过），并联动 OpenList 云端改名。
+- **歌单同步下载目录联动与跳过开关**：支持开启「歌单同步下载叠加子目录模板」并一键将已同步歌曲在平铺与多级模板目录间实时重组（`POST /api/user/sync-download/reorganize`）；同步下载面板另提供 **「本地已有直接跳过」（`skipExisting`）** 开关，开启后仅下载新增歌曲，不再检查已有曲目的音质差异或重复请求音源。
+- **智能检测与手动关联扩展源支持**：「智能检测」与「手动关联」支持接入已启用的扩展搜索源（`apple`、`deezer`、`ytm`、`qishui`、`spotify`），关联后自动写入元数据/封面并尽力拉取保存 `.lrc` 歌词；「智能检测」面板新增 **「跨语种歌手匹配」** 独立双开关（**主要源**默认关闭、**额外源**默认开启，避免误配翻唱同时支持中英/拼音艺人互匹配），洛雪同步歌单守卫仍仅允许国内 5 源写入。
 
 | 操作 | 文件保存位置 / 影响 |
 | --- | --- |
@@ -330,7 +344,7 @@ Web 播放器提供「发现」页面，聚合多平台推荐与榜单内容，�
 
 ### 自定义源、主题与歌词卡片
 
-自定义源脚本负责解析在线歌曲的音频链接。导入后检查源是否启用、是否支持目标平台和音质；不同脚本的可用性、返回速度及链接有效期可能不同。
+自定义源脚本负责解析在线歌曲的音频链接。导入后检查源是否启用、是否支持目标平台和音质；不同脚本的可用性、返回速度及链接有效期可能不同。设置页自定义源标题栏与管理弹窗工具栏支持点击「检查更新」（`POST /api/custom-source/check-updates`）手动检测脚本更新，单源卡片的重载按钮对所有已启用且有管理权限的自定义源开放。
 
 播放器还提供主题、深浅色模式、背景选择和歌词分享卡片。生成卡片时可以选择适合分享平台的比例，再保存图片。
 
@@ -523,9 +537,12 @@ docker compose logs --tail=100
 | `SUBSONIC_SOURCE_CROSS_PLATFORM`           | `subsonic.source.crossPlatform`            | 跨平台查找候选                                                                                     | `true`             |
 | `SUBSONIC_SOURCE_AUTOSWITCH_CUSTOM`        | `subsonic.source.autoSwitchCustom`         | 同平台解析失败时是否尝试其他自定义源脚本                                                           | `true`             |
 | `ARTIST_MAX_FETCH_PAGES`                   | `artist.maxFetchPages`                     | 歌手歌曲最大抓取页数                                                                               | `20`               |
-| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer` | `simple` |
+| `CACHE_NAMING_PATTERN` | `cache.namingPattern` | `simple`、`standard`、`singer_name_quality_album`、`singer_name`、`name_singer`、`custom` | `simple` |
 | `SYSTEM_ALLOW_UNSAFE_VM`                   | `system.allowUnsafeVM`                     | 是否允许运行 VM 模式自定义源脚本 (需注意安全风险)                                                  | `false`            |
 | `LX_READ_THROUGH_CACHE`                    | -                                          | 服务端流式读穿缓存开关，设为 `0` 关闭                                                              | `1` (开启)         |
+| `LX_READ_THROUGH_MAX_BYTES`                | -                                          | 流式读穿缓存单文件字节上限（最小 `1024`，最大 `96 MiB`）                                          | `96 MiB`           |
+| `LX_MAX_CONCURRENT_CACHE_DOWNLOADS`        | -                                          | 服务端缓存/下载并发上限（范围 `1`-`8`）                                                            | `2`                |
+| `NODE_OPTIONS`                             | -                                          | Node.js 运行时参数（Docker 镜像默认限制 V8 堆内存上限，按宿主机内存调整）                          | `--max-old-space-size=1024` (Docker) |
 | `STATIC_PATH`                              | -                                          | 自定义静态前端资源目录路径                                                                         | `./public`         |
 | `LX_USER_<用户名>`                         | `users` 数组                               | 快速添加用户，值为该用户的密码 (如 `LX_USER_test=123`)                                           | -                    |
 
@@ -546,8 +563,15 @@ docker compose logs --tail=100
 | `subsonic.localPlaylist`、`subsonic.customPlaylist` | 是否返回本地歌曲只读歌单与自定义目录歌单，默认 `true` |
 | `subsonic.saveDownload` | Subsonic 下载请求是否同时落盘到服务器 `music` 目录，默认 `false` |
 | `subsonic.openlistDelivery` | OpenList 命中后的交付方式（`direct` / `proxy` / `sign`），默认 `direct` |
+| `subsonic.transcode.enabled` | 是否启用 Subsonic 服务端 `ffmpeg` 音频转码，默认 `false` |
+| `subsonic.transcode.format` | Subsonic 服务端转码目标格式（`mp3` / `opus` / `aac`），默认 `mp3` |
+| `subsonic.transcode.maxConcurrent` | Subsonic 服务端转码最大并发数，默认 `2` |
+| `subsonic.publicLyricFallback` | 本地 `.lrc`、内嵌歌词及国内源未命中时是否启用 Subsonic 公开词库兜底（`LyricsPlus` / `LRCLIB`），默认 `true` |
 | `openlist.onlyPlayed`、`openlist.onlyPlayedCompleted` | 仅上传收到 Subsonic 播放上报（或完整播完）的缓存，默认 `false` |
 | `openlist.signExpireHours` | OpenList `/d/` 签名直链有效期（小时），默认 `6` |
+| `cache.customNamingTemplate` | 系统默认自定义文件命名模板（`cache.namingPattern` 为 `custom` 时生效，支持 22 个变量与兜底/大小写/条件块语法），默认 `{name} - {singer}` |
+| `cache.downloadDirTemplate` | 系统默认下载保存子目录模板（支持 22 个变量与最多 5 级子目录，仅作用于下载目录 `music/`），留空不分子目录 |
+| `cache.platformTemplates` | 系统默认按音乐平台独立覆盖的命名与目录模板（`tx` / `wy` / `kg` / `kw` / `mg` / `local`），未单独设置的用户自动继承 |
 | `cache.unplayedMaxAgeDays` | 未播放缓存优先滚动清理天数，默认 `7` |
 
 分类代理的 `enabled` 未设置时沿用统一代理开关，显式设为 false 时该类请求直连，设为 true 时启用代理；独立地址留空时沿用统一地址。完整配置项还可参考 [配置说明](docs/guide/configuration.md) 和 [默认配置](src/defaultConfig.ts)。

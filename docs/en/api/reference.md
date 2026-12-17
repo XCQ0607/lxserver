@@ -27,6 +27,9 @@ To ensure security, server endpoints enforce different authentication mechanisms
 ## 1. Authentication & Account Management API
 
 ### 1.1 Admin: Service Status & Monitoring
+- **`GET / HEAD /api/health`**
+  - **Auth**: None (unauthenticated healthcheck)
+  - **Description**: Lightweight healthcheck endpoint for container probes and uptime monitors; returns `{"status":"ok"}`.
 - **`GET /api/status`**
   - **Auth**: Administrator (`x-frontend-auth`)
   - **Description**: Returns CPU usage, memory consumption, active devices, uptime, loaded music sources count, WebDAV status, and operating system info.
@@ -130,7 +133,8 @@ Used for managing persistent API Tokens for third-party scripts and clients. Req
 ## 4. Music Search, Resolution & Online Media API
 
 ### 4.1 Search & Leaderboards
-- **`GET /api/music/search`**: Search songs across platforms (`kw`, `kg`, `tx`, `wy`, `mg`).
+- **`GET /api/music/search`**: Search songs across platforms (`kw`, `kg`, `tx`, `wy`, `mg`, plus extended sources `local`, `apple`, `deezer`, `ytm`, `qishui`, `spotify`).
+- **`GET /api/music/search/sources`**: List available search sources and Apple Music storefront configuration (`?appleCountry=...`).
 - **`GET /api/music/tipSearch`**: Search keyword suggestions (`?source=...&name=...`).
 - **`GET /api/music/hotSearch`**: Real-time hot search keywords from online platforms.
 - **`GET /api/music/songList/tags`**: Get playlist category tags.
@@ -147,10 +151,11 @@ Used for managing persistent API Tokens for third-party scripts and clients. Req
 | Query | Meaning |
 | --- | --- |
 | `name` | Required keyword; missing value returns HTTP 400 plain text `Missing name` |
-| `source` | `kw` (default), `kg`, `tx`, `wy`, `mg`; aggregation uses separate frontend requests, not `source=all` |
+| `source` | `kw` (default), `kg`, `tx`, `wy`, `mg`, plus extended sources `local`, `apple`, `deezer`, `ytm`, `qishui`, `spotify`; aggregation uses separate frontend requests, not `source=all` |
 | `type` | `song` (default), `singer`, `album`, `playlist`; support varies by source |
 | `page` | Default 1; songs use it only with an explicit positive `limit` |
 | `limit` | Positive: one song page, capped at source page size. Omitted/non-positive: serial fetching from page 1. Other types default to 20 per page |
+| `appleCountry` | Optional Apple Music storefront/country code (e.g. `us`, `cn`, `jp`) when `source=apple` |
 
 Success is an **object**, not an array. Read `data.list`:
 
@@ -172,7 +177,7 @@ Success is an **object**, not an array. Read `data.list`:
   - Pass Header `x-req-id: <id>` to track progress.
 - **`GET /api/music/progress?reqId=<id>`**: **SSE streaming endpoint**, subscribe to real-time custom source resolution progress.
 - **`POST /api/music/quality/size`**: Probe real audio file size across available qualities.
-- **`GET /api/music/lyric` / `POST /api/music/lyric`**: Fetch lyrics and translations (lrc, tlrc, rlyric, lxlyric).
+- **`GET /api/music/lyric` / `POST /api/music/lyric`**: Fetch lyrics and translations (`lrc`, `tlrc`, `rlyric`, `lxlyric`). Supports `albumName` (for fallback matching), `publicLyricFallback` (`0`/`1`, controls open-source lyric fallback), and `lyricScript` (`s`/`t`, converts output to Simplified or Traditional Chinese).
 - **`POST /api/music/comment`**: Fetch song comments (hot & new comments).
 - **`GET /api/music/download`**: Download proxy with automatic ID3 tag, cover art, and lyric injection.
 
@@ -187,7 +192,10 @@ Success is an **object**, not an array. Read `data.list`:
 ## 5. Server File Cache & Download Queue API
 
 ### 5.1 Cache Configuration & Info
-- **`POST /api/music/cache/config`**: Set storage mode (`root` / `data`) and naming pattern template (`namingPattern`).
+- **`POST /api/music/cache/config`**: Set storage mode (`root` / `data`), `namingPattern`, `customNamingTemplate`, and `downloadDirTemplate`.
+- **`GET / POST / DELETE /api/music/naming-presets`**: List, save, or delete user-defined naming/subdirectory presets (stored in per-user `data.json`).
+- **`GET / PUT /api/music/naming-platform-templates`**: Get or update per-platform (`tx`/`wy`/`kg`/`kw`/`mg`/`local`) naming and subdirectory template overrides.
+- **`GET /api/music/naming-preview-samples`**: Fetch real tracks from the user's library for live folder-tree preview in the Naming Template Studio.
 - **`GET /api/music/cache/directories`**: Get real physical absolute paths for cache and download directories.
 - **`POST /api/music/cache/sync`**: Rebuild and synchronize local cache index.
 - **`GET /api/music/cache/stats`**: Get user's cache statistics (total count, disk bytes).
@@ -203,8 +211,8 @@ Success is an **object**, not an array. Read `data.list`:
 - **`POST /api/music/cache/categorize`**: Move files into a subcategory folder.
 - **`POST /api/music/cache/subdirs/rename`**: Rename a subfolder.
 - **`POST /api/music/cache/subdirs/delete`**: Delete a subfolder (with option to delete files within).
-- **`POST /api/music/cache/rename`**: Batch rename existing cached files according to current naming pattern.
-- **`POST /api/music/cache/move`**: Move file path.
+- **`POST /api/music/cache/rename`**: Batch rename and organize existing cached/downloaded files according to current naming and subdirectory templates (supports `dryRun`, `renameFiles`, `applyDirTemplate`, `preserveManualSubPath`, and `conflictStrategy: 'suffix' | 'skip'`).
+- **`POST /api/music/cache/move`**: Move files between `cache/` and `music/` (moving into `music/` automatically applies current naming and subdirectory templates with collision protection).
 - **`POST /api/music/cache/switch-base`**: Switch cache base directory.
 
 ### 5.3 Offline Download Queue & Task Control
@@ -220,11 +228,11 @@ Success is an **object**, not an array. Read `data.list`:
 ### 5.4 File Operations & Tagging
 - **`POST /api/music/cache/remove`**: Delete cached audio files.
 - **`POST /api/music/cache/clear`**: Clear all cached music files for the user.
-- **`GET /api/music/cache/lyric` / `POST /api/music/cache/lyric`**: Read or update local lyric cache.
+- **`GET /api/music/cache/lyric` / `POST /api/music/cache/lyric`**: Read or update local lyric cache (`GET` supports `lyricScript=s|t` for Simplified/Traditional Chinese conversion).
 - **`POST /api/music/cache/lyric/clear`**: Clear local lyric cache.
 - **`POST /api/music/cache/link`**: Manually link song metadata and rewrite ID3 tags.
 - **`POST /api/music/cache/updateMetadata`**: Batch search and overwrite ID3 metadata & cover art.
-- **`GET /api/music/cache/embedLyric` / `POST /api/music/cache/embedLyric`**: Embed lyrics into audio USLT tags.
+- **`GET /api/music/cache/embedLyric` / `POST /api/music/cache/embedLyric`**: Embed or read lyrics in audio USLT tags (`GET` supports `lyricScript=s|t` for Simplified/Traditional Chinese conversion).
 - **`POST /api/music/identify`**: Identify local unknown audio files via AcoustID fingerprinting.
 
 ---
@@ -239,7 +247,7 @@ Success is an **object**, not an array. Read `data.list`:
 - **`POST /api/music/custom/remove`**: Delete audio file (requires `allowOperateCustomMusicDir` permission).
 - **`POST /api/music/custom/link`**: Manually update ID3 tags (requires `allowWriteCustomMusicDir` permission).
 - **`POST /api/music/custom/updateMetadata`**: Overwrite ID3 metadata from online sources (requires `allowWriteCustomMusicDir` permission).
-- **`GET /api/music/custom/embedLyric` / `POST /api/music/custom/embedLyric`**: Embed lyrics into local files.
+- **`GET /api/music/custom/embedLyric` / `POST /api/music/custom/embedLyric`**: Embed or read lyrics in custom-directory local files (`GET` supports `lyricScript=s|t` for Simplified/Traditional Chinese conversion).
 
 ### 6.2 Remaster & Quality Upgrade (`/api/music/remaster/*`)
 - **`POST /api/music/remaster/start`**: Start quality-replacement download queue: required targetQuality and nonempty filenames (up to 10000), optional isCustomDir. Custom-directory operations require allowOperateCustomMusicDir. This is not a local encoding/transcode endpoint.
@@ -252,11 +260,13 @@ Success is an **object**, not an array. Read `data.list`:
 
 ### 7.1 Sync Download Task
 - **`GET /api/user/sync-download/status`**: Get user sync download status, playlist configs, and next scheduled run time.
-- **`PUT /api/user/sync-download/settings`**: Update sync download quality preference and per-playlist switches.
+- **`PUT /api/user/sync-download/settings`**: Update sync download quality preference, per-playlist switches, `skipExisting` (skip existing local files), and `applyDirTemplate`.
 - **`POST /api/user/sync-download/trigger`**: Manually trigger immediate download sync.
+- **`POST /api/user/sync-download/pause`**: Pause the active sync download task.
 - **`POST /api/user/sync-download/cancel`**: Pause or cancel active sync task.
 - **`GET /api/user/sync-download/progress`**: Poll real-time sync progress.
 - **`POST /api/user/sync-download/migrate-storage`**: Migrate downloaded music across storage locations (`root` ↔ `data` ↔ `custom`).
+- **`POST /api/user/sync-download/reorganize`**: Reorganize existing synced playlist folders in real time (`applyDirTemplate: true` moves tracks into `<playlist>/<templateSubDir>/`, `false` restores them flat under `<playlist>/`; works across `root`, `data`, and `custom`).
 
 ### 7.2 Background Task Scheduler
 - **`GET /api/tasks/status`** (alias `/api/music/tasks/status`): Get scheduler status for all background tasks.
@@ -275,6 +285,7 @@ Success is an **object**, not an array. Read `data.list`:
 - **`POST /api/custom-source/delete`**: Delete a custom source.
 - **`POST /api/custom-source/reorder`**: Adjust custom sources loading priority.
 - **`POST /api/custom-source/update-platforms`**: Update supported platforms mapping.
+- **`POST /api/custom-source/check-updates`**: Check for updates to installed custom source scripts (`{ username?, sourceId?, sourceIds? }`).
 
 ---
 
@@ -375,7 +386,7 @@ Errors return `{"message":"..."}` with the corresponding HTTP status.
 
 - `POST /api/music/user/list/reorder`: user token; JSON listId, orderedSongIds. Unlisted songs are appended; success is plain text.
 - `GET /api/music/auto-link/candidates?custom=true`: matching candidates; omit custom for cache.
-- `POST /api/music/auto-link/start`: JSON keys, sources, custom, concurrency; optional query browseLocation. Custom writes require allowWriteCustomMusicDir.
+- `POST /api/music/auto-link/start`: JSON `keys`, `sources` (domestic `tx`, `wy`, `kg`, `kw`, `mg` and extended `apple`, `deezer`, `ytm`, `qishui`, `spotify`), `custom`, `concurrency`, `appleCountry`, `allowCrossLangDomestic`, `allowCrossLangExtended`; optional query `browseLocation`. Custom writes require `allowWriteCustomMusicDir`.
 - `GET /api/music/auto-link/status?offset=0&limit=200`, `POST /api/music/auto-link/cancel`: inspect/cancel matching.
 - Auto-link requires user token; success: `{"success":true,"data":...}`; business errors: HTTP 400, `{"success":false,"message":"..."}`.
 
