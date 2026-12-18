@@ -1482,15 +1482,17 @@ export const syncCacheIndex = async (username?: string, roots: Array<'cache' | '
         // borrow linked platform metadata when this root's index has no entry yet.
         const secondaryFilenameMap = new Map<string, CacheItem>()
         const secondaryBasenameMap = new Map<string, CacheItem | null>()
-        const primaryLoc = getUserCacheLocation(normalizedUsername)
-        const secondaryLoc = primaryLoc === CACHE_ROOTS.DATA ? CACHE_ROOTS.ROOT : CACHE_ROOTS.DATA
-        for (const candidateFolder of ['music', 'cache'] as const) {
-            for (const candidate of indexManager.load(normalizedUsername, candidateFolder, secondaryLoc, false).values()) {
-                if (!candidate?.filename || !candidate.source || ['local', 'unknown', 'custom'].includes(candidate.source)) continue
-                if (!secondaryFilenameMap.has(candidate.filename)) secondaryFilenameMap.set(candidate.filename, candidate)
-                const base = path.basename(candidate.filename)
-                if (!secondaryBasenameMap.has(base)) secondaryBasenameMap.set(base, candidate)
-                else secondaryBasenameMap.set(base, null) // ambiguous basename
+        if (typeof getUserCacheLocation === 'function' && typeof CACHE_ROOTS !== 'undefined') {
+            const primaryLoc = getUserCacheLocation(normalizedUsername)
+            const secondaryLoc = primaryLoc === CACHE_ROOTS.DATA ? CACHE_ROOTS.ROOT : CACHE_ROOTS.DATA
+            for (const candidateFolder of ['music', 'cache'] as const) {
+                for (const candidate of indexManager.load(normalizedUsername, candidateFolder, secondaryLoc, false).values()) {
+                    if (!candidate?.filename || !candidate.source || ['local', 'unknown', 'custom'].includes(candidate.source)) continue
+                    if (!secondaryFilenameMap.has(candidate.filename)) secondaryFilenameMap.set(candidate.filename, candidate)
+                    const base = path.basename(candidate.filename)
+                    if (!secondaryBasenameMap.has(base)) secondaryBasenameMap.set(base, candidate)
+                    else secondaryBasenameMap.set(base, null) // ambiguous basename
+                }
             }
         }
         const dir = getCacheDir(normalizedUsername, folder === 'music')
