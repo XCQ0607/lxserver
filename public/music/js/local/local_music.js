@@ -2402,33 +2402,14 @@ window.LocalMusicManager = {
             input.value = defaultSearch.trim();
         }
 
-        // 同步手动关联平台下拉框中的已启用扩展源
-        const sourceSelect = document.getElementById('manual-index-source-select');
-        if (sourceSelect) {
-            const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
-            if (oldGroup) oldGroup.remove();
-            const ext = window.ExtendedSearch;
-            const s = window.settings || {};
-            if (ext && s.enableExtendedSearch !== false) {
-                const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
-                const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
-                const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
-                if (items.length) {
-                    const group = document.createElement('optgroup');
-                    group.label = '扩展搜索源';
-                    group.dataset.extendedSources = '1';
-                    for (const it of items) {
-                        const opt = document.createElement('option');
-                        opt.value = it.id;
-                        opt.textContent = it.name || it.id;
-                        group.appendChild(opt);
-                    }
-                    sourceSelect.appendChild(group);
-                }
-            }
-        }
-
+        // 同步手动关联平台下拉框中的已启用扩展源并绑定切换自动搜索
+        this.syncManualSourceSelect();
         this.syncManualWriteOptions();
+        this.updateManualSortButtons();
+
+        const statusBar = document.getElementById('manual-index-status-bar');
+        if (statusBar) statusBar.classList.add('hidden');
+
         if (modal) {
             console.log('[ManualIndex] Modifying modal styles for visibility');
             // 确保移除所有可能导致残留隐藏的属性
@@ -2443,8 +2424,10 @@ window.LocalMusicManager = {
                 // 移除旧监听器防止重复
                 resContainer.onscroll = null;
                 resContainer.onscroll = () => {
-                    if (this.isManualSearching) return;
-                    // 距离底部 50px 时触发
+                    if (this.isManualSearching || this._manualHasMore === false) return;
+                    if (!this.currentManualResults || this.currentManualResults.length === 0) return;
+                    // 仅当内容确实可滚动且接近底部时才触发翻页
+                    if (resContainer.scrollHeight <= resContainer.clientHeight + 10) return;
                     if (resContainer.scrollTop + resContainer.clientHeight >= resContainer.scrollHeight - 50) {
                         this.doManualSearch(this.currentManualPage + 1);
                     }
@@ -2470,63 +2453,189 @@ window.LocalMusicManager = {
         }
     },
 
+    getManualSourceDisplayName(source) {
+        const s = String(source || 'tx').toLowerCase();
+        const fallbackMap = {
+            tx: '腾讯音乐',
+            wy: '网易音乐',
+            kg: '酷狗音乐',
+            kw: '酷我音乐',
+            mg: '咪咕音乐',
+            apple: 'Apple Music',
+            deezer: 'Deezer',
+            ytm: 'YouTube Music',
+            qishui: '汽水音乐',
+            spotify: 'Spotify'
+        };
+        const sourceSelect = document.getElementById('manual-index-source-select');
+        const matchedOpt = sourceSelect ? Array.from(sourceSelect.options).find(o => o.value === s) : null;
+        const baseName = matchedOpt?.textContent?.trim() || fallbackMap[s] || s.toUpperCase();
+        if (s === 'apple') {
+            const country = String(window.settings?.appleSearchCountry || 'us').toUpperCase();
+            return `${baseName} (${country})`;
+        }
+        return baseName;
+    },
+
+    syncManualSourceSelect() {
+        const sourceSelect = document.getElementById('manual-index-source-select');
+        if (!sourceSelect) return;
+
+        let savedSource = '';
+        try { savedSource = localStorage.getItem('lm_manual_index_source') || ''; } catch (_) { }
+        const preferredValue = savedSource || sourceSelect.value || 'tx';
+
+        const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
+        if (oldGroup) oldGroup.remove();
+
+        const ext = window.ExtendedSearch;
+        const s = window.settings || {};
+        if (ext && s.enableExtendedSearch !== false) {
+            const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
+            const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
+            const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
+            if (items.length) {
+                const group = document.createElement('optgroup');
+                group.label = '扩展搜索源';
+                group.dataset.extendedSources = '1';
+                for (const it of items) {
+                    const opt = document.createElement('option');
+                    opt.value = it.id;
+                    opt.textContent = it.name || it.id;
+                    group.appendChild(opt);
+                }
+                sourceSelect.appendChild(group);
+            }
+        }
+
+        const hasPreferred = Array.from(sourceSelect.options).some(o => o.value === preferredValue);
+        sourceSelect.value = hasPreferred ? preferredValue : 'tx';
+        window.CustomSelectManager?.syncUI?.(sourceSelect);
+
+        sourceSelect.onchange = () => this.onManualSourceChange();
+    },
+
+    onManualSourceChange() {
+        const sourceSelect = document.getElementById('manual-index-source-select');
+        const source = (sourceSelect ? sourceSelect.value : '') || 'tx';
+        try { localStorage.setItem('lm_manual_index_source', source); } catch (_) { }
+
+        const input = document.getElementById('manual-index-search-input');
+        const keyword = input ? input.value.trim() : '';
+        if (this.manualIndexTargetItem && keyword) {
+            this.doManualSearch(1);
+        }
+    },
+
+    getManualSortMode() {
+        if (!this._manualSortMode) {
+            try {
+                const saved = localStorage.getItem('lm_manual_index_sort');
+                this._manualSortMode = saved === 'original' ? 'original' : 'duration';
+            } catch (_) {
+                this._manualSortMode = 'duration';
+            }
+        }
+        return this._manualSortMode;
+    },
+
+    setManualSortMode(mode) {
+        const nextMode = mode === 'original' ? 'original' : 'duration';
+        this._manualSortMode = nextMode;
+        try { localStorage.setItem('lm_manual_index_sort', nextMode); } catch (_) { }
+        this.updateManualSortButtons();
+        if (this.currentManualResults && this.currentManualResults.length > 0) {
+            this.renderManualSearchResults(this.currentManualResults);
+        }
+    },
+
+    updateManualSortButtons() {
+        const mode = this.getManualSortMode();
+        const durBtn = document.getElementById('manual-sort-duration-btn');
+        const origBtn = document.getElementById('manual-sort-original-btn');
+        const activeCls = ['bg-emerald-500/15', 'text-emerald-600', 'dark:text-emerald-400', 'border-emerald-500/40'];
+        const idleCls = ['t-bg-main', 't-text-muted', 't-border-main', 'hover:t-text-main'];
+        const apply = (el, active) => {
+            if (!el) return;
+            el.classList.remove(...activeCls, ...idleCls);
+            el.classList.add(...(active ? activeCls : idleCls));
+        };
+        apply(durBtn, mode === 'duration');
+        apply(origBtn, mode === 'original');
+    },
+
+    updateManualStatusBar({ source, total, matchedCount = 0, loading = false } = {}) {
+        const bar = document.getElementById('manual-index-status-bar');
+        const info = document.getElementById('manual-index-status-info');
+        if (!bar || !info) return;
+
+        bar.classList.remove('hidden');
+        this.updateManualSortButtons();
+
+        const sourceLabel = this.escapeHtml(this.getManualSourceDisplayName(source));
+        if (loading) {
+            info.innerHTML = `
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold shrink-0">${sourceLabel}</span>
+                <span class="inline-flex items-center gap-1.5 truncate"><i class="fas fa-circle-notch fa-spin text-emerald-500 text-[10px]"></i>正在搜索...</span>
+            `;
+            return;
+        }
+
+        const countText = total > 0 ? `已加载 ${total} 条结果` : '暂无结果';
+        const matchPart = matchedCount > 0
+            ? `<span class="text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">· ${matchedCount} 条时长匹配</span>`
+            : '';
+        info.innerHTML = `
+            <span class="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold shrink-0">${sourceLabel}</span>
+            <span class="truncate">${countText}</span>
+            ${matchPart}
+        `;
+    },
+
+    resetManualIdentifyButton() {
+        const btn = document.getElementById('btn-manual-identify');
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fas fa-fingerprint text-xs"></i><span class="hidden sm:inline">指纹</span>';
+            btn.classList.remove('opacity-50', 'cursor-not-allowed');
+        }
+    },
+
     closeManualIndexModal() {
         const modal = document.getElementById('modal-manual-index');
         const content = document.getElementById('modal-manual-index-content');
+        if (this._manualSearchAbortController) {
+            try { this._manualSearchAbortController.abort(); } catch (_) { }
+            this._manualSearchAbortController = null;
+        }
+        this._manualSearchSeq = (this._manualSearchSeq || 0) + 1;
+        this.isManualSearching = false;
+
         if (content) {
             content.classList.add('scale-95', 'opacity-0');
             content.classList.remove('scale-100', 'opacity-100');
         }
         setTimeout(() => {
-            // 同步手动关联平台下拉框中的已启用扩展源
-        const sourceSelect = document.getElementById('manual-index-source-select');
-        if (sourceSelect) {
-            const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
-            if (oldGroup) oldGroup.remove();
-            const ext = window.ExtendedSearch;
-            const s = window.settings || {};
-            if (ext && s.enableExtendedSearch !== false) {
-                const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
-                const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
-                const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
-                if (items.length) {
-                    const group = document.createElement('optgroup');
-                    group.label = '扩展搜索源';
-                    group.dataset.extendedSources = '1';
-                    for (const it of items) {
-                        const opt = document.createElement('option');
-                        opt.value = it.id;
-                        opt.textContent = it.name || it.id;
-                        group.appendChild(opt);
-                    }
-                    sourceSelect.appendChild(group);
-                }
-            }
-        }
-
-        this.syncManualWriteOptions();
-        if (modal) {
+            if (modal) {
                 modal.classList.add('hidden');
                 modal.style.display = 'none';
             }
+            const statusBar = document.getElementById('manual-index-status-bar');
+            if (statusBar) statusBar.classList.add('hidden');
+
             const resultsContainer = document.getElementById('manual-index-results');
             if (resultsContainer) {
                 resultsContainer.innerHTML = `
-                    <div class="flex flex-col items-center justify-center h-full opacity-30 mt-10">
-                        <i class="fas fa-magnifying-glass text-6xl mb-4"></i>
-                        <p class="text-sm font-bold tracking-wider">搜索在线歌曲以建立关联</p>
+                    <div class="flex flex-col items-center justify-center h-full opacity-40 py-10">
+                        <i class="fas fa-magnifying-glass text-4xl mb-3"></i>
+                        <p class="text-xs font-semibold tracking-wider">搜索在线歌曲以建立关联</p>
                     </div>`;
             }
             this.manualIndexTargetItem = null;
             this.currentManualResults = [];
+            this._manualHasMore = true;
 
-            // Reset identify button
-            const btn = document.getElementById('btn-manual-identify');
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<i class="fas fa-fingerprint text-xl"></i>';
-                btn.classList.remove('opacity-50', 'cursor-not-allowed');
-            }
+            this.resetManualIdentifyButton();
         }, 300);
     },
 
@@ -2537,7 +2646,7 @@ window.LocalMusicManager = {
         const btn = document.getElementById('btn-manual-identify');
         if (btn) {
             btn.disabled = true;
-            btn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-xl"></i>';
+            btn.innerHTML = '<i class="fas fa-circle-notch fa-spin text-xs"></i><span class="hidden sm:inline">识别中</span>';
             btn.classList.add('opacity-50', 'cursor-not-allowed');
         }
 
@@ -2565,7 +2674,7 @@ window.LocalMusicManager = {
                 if (searchInput) {
                     searchInput.value = `${bestMatch.singer} - ${bestMatch.name}`;
                     // Trigger search
-                    this.doManualSearch();
+                    this.doManualSearch(1);
                 }
                 const scorePct = Math.round(bestMatch.score * 100);
                 if (typeof showInfo === 'function') showInfo(`特征识别成功: ${bestMatch.singer} - ${bestMatch.name} (置信度: ${scorePct}%)`);
@@ -2576,16 +2685,12 @@ window.LocalMusicManager = {
             console.error('[Identify] Failed:', e);
             if (typeof showInfo === 'function') showInfo('识别失败: ' + e.message);
         } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<i class="fas fa-fingerprint text-xl"></i>';
-                btn.classList.remove('opacity-50', 'cursor-not-allowed');
-            }
+            this.resetManualIdentifyButton();
         }
     },
 
     async doManualSearch(page = 1) {
-        if (this.isManualSearching) return;
+        if (page > 1 && (this.isManualSearching || this._manualHasMore === false)) return;
 
         const input = document.getElementById('manual-index-search-input');
         const keyword = input ? input.value.trim() : '';
@@ -2596,89 +2701,145 @@ window.LocalMusicManager = {
 
         if (!keyword) return;
 
-        this.currentManualPage = page;
-        this.isManualSearching = true;
+        // 发起新搜索（第 1 页）时主动中止上一条未完成的请求，避免切源/改关键词被卡住或串台
+        if (page === 1 && this._manualSearchAbortController) {
+            try { this._manualSearchAbortController.abort(); } catch (_) { }
+        }
+        const controller = new AbortController();
+        this._manualSearchAbortController = controller;
+        const reqSeq = (this._manualSearchSeq || 0) + 1;
+        this._manualSearchSeq = reqSeq;
 
-        const origBtnHtml = btn ? btn.innerHTML : '搜索';
+        this.currentManualPage = page;
+        this.currentManualSource = source;
+        this.isManualSearching = true;
+        if (page === 1) {
+            this._manualHasMore = true;
+        }
+
         if (btn) {
             btn.disabled = true;
             btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i>';
         }
 
+        const sourceDisplayName = this.getManualSourceDisplayName(source);
         console.log('[ManualIndex] Searching for:', keyword, 'on source:', source, 'page:', page);
 
-        if (page === 1 && container) {
+        if (page === 1) {
             this.currentManualResults = [];
-            container.innerHTML = `
-                <div class="flex flex-col items-center justify-center h-full py-20 animate-fade-in">
-                    <div class="music-visualizer-loader mb-12">
-                        <div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div>
-                    </div>
-                    <div class="text-center">
-                        <p class="text-xl t-text-main font-black tracking-[0.2em] mb-2 uppercase">Searching ${source}</p>
-                        <div class="flex items-center justify-center gap-2 text-emerald-500 font-bold mb-4">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
-                            <span class="text-sm">正在请求第 ${page} 页</span>
+            this.updateManualStatusBar({ source, total: 0, loading: true });
+            if (container) {
+                container.scrollTop = 0;
+                container.innerHTML = `
+                    <div class="flex flex-col items-center justify-center h-full py-16 animate-fade-in">
+                        <div class="music-visualizer-loader mb-10">
+                            <div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div>
                         </div>
-                    </div>
-                </div>`;
+                        <div class="text-center">
+                            <p class="text-base t-text-main font-bold tracking-wide mb-1.5">正在搜索 ${this.escapeHtml(sourceDisplayName)}</p>
+                            <div class="flex items-center justify-center gap-2 text-emerald-500 font-medium text-xs">
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+                                <span>关键词「${this.escapeHtml(keyword)}」</span>
+                            </div>
+                        </div>
+                    </div>`;
+            }
+        } else if (container) {
+            const oldLoader = document.getElementById('manual-index-load-more');
+            if (oldLoader) oldLoader.remove();
+            container.insertAdjacentHTML('beforeend', `
+                <div id="manual-index-load-more" class="flex items-center justify-center gap-2 py-3 text-xs t-text-muted">
+                    <i class="fas fa-circle-notch fa-spin text-emerald-500"></i>
+                    <span>正在加载第 ${page} 页...</span>
+                </div>
+            `);
         }
 
         try {
-            const url = `/api/music/search?name=${encodeURIComponent(keyword)}&source=${source}&page=${page}&limit=20`;
+            const extraParams = window.ExtendedSearch?.buildExtraQueryParams?.(source)
+                || (source === 'apple' ? `&appleCountry=${encodeURIComponent(window.settings?.appleSearchCountry || 'us')}` : '');
+            const url = `/api/music/search?name=${encodeURIComponent(keyword)}&source=${encodeURIComponent(source)}&page=${page}&limit=20${extraParams}`;
             const res = await fetchLocalMusic(url, {
+                signal: controller.signal,
                 headers: window.getUserAuthHeaders ? window.getUserAuthHeaders() : {}
             });
 
+            if (reqSeq !== this._manualSearchSeq || !this.manualIndexTargetItem) return;
             if (!res.ok) throw new Error(`Status: ${res.status}`);
             const result = await res.json();
+            if (reqSeq !== this._manualSearchSeq || !this.manualIndexTargetItem) return;
 
             let newList = [];
             if (Array.isArray(result)) newList = result;
             else if (result.success && result.data && result.data.list) newList = result.data.list;
             else if (result.list) newList = result.list;
 
-            if (newList && newList.length > 0) {
+            newList = (newList || []).map(item => (item && !item.source ? { ...item, source } : item));
+            const serverHasMore = typeof result?.hasMore === 'boolean'
+                ? result.hasMore
+                : (typeof result?.data?.hasMore === 'boolean' ? result.data.hasMore : newList.length >= 20);
+            this._manualHasMore = serverHasMore && newList.length > 0;
+
+            if (newList.length > 0) {
                 // 如果是第1页则替换，否则追加
                 if (page === 1) {
                     this.currentManualResults = newList;
                 } else {
                     // 去重合并
-                    const existingIds = new Set(this.currentManualResults.map(r => String(r.id || r.songmid)));
-                    const filteredNew = newList.filter(n => !existingIds.has(String(n.id || n.songmid)));
+                    const existingIds = new Set(this.currentManualResults.map(r => String(r.id || r.songmid || `${r.name}-${r.singer}`)));
+                    const filteredNew = newList.filter(n => !existingIds.has(String(n.id || n.songmid || `${n.name}-${n.singer}`)));
                     this.currentManualResults = [...this.currentManualResults, ...filteredNew];
-                    if (filteredNew.length === 0 && page > 1) {
-                        if (typeof showInfo === 'function') showInfo('已经到底啦');
+                    if (filteredNew.length === 0) {
+                        this._manualHasMore = false;
                     }
                 }
                 this.renderManualSearchResults(this.currentManualResults);
             } else {
+                this._manualHasMore = false;
                 if (page === 1 && container) {
-                    container.innerHTML = `<div class="text-center py-20 opacity-50 font-bold">未找到相关结果</div>`;
-                } else if (page > 1) {
-                    if (typeof showInfo === 'function') showInfo('没有更多搜索结果了');
+                    this.updateManualStatusBar({ source, total: 0, matchedCount: 0 });
+                    container.innerHTML = `
+                        <div class="flex flex-col items-center justify-center h-full py-16 text-center opacity-70">
+                            <i class="fas fa-magnifying-glass text-3xl mb-3 t-text-muted opacity-50"></i>
+                            <p class="text-sm font-bold t-text-main">在 ${this.escapeHtml(sourceDisplayName)} 未找到相关结果</p>
+                            <p class="text-xs t-text-muted mt-1">试试缩短关键词或切换其他搜索源</p>
+                        </div>`;
+                } else {
+                    const loader = document.getElementById('manual-index-load-more');
+                    if (loader) loader.remove();
+                    if (this.currentManualResults.length > 0) {
+                        this.renderManualSearchResults(this.currentManualResults);
+                    }
                 }
             }
         } catch (e) {
+            if (e?.name === 'AbortError' || reqSeq !== this._manualSearchSeq) return;
             console.error('[ManualIndex] Search failed:', e);
+            const loader = document.getElementById('manual-index-load-more');
+            if (loader) loader.remove();
             if (page === 1 && container) {
+                this.updateManualStatusBar({ source, total: 0, matchedCount: 0 });
                 const reason = typeof window.formatErrorReason === 'function'
                     ? window.formatErrorReason(e, '请检查网络连接或尝试切换其他音源')
                     : (e.message || '请检查网络连接或尝试切换其他音源');
                 container.innerHTML = typeof window.renderErrorState === 'function'
                     ? window.renderErrorState({
-                        title: '搜索失败',
+                        title: `${sourceDisplayName} 搜索失败`,
                         subtitle: reason,
-                        retryOnClick: 'window.LocalMusicManager?.searchManualIndex?.(1)',
+                        retryOnClick: 'window.LocalMusicManager?.doManualSearch?.(1)',
                         wrapperClass: 'py-12 px-4'
                     })
-                    : `<div class="text-center py-20 text-red-500 font-bold">搜索失败: ${reason}</div>`;
+                    : `<div class="text-center py-20 text-red-500 font-bold">搜索失败: ${this.escapeHtml(reason)}</div>`;
+            } else if (typeof showError === 'function') {
+                showError(`加载第 ${page} 页失败: ${e.message || '网络异常'}`);
             }
         } finally {
-            this.isManualSearching = false;
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = origBtnHtml;
+            if (reqSeq === this._manualSearchSeq) {
+                this.isManualSearching = false;
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '搜索';
+                }
             }
         }
     },
@@ -2689,55 +2850,75 @@ window.LocalMusicManager = {
 
         const targetInterval = this.manualIndexTargetItem.interval;
         const targetSecs = this.parseInterval(targetInterval);
+        const sortMode = this.getManualSortMode();
 
-        // 排序逻辑：时长匹配的排在前面
-        const sortedResults = [...results].sort((a, b) => {
-            const aSecs = this.parseInterval(a.interval);
-            const bSecs = this.parseInterval(b.interval);
-            const aDiff = targetSecs > 0 ? Math.abs(aSecs - targetSecs) : 999;
-            const bDiff = targetSecs > 0 ? Math.abs(bSecs - targetSecs) : 999;
+        let matchedCount = 0;
+        const indexedResults = results.map((item, originalIdx) => {
+            const itemSecs = this.parseInterval(item.interval);
+            const isMatch = targetSecs > 0 && itemSecs > 0 && Math.abs(itemSecs - targetSecs) <= 3;
+            if (isMatch) matchedCount++;
+            return { item, originalIdx, isMatch };
+        });
 
-            if (aDiff <= 3 && bDiff > 3) return -1;
-            if (bDiff <= 3 && aDiff > 3) return 1;
-            return 0;
+        // 排序逻辑：根据用户选择的模式决定是否将时长匹配项置顶
+        const displayResults = sortMode === 'duration'
+            ? [...indexedResults].sort((a, b) => {
+                if (a.isMatch && !b.isMatch) return -1;
+                if (!a.isMatch && b.isMatch) return 1;
+                return a.originalIdx - b.originalIdx;
+            })
+            : indexedResults;
+
+        const activeSource = this.currentManualSource || results[0]?.source || 'tx';
+        this.updateManualStatusBar({
+            source: activeSource,
+            total: results.length,
+            matchedCount
         });
 
         let html = '';
-        sortedResults.forEach((item) => {
-            const itemSecs = this.parseInterval(item.interval);
-            const isMatch = targetSecs > 0 && Math.abs(itemSecs - targetSecs) <= 3;
-
-            // 找到原始索引
-            const originalIdx = results.findIndex(r => r === item);
+        displayResults.forEach(({ item, originalIdx, isMatch }) => {
+            const safeName = this.escapeHtml(item.name || '未知歌曲');
+            const safeSinger = this.escapeHtml(item.singer || '未知歌手');
+            const safeAlbum = this.escapeHtml(item.albumName || '未知专辑');
+            const safeSource = this.escapeHtml(String(item.source || activeSource).toUpperCase());
+            const safeInterval = this.escapeHtml(item.interval || '--:--');
 
             html += `
-                <div class="flex items-center p-3 md:p-4 t-bg-main border t-border-main rounded-2xl md:rounded-3xl hover:border-emerald-400 group transition-all shadow-sm">
-                    <div class="w-12 h-12 rounded-xl overflow-hidden mr-4 flex-shrink-0 bg-gray-100 dark:bg-gray-800 border t-border-main">
+                <div class="flex items-center p-3 md:p-3.5 t-bg-main border ${isMatch ? 'border-emerald-500/35' : 't-border-main'} rounded-2xl hover:border-emerald-400 group transition-all shadow-sm">
+                    <div class="w-12 h-12 rounded-xl overflow-hidden mr-3.5 flex-shrink-0 bg-gray-100 dark:bg-gray-800 border t-border-main">
                         ${window.CoverPlaceholder?.renderImg
                             ? window.CoverPlaceholder.renderImg({ src: item.img, title: item.name, width: 120, height: 120, compact: true, className: 'w-full h-full object-cover' })
-                            : `<img src="${item.img || '/music/assets/logo.svg'}" onerror="this.src='/music/assets/logo.svg'" loading="lazy" class="w-full h-full object-cover">`}
+                            : `<img src="${this.escapeAttr(item.img || '/music/assets/logo.svg')}" onerror="this.src='/music/assets/logo.svg'" loading="lazy" class="w-full h-full object-cover">`}
                     </div>
-                    <div class="flex-1 min-w-0 mr-4">
-                        <div class="font-bold t-text-main text-sm md:text-base truncate group-hover:text-emerald-500 transition-colors">${item.name}</div>
-                        <div class="text-[11px] t-text-muted truncate mt-0.5 font-medium">${item.singer} · ${item.albumName || '未知专辑'}</div>
+                    <div class="flex-1 min-w-0 mr-3">
+                        <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-bold t-text-main text-sm md:text-base truncate group-hover:text-emerald-500 transition-colors">${safeName}</span>
+                            ${isMatch ? '<span class="px-1.5 py-0.5 text-[10px] font-semibold rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0 leading-none">时长匹配</span>' : ''}
+                        </div>
+                        <div class="text-[11px] t-text-muted truncate mt-0.5 font-medium">${safeSinger} · ${safeAlbum}</div>
                     </div>
-                    <div class="text-right mr-5 flex-shrink-0">
-                        <div class="text-[10px] uppercase font-black t-text-muted opacity-30 tracking-widest mb-0.5">${item.source}</div>
-                        <div class="text-[11px] font-mono font-bold ${isMatch ? 'text-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 rounded-lg' : 't-text-main'}">${item.interval || '--:--'}</div>
+                    <div class="text-right mr-4 flex-shrink-0">
+                        <div class="text-[10px] uppercase font-black t-text-muted opacity-50 tracking-wider mb-0.5">${safeSource}</div>
+                        <div class="text-[11px] font-mono font-bold ${isMatch ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded-lg' : 't-text-main'}">${safeInterval}</div>
                     </div>
                     <div class="flex items-center gap-2 flex-shrink-0">
                         <button onclick="window.LocalMusicManager.addManualResultToPlaylist(${originalIdx})"
-                            class="w-10 h-10 flex items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-500 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-emerald-100 dark:border-emerald-500/30 transition-all active:scale-95" title="添加到歌单">
+                            class="w-9 h-9 flex items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-500 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-emerald-100 dark:border-emerald-500/30 transition-all active:scale-95" title="添加到歌单">
                             <i class="fas fa-plus text-xs"></i>
                         </button>
                         <button onclick="window.LocalMusicManager.linkItem(${originalIdx})"
-                            class="px-6 py-2.5 ${isMatch ? 'bg-emerald-500 hover:bg-emerald-600 text-white shadow-emerald-500/20' : 't-bg-track hover:t-bg-item-hover t-text-main border t-border-main'} font-bold text-xs rounded-xl shadow-lg transition-all active:scale-95">
+                            class="px-5 py-2 ${isMatch ? 'bg-emerald-500 hover:bg-emerald-600 text-white shadow-emerald-500/20' : 't-bg-track hover:t-bg-item-hover t-text-main border t-border-main'} font-bold text-xs rounded-xl shadow-sm transition-all active:scale-95">
                             关联
                         </button>
                     </div>
                 </div>
             `;
         });
+
+        if (results.length > 0 && this._manualHasMore === false) {
+            html += `<div class="text-center py-2.5 text-[11px] t-text-muted opacity-60">已加载全部 ${results.length} 条结果</div>`;
+        }
 
         container.innerHTML = html || `<div class="text-center py-20 opacity-50 font-bold">未找到搜索结果</div>`;
     },
@@ -3812,33 +3993,6 @@ window.LocalMusicManager = {
 
     closeRemasterModal() {
         const modal = document.getElementById('lm-remaster-modal');
-        // 同步手动关联平台下拉框中的已启用扩展源
-        const sourceSelect = document.getElementById('manual-index-source-select');
-        if (sourceSelect) {
-            const oldGroup = sourceSelect.querySelector('optgroup[data-extended-sources="1"]');
-            if (oldGroup) oldGroup.remove();
-            const ext = window.ExtendedSearch;
-            const s = window.settings || {};
-            if (ext && s.enableExtendedSearch !== false) {
-                const enabledMap = (s.extendedSearchSources && typeof s.extendedSearchSources === 'object') ? s.extendedSearchSources : {};
-                const catalog = Array.isArray(ext.state?.sources) && ext.state.sources.length ? ext.state.sources : (ext.DEFAULT_CATALOG || []);
-                const items = catalog.filter(it => it && it.id !== 'local' && enabledMap[it.id] !== false && it.available !== false);
-                if (items.length) {
-                    const group = document.createElement('optgroup');
-                    group.label = '扩展搜索源';
-                    group.dataset.extendedSources = '1';
-                    for (const it of items) {
-                        const opt = document.createElement('option');
-                        opt.value = it.id;
-                        opt.textContent = it.name || it.id;
-                        group.appendChild(opt);
-                    }
-                    sourceSelect.appendChild(group);
-                }
-            }
-        }
-
-        this.syncManualWriteOptions();
         if (modal) {
             modal.classList.add('hidden');
             modal.classList.remove('flex');

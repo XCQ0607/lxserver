@@ -1447,28 +1447,40 @@ export const replaceCustomMusicItem = async (
     }
 }
 
+const resolveRealOrPath = (targetPath: string): string => {
+    const resolved = path.resolve(targetPath)
+    try {
+        return fs.realpathSync(resolved)
+    } catch {
+        try {
+            return path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved))
+        } catch {
+            return resolved
+        }
+    }
+}
+
 /**
- * 同步迁移自定义目录索引（供整理/重命名文件移动事件联动，防止关联丢失）
+ * 同步迁移自定义目录索引（供整理/重命名/分类移动等文件变更事件联动，防止关联丢失）
  */
 export const reconcileCustomIndexOnMove = (event: FileMutationEvent): number => {
     if (!event || event.kind !== 'moved' || event.folder === 'custom' || !Array.isArray(event.items) || event.items.length === 0) {
         return 0
     }
     const candidateUsers = new Set<string>()
-    if (event.username && event.username !== '_open') candidateUsers.add(event.username)
-    const users = (global.lx?.config?.users as Array<{ name?: string }> | undefined) || []
+    const users = (global.lx?.config?.users as Array<{ name?: string; enableCustomMusicDir?: boolean; customMusicDir?: string }> | undefined) || []
     for (const u of users) {
-        if (u?.name) candidateUsers.add(u.name)
+        if (u?.name && u.enableCustomMusicDir && u.customMusicDir) candidateUsers.add(u.name)
     }
 
     let totalMigrated = 0
     for (const user of candidateUsers) {
         const customDir = getCustomMusicDir(user)
         if (!customDir) continue
-        const resolvedCustomDir = path.resolve(customDir)
+        const resolvedCustomDir = resolveRealOrPath(customDir)
         const toCustomRel = (absPath?: string): string | null => {
             if (!absPath) return null
-            const resolved = path.resolve(absPath)
+            const resolved = resolveRealOrPath(absPath)
             const rel = path.relative(resolvedCustomDir, resolved).replace(/\\/g, '/')
             if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
             return rel
@@ -1480,30 +1492,54 @@ export const reconcileCustomIndexOnMove = (event: FileMutationEvent): number => 
         // 先处理音频移动
         for (const item of event.items) {
             if (item.isLyric) continue
-            const oldRel = toCustomRel(item.oldLocalPath)
-            const newRel = toCustomRel(item.newLocalPath)
+            const oldAbs = item.oldLocalPath || (event.dir && item.oldFilename ? path.join(event.dir, item.oldFilename) : undefined)
+            const newAbs = item.newLocalPath || ((event.targetDir || event.dir) && item.newFilename ? path.join(event.targetDir || event.dir, item.newFilename) : undefined)
+            const oldRel = toCustomRel(oldAbs)
+            const newRel = toCustomRel(newAbs)
             if (!oldRel || !newRel || oldRel === newRel) continue
-            const existing = index.get(oldRel)
-            if (!existing) continue
+
+            let oldKey: string | undefined = index.has(oldRel) ? oldRel : undefined
+            let existing = oldKey ? index.get(oldKey) : undefined
+            if (!existing) {
+                for (const [k, candidate] of index.entries()) {
+                    if (candidate?.filename === oldRel) {
+                        oldKey = k
+                        existing = candidate
+                        break
+                    }
+                }
+            }
+            if (!existing || !oldKey) continue
 
             const nextSubDir = path.posix.dirname(newRel)
             const nextSubPath = nextSubDir === '.' ? '' : nextSubDir
+            const nextStat = newAbs && fs.existsSync(newAbs) ? (() => { try { return fs.statSync(newAbs) } catch { return null } })() : null
+
+            // 若新音频旁存在同名 .lrc，自动对齐 lyricFilename 与 hasLyric
+            const expectedLrcRel = newRel.replace(/\.[^/.]+$/, '') + '.lrc'
+            const expectedLrcAbs = newAbs ? newAbs.replace(/\.[^/.]+$/, '') + '.lrc' : ''
+            const hasSiblingLrc = Boolean(expectedLrcAbs && fs.existsSync(expectedLrcAbs))
+
             const updated: CustomCacheItem = {
                 ...existing,
                 filename: newRel,
                 subPath: nextSubPath,
+                ...(nextStat ? { mtime: nextStat.mtimeMs, size: nextStat.size } : {}),
+                ...(hasSiblingLrc ? { hasLyric: true, lyricFilename: expectedLrcRel } : {}),
             }
-            index.delete(oldRel)
+            index.delete(oldKey)
             index.set(newRel, updated)
             changed = true
             totalMigrated++
         }
 
-        // 再同步更新歌词路径引用
+        // 再同步更新显式广播的歌词路径引用
         for (const item of event.items) {
             if (!item.isLyric) continue
-            const oldLrcRel = toCustomRel(item.oldLocalPath)
-            const newLrcRel = toCustomRel(item.newLocalPath)
+            const oldLrcAbs = item.oldLocalPath || (event.dir && item.oldFilename ? path.join(event.dir, item.oldFilename) : undefined)
+            const newLrcAbs = item.newLocalPath || ((event.targetDir || event.dir) && item.newFilename ? path.join(event.targetDir || event.dir, item.newFilename) : undefined)
+            const oldLrcRel = toCustomRel(oldLrcAbs)
+            const newLrcRel = toCustomRel(newLrcAbs)
             if (!oldLrcRel || !newLrcRel || oldLrcRel === newLrcRel) continue
             for (const entry of index.values()) {
                 if (entry.lyricFilename === oldLrcRel) {
