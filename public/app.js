@@ -4530,6 +4530,9 @@ class App {
             if (form.elements['subsonic.onlineSearchMode']) {
                 form.elements['subsonic.onlineSearchMode'].value = config['subsonic.onlineSearchMode'] || 'fallback';
             }
+            if (form.elements['subsonic.radioSource']) {
+                form.elements['subsonic.radioSource'].value = config['subsonic.radioSource'] || 'shared';
+            }
             if (form.elements['subsonic.onlineSearchSources']) {
                 const searchSources = config['subsonic.onlineSearchSources'] || 'wy,tx,kw,kg,mg';
                 form.elements['subsonic.onlineSearchSources'].value = searchSources;
@@ -4687,6 +4690,7 @@ class App {
             'subsonic.port': parseInt(formData.get('subsonic.port')) || 0,
             'subsonic.onlineSearch': formData.get('subsonic.onlineSearch') === 'on',
             'subsonic.onlineSearchMode': formData.get('subsonic.onlineSearchMode') || 'fallback',
+            'subsonic.radioSource': (formData.get('subsonic.radioSource') || '').trim() || 'shared',
             'subsonic.onlineSearchSources': (formData.get('subsonic.onlineSearchSources') || '').trim() || 'wy,tx,kw,kg,mg',
             'subsonic.localPlaylist': formData.get('subsonic.localPlaylist') === 'on',
             'subsonic.customPlaylist': formData.get('subsonic.customPlaylist') === 'on',

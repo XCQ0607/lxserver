@@ -262,6 +262,11 @@ module.exports = {
   // 环境变量: SUBSONIC_PORT
   "subsonic.port": 4050,
 
+  // getInternetRadioStations 返回哪些电台来源
+  // shared=仅服务器共享电台(默认) | user=仅当前用户自建电台 | both=共享+自建都返回
+  // 环境变量: SUBSONIC_RADIO_SOURCE
+  "subsonic.radioSource": "shared",
+
   // 是否开启 Subsonic 调试日志模式 (默认关闭)
   // 环境变量: SUBSONIC_ENABLE_DEBUG
   "subsonic.enableDebug": false,

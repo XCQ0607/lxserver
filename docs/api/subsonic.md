@@ -56,12 +56,14 @@ GET /rest/ping.view?u=<user>&t=<token>&s=<salt>&v=1.16.1&c=<client>&f=json
 | `getSimilarSongs`、`getSimilarSongs2`、`getSonicSimilarTracks` | 基于同歌手等条件挑选相似歌曲，不进行声学分析 |
 | `getTopSongs` | 艺术家热门歌曲 |
 | `getRecommendedSongs`、`getDailySongs`、`getSongsByTag` | 服务端推荐入口；后两者为别名，`getSongsByTag` 不执行独立标签检索 |
-| `getInternetRadioStations` | 返回管理员维护的服务器共享电台及当前用户自建的外部电台，不自动聚合 QQ 或歌单电台 |
+| `getInternetRadioStations` | 返回网络电台列表，来源由 `subsonic.radioSource` 控制（默认仅共享电台），不自动聚合 QQ 或歌单电台 |
 | `createInternetRadioStation`、`updateInternetRadioStation`、`deleteInternetRadioStation` | 用户电台管理；另接受复数形式的删除兼容入口 |
 
 每日推荐从在线推荐专辑获取歌曲并去重，同一天使用稳定的洗牌顺序。上游不可用时可回退到上次成功结果。返回前按账号过滤落入“不喜欢”评分区间的歌曲：`0 < rating <= subsonic.dislikeRating`，默认阈值为 1。
 
 共享电台由管理员在后台“共享电台”中维护，支持编辑、排序以及 CSV 全量导入/导出；仓库和代码不提供电台源。CSV 导入确认后仅替换待保存列表，需再次点击保存才会写入服务器。用户自建的外部 http(s) 电台地址按配置原样返回；旧数据中兼容保留的本服相对地址会补全为绝对 URL 并附加签名播放票据。反向代理应正确传递协议等信息，且客户端必须能访问这些地址。
+
+返回哪些电台由配置项 `subsonic.radioSource` 决定：`shared`（默认）仅返回服务器级共享电台，`user` 仅返回当前用户自建电台，`both` 两者都返回。该配置保存后即时生效，客户端重新拉取电台列表即可看到变化。
 
 ### 播放活动、队列与书签
 

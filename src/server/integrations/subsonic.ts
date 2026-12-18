@@ -3978,8 +3978,14 @@ class SubsonicHandler {
 
     private async handleGetInternetRadioStations(res: http.ServerResponse, username: string, params: URLSearchParams, format: string) {
         try {
-            const sharedStations = listOfficialRadioStations() // 管理员在后台维护的服务器级共享电台，不自动聚合任何音源
-            const userStations = listRadioStations(username) // 用户自建的外部电台：分用户独立落盘持久化
+            // 电台来源可配置：shared(默认)=仅服务器共享电台 / user=仅当前用户自建 / both=两者都返回
+            const radioSourceRaw = String((global.lx.config as any)?.['subsonic.radioSource'] || 'shared').trim().toLowerCase()
+            const radioSource: 'shared' | 'user' | 'both' =
+                radioSourceRaw === 'user' || radioSourceRaw === 'both' ? radioSourceRaw : 'shared'
+            const includeShared = radioSource === 'shared' || radioSource === 'both'
+            const includeUser = radioSource === 'user' || radioSource === 'both'
+            const sharedStations = includeShared ? listOfficialRadioStations() : [] // 管理员在后台维护的服务器级共享电台，不自动聚合任何音源
+            const userStations = includeUser ? listRadioStations(username) : [] // 用户自建的外部电台：分用户独立落盘持久化
             // 兼容旧数据中的相对 streamUrl：按当前访问地址补全（尊重反向代理的 X-Forwarded-Proto）。
             const radioReq = (res as any).req as http.IncomingMessage | undefined
             const host = radioReq?.headers?.host || ''

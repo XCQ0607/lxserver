@@ -56,12 +56,14 @@ See [favorites and playlist synchronization](../guide/subsonic-local-library.md#
 | `getSimilarSongs`, `getSimilarSongs2`, `getSonicSimilarTracks` | Select similar tracks using conditions such as the same artist; no acoustic analysis |
 | `getTopSongs` | Artist top tracks |
 | `getRecommendedSongs`, `getDailySongs`, `getSongsByTag` | Server recommendations; the last two are aliases, and `getSongsByTag` does not perform independent tag search |
-| `getInternetRadioStations` | Available official stations, user stations and source-playlist stations |
+| `getInternetRadioStations` | Internet radio list; sources controlled by `subsonic.radioSource` (server-shared stations by default) |
 | `createInternetRadioStation`, `updateInternetRadioStation`, `deleteInternetRadioStation` | User station management; a plural delete compatibility entry is also accepted |
 
 Daily recommendations obtain tracks from online recommended albums, deduplicate them and use stable shuffling within a day. Upstream failures can fall back to the last successful results. Per-account filtering excludes tracks in the disliked rating range: `0 < rating <= subsonic.dislikeRating`, whose default threshold is 1.
 
 Server-generated station streams use absolute URLs with expiring tickets rather than long-lived credentials. External user station URLs are returned as configured. Reverse proxies must pass the correct protocol information, and clients must be able to reach these URLs. Unavailable official upstream stations are temporarily hidden.
+
+Which stations are returned is controlled by `subsonic.radioSource`: `shared` (default) returns only server-shared stations, `user` only the current user's stations, and `both` returns both. The setting takes effect immediately after saving; clients see the change on their next station-list refresh.
 
 ### Playback activity, queues and bookmarks
 
