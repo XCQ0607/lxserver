@@ -27,6 +27,7 @@ export interface SyncFailedSong {
   name: string
   singer: string
   reason: string
+  category?: 'strict_quality' | 'source_restricted' | 'download_failed' | 'resolve_failed'
   source?: string
   cover?: string
   interval?: string
@@ -42,6 +43,12 @@ export interface SyncDownloadData {
   embedLyric?: boolean   // 同步下载时是否将歌词写入音频文件的 USLT 标签，默认 true
   applyDirTemplate?: boolean // 同步下载歌单时是否在歌单目录下再叠加目录模板子目录，默认 false
   skipExisting?: boolean // 本地已有歌曲直接跳过（不检查音质升级、不请求音源），默认 false
+  allowQualityFallback?: boolean // 是否允许音质自动降级（false = 严格目标音质），默认 true
+  sourceFallbackMode?: 'auto' | 'original_only' | 'preferred_order' // 换源策略，默认 'auto'
+  preferredFallbackSources?: string[] // 'preferred_order' 模式下允许回退的平台及顺序
+  fallbackPriority?: 'quality_first' | 'source_first' // 同时允许换源与降级时的回退顺序，默认 'quality_first'
+  strictMatch?: boolean // 跨平台换源是否开启严格版本/时长防错配校验，默认 false
+  requestDelayMs?: number // 单曲下载请求间隔（毫秒，防限流），默认 0
   playlists: Record<string, SyncDownloadPlaylistConfig>
   lastSyncTime: number | null
   lastSyncResult: string | null
@@ -141,10 +148,19 @@ export interface SyncProgress {
   log: SyncProgressLog[]          // 最新 100 条
 }
 
+export interface SyncResolvePolicy {
+  allowQualityFallback?: boolean
+  sourceFallbackMode?: 'auto' | 'original_only' | 'preferred_order'
+  preferredFallbackSources?: string[]
+  fallbackPriority?: 'quality_first' | 'source_first'
+  strictMatch?: boolean
+}
+
 type SongResolver = (
   songInfo: any,
   quality: string,
-  username: string
+  username: string,
+  policy?: SyncResolvePolicy
 ) => Promise<{ url: string; quality: string; songInfo?: any }>
 
 // ─────────────────────────────────────────────
@@ -852,13 +868,22 @@ export const downloadSongToSubPath = async (
   subPath: string,
   signal?: AbortSignal,
   metaOut?: DownloadSongMeta,
+  policyOverride?: SyncResolvePolicy,
 ): Promise<'ok' | 'exists' | Error> => {
   if (!_resolver) return new Error('Sync download resolver not initialized')
 
   try {
     touchGlobalLock()
+    const syncData = getSyncDownloadData(username)
+    const resolvePolicy: SyncResolvePolicy = policyOverride ?? {
+      allowQualityFallback: syncData.allowQualityFallback !== false,
+      sourceFallbackMode: syncData.sourceFallbackMode || 'auto',
+      preferredFallbackSources: Array.isArray(syncData.preferredFallbackSources) ? syncData.preferredFallbackSources : undefined,
+      fallbackPriority: syncData.fallbackPriority || 'quality_first',
+      strictMatch: syncData.strictMatch === true,
+    }
     const resolved = await withTimeout(
-      _resolver(songInfo, quality, username),
+      _resolver(songInfo, quality, username, resolvePolicy),
       RESOLVE_TIMEOUT_MS,
       `音源解析超时 (${RESOLVE_TIMEOUT_MS / 1000}s)`
     )
@@ -873,7 +898,6 @@ export const downloadSongToSubPath = async (
       metaOut.resolvedSongId = songId
       metaOut.resolvedQuality = finalQuality
     }
-    const syncData = getSyncDownloadData(username)
     const shouldCacheLyric = syncData.downloadLyric !== false // 默认 true
     const shouldEmbedLyric = syncData.embedLyric !== false    // 默认 true
     const innerSub = syncData.applyDirTemplate === true
@@ -939,51 +963,60 @@ export const downloadSongToSubPath = async (
       if (completedInfo && completedInfo.fullPath && fs.existsSync(completedInfo.fullPath)) {
         const audioFullPath = completedInfo.fullPath
         const relPath = path.relative(customDir, audioFullPath).replace(/\\/g, '/')
-        const relDir = path.posix.dirname(relPath)
-        const indexSubPath = relDir === '.' ? '' : relDir
+        if (relPath && !relPath.startsWith('..') && !path.isAbsolute(relPath)) {
+          const relDir = path.posix.dirname(relPath)
+          const indexSubPath = relDir === '.' ? '' : relDir
 
-        let lyricFilename: string | undefined
-        if (completedInfo.lyricFilename) {
-          const lrcFullPath = path.resolve(targetDir, completedInfo.lyricFilename)
-          if (fs.existsSync(lrcFullPath)) {
-            lyricFilename = path.relative(customDir, lrcFullPath).replace(/\\/g, '/')
+          let lyricFilename: string | undefined
+          if (completedInfo.lyricFilename) {
+            const lrcFullPath = path.resolve(targetDir, completedInfo.lyricFilename)
+            if (fs.existsSync(lrcFullPath)) {
+              const relLrc = path.relative(customDir, lrcFullPath).replace(/\\/g, '/')
+              if (relLrc && !relLrc.startsWith('..') && !path.isAbsolute(relLrc)) {
+                lyricFilename = relLrc
+              }
+            }
           }
-        } else {
-          const candidateLrc = audioFullPath.replace(/\.[^.]+$/, '.lrc')
-          if (fs.existsSync(candidateLrc)) {
-            lyricFilename = path.relative(customDir, candidateLrc).replace(/\\/g, '/')
+          if (!lyricFilename) {
+            const candidateLrc = audioFullPath.replace(/\.[^.]+$/, '.lrc')
+            if (fs.existsSync(candidateLrc)) {
+              const relLrc = path.relative(customDir, candidateLrc).replace(/\\/g, '/')
+              if (relLrc && !relLrc.startsWith('..') && !path.isAbsolute(relLrc)) {
+                lyricFilename = relLrc
+              }
+            }
           }
+
+          const stat = fs.statSync(audioFullPath)
+          const customIndex = loadCustomSyncIndex(customDir, username)
+          const metadata = fileCache.extractSongMetadata(finalSongInfo)
+
+          customIndex.set(relPath, {
+            id: songId,
+            songmid: songId,
+            name: metadata.name,
+            singer: metadata.singer,
+            album: metadata.album,
+            albumId: metadata.albumId,
+            img: metadata.img,
+            interval: metadata.interval,
+            source: metadata.source,
+            requestedSource: finalSongInfo.requestedSource || metadata.source,
+            downloadSource: finalSongInfo.downloadSource,
+            sourceName: finalSongInfo.sourceName,
+            quality: finalQuality,
+            filename: relPath,
+            folder: 'custom' as any,
+            subPath: indexSubPath,
+            mtime: stat.mtimeMs,
+            size: stat.size,
+            lyricFilename,
+            ext: path.extname(audioFullPath).replace('.', ''),
+            hasCover: true,
+            hasLyric: !!lyricFilename,
+          })
+          saveCustomSyncIndex(customDir, customIndex, username)
         }
-
-        const stat = fs.statSync(audioFullPath)
-        const customIndex = loadCustomSyncIndex(customDir, username)
-        const metadata = fileCache.extractSongMetadata(finalSongInfo)
-
-        customIndex.set(relPath, {
-          id: songId,
-          songmid: songId,
-          name: metadata.name,
-          singer: metadata.singer,
-          album: metadata.album,
-          albumId: metadata.albumId,
-          img: metadata.img,
-          interval: metadata.interval,
-          source: metadata.source,
-          requestedSource: finalSongInfo.requestedSource || metadata.source,
-          downloadSource: finalSongInfo.downloadSource,
-          sourceName: finalSongInfo.sourceName,
-          quality: finalQuality,
-          filename: relPath,
-          folder: 'custom' as any,
-          subPath: indexSubPath,
-          mtime: stat.mtimeMs,
-          size: stat.size,
-          lyricFilename,
-          ext: path.extname(audioFullPath).replace('.', ''),
-          hasCover: true,
-          hasLyric: !!lyricFilename,
-        })
-        saveCustomSyncIndex(customDir, customIndex, username)
       }
 
       const songKey = songId + '_' + finalQuality
@@ -1013,6 +1046,7 @@ export const downloadSongToSubPath = async (
           downloadSource: finalSongInfo.downloadSource,
           sourceName: finalSongInfo.sourceName,
           subPathOverride: effectiveSubPath,
+          location: effectiveLoc,
         }
       ),
       DOWNLOAD_TIMEOUT_MS,
@@ -1034,6 +1068,26 @@ export const downloadSongToSubPath = async (
 // ─────────────────────────────────────────────
 // 重试下载
 // ─────────────────────────────────────────────
+const classifySyncFailure = (reason: string): SyncFailedSong['category'] => {
+  const msg = String(reason || '')
+  if (msg.includes('严格目标音质')) return 'strict_quality'
+  if (msg.includes('仅原平台') || msg.includes('禁止换源')) return 'source_restricted'
+  if (msg.includes('下载') || msg.includes('Status:') || msg.includes('超时') || msg.includes('incomplete') || msg.includes('试听片段')) return 'download_failed'
+  return 'resolve_failed'
+}
+
+const waitWithSignal = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (!ms || ms <= 0 || signal?.aborted) return Promise.resolve()
+  return new Promise(resolve => {
+    const onAbort = () => { clearTimeout(timer); resolve() }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 const downloadWithRetry = async (
   song: any,
   quality: string,
@@ -1041,12 +1095,13 @@ const downloadWithRetry = async (
   subPath: string,
   maxRetries: number = 3,
   signal?: AbortSignal,
+  policyOverride?: SyncResolvePolicy,
 ): Promise<{ status: 'ok' | 'exists' | 'failed'; reason?: string; resolvedSongId?: string; resolvedQuality?: string }> => {
   let lastErr: Error | undefined
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     if (signal?.aborted) return { status: 'failed', reason: 'Aborted' }
     const metaOut: DownloadSongMeta = {}
-    const result = await downloadSongToSubPath(song, quality, username, subPath, signal, metaOut)
+    const result = await downloadSongToSubPath(song, quality, username, subPath, signal, metaOut, policyOverride)
     if (result === 'ok') return { status: 'ok', ...metaOut }
     if (result === 'exists') return { status: 'exists', ...metaOut }
     lastErr = result instanceof Error ? result : new Error(String(result))
@@ -1494,11 +1549,17 @@ const syncUserPlaylists = async (username: string, signal?: AbortSignal, targetP
             name: song.name || '',
             singer: song.singer || '',
             reason,
+            category: classifySyncFailure(reason),
             source: song.source || '',
             cover,
             interval: typeof interval === 'number' ? `${Math.floor(interval / 60)}:${String(Math.floor(interval % 60)).padStart(2, '0')}` : String(interval || ''),
             album,
           })
+        }
+
+        const delayMs = typeof syncData.requestDelayMs === 'number' && syncData.requestDelayMs > 0 ? syncData.requestDelayMs : 0
+        if (delayMs > 0 && i < remoteSongs.length - 1 && !currentSignal.aborted) {
+          await waitWithSignal(delayMs, currentSignal)
         }
       }
 
@@ -1873,6 +1934,83 @@ export const triggerUserSync = async (username: string, playlistId?: string): Pr
     activeAbortControllers.delete(username)
   })
   return { queued: true, message: playlistId ? '歌单同步任务已启动' : '同步任务已启动' }
+}
+
+/**
+ * 对失败列表中的单首歌曲放开换源与音质降级进行重试
+ */
+export const retrySingleFailedSong = async (
+  username: string,
+  playlistId: string,
+  songId: string,
+): Promise<{ success: boolean; message: string; remainingFailedCount?: number }> => {
+  const progress = getProgress(username)
+  if (progress.isRunning) {
+    return { success: false, message: '同步任务正在运行中，请等待任务完成后再单独重试' }
+  }
+
+  const syncData = getSyncDownloadData(username)
+  const listCfg = syncData.playlists[playlistId]
+  if (!listCfg) {
+    return { success: false, message: '未找到该歌单的同步配置' }
+  }
+
+  const userSpace = getUserSpace(username)
+  const listData = await userSpace.listManage.getListData()
+  const list = listData?.userList?.find((l: any) => l.id === playlistId)
+  if (!list || !Array.isArray(list.list)) {
+    return { success: false, message: '未找到对应歌单或歌单为空' }
+  }
+
+  const song = list.list.find((s: any) => {
+    const norm = fileCache.normalizeSongId(s)
+    return norm === songId || String(s.id || s.songmid || '') === songId
+  })
+  if (!song) {
+    return { success: false, message: '歌单中已不存在该歌曲' }
+  }
+
+  const quality = getPreferredQuality(username)
+  const subPath = sanitizeDirName(list.name || list.id)
+  const normSongId = fileCache.normalizeSongId(song)
+
+  // 放开换源与降级进行单曲兜底重试
+  const fallbackPolicy: SyncResolvePolicy = {
+    allowQualityFallback: true,
+    sourceFallbackMode: 'auto',
+    fallbackPriority: 'quality_first',
+    strictMatch: false,
+  }
+  const result = await downloadWithRetry(song, quality, username, subPath, 2, undefined, fallbackPolicy)
+  if (result.status === 'ok' || result.status === 'exists') {
+    listCfg.failedSongs = (listCfg.failedSongs || []).filter(item => item.id !== normSongId && item.id !== songId)
+    if (!listCfg.resolvedQualities) listCfg.resolvedQualities = {}
+    listCfg.resolvedQualities[normSongId] = quality
+    if (result.resolvedSongId && result.resolvedSongId !== normSongId) {
+      if (!listCfg.altSongIds) listCfg.altSongIds = {}
+      listCfg.altSongIds[normSongId] = result.resolvedSongId
+    }
+    syncData.playlists[playlistId] = listCfg
+    saveSyncDownloadData(username, syncData)
+    return {
+      success: true,
+      message: `已成功下载：${song.name || normSongId}`,
+      remainingFailedCount: listCfg.failedSongs.length,
+    }
+  }
+
+  const nextReason = result.reason || '重试仍失败'
+  const failedItem = (listCfg.failedSongs || []).find(item => item.id === normSongId || item.id === songId)
+  if (failedItem) {
+    failedItem.reason = nextReason
+    failedItem.category = classifySyncFailure(nextReason)
+    saveSyncDownloadData(username, syncData)
+  }
+  return {
+    success: false,
+    message: nextReason,
+    remainingFailedCount: (listCfg.failedSongs || []).length,
+  }
 }
 
 /**

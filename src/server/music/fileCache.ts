@@ -574,6 +574,8 @@ export interface DownloadProvenance {
     subPathOverride?: string
     /** 下载/晋升完成后回调，返回实际落盘相对路径、子目录、歌词路径与绝对路径 */
     onComplete?: (info: { filename: string; subPath: string; lyricFilename?: string; fullPath: string }) => void
+    /** 显式指定目标缓存根目录（'root' | 'data'）；未传时沿用 getUserCacheLocation(username) */
+    location?: string
 }
 
 class CacheIndexManager {
@@ -1085,8 +1087,8 @@ export const embedLyricsIntoFile = (filePath: string, lyricText: string) => {
 }
 
 // Ensure directory exists
-const ensureDir = (username?: string, isOnlyDownload?: boolean) => {
-    const dir = getCacheDir(username, isOnlyDownload)
+const ensureDir = (username?: string, isOnlyDownload?: boolean, location?: string) => {
+    const dir = getCacheDir(username, isOnlyDownload, location)
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true })
     }
@@ -1476,6 +1478,21 @@ export const syncCacheIndex = async (username?: string, roots: Array<'cache' | '
         for (const [key, item] of index.entries()) {
             filenameToItemMap.set(item.filename, { key, item })
         }
+        // Cross-root fallback map: if files were moved or mirrored from the other root (root <-> data),
+        // borrow linked platform metadata when this root's index has no entry yet.
+        const secondaryFilenameMap = new Map<string, CacheItem>()
+        const secondaryBasenameMap = new Map<string, CacheItem | null>()
+        const primaryLoc = getUserCacheLocation(normalizedUsername)
+        const secondaryLoc = primaryLoc === CACHE_ROOTS.DATA ? CACHE_ROOTS.ROOT : CACHE_ROOTS.DATA
+        for (const candidateFolder of ['music', 'cache'] as const) {
+            for (const candidate of indexManager.load(normalizedUsername, candidateFolder, secondaryLoc, false).values()) {
+                if (!candidate?.filename || !candidate.source || ['local', 'unknown', 'custom'].includes(candidate.source)) continue
+                if (!secondaryFilenameMap.has(candidate.filename)) secondaryFilenameMap.set(candidate.filename, candidate)
+                const base = path.basename(candidate.filename)
+                if (!secondaryBasenameMap.has(base)) secondaryBasenameMap.set(base, candidate)
+                else secondaryBasenameMap.set(base, null) // ambiguous basename
+            }
+        }
         const dir = getCacheDir(normalizedUsername, folder === 'music')
         if (!fs.existsSync(dir)) continue
 
@@ -1547,9 +1564,19 @@ export const syncCacheIndex = async (username?: string, roots: Array<'cache' | '
                     songId = segments[3]
                     quality = segments[4]
                 } else {
-                    // 非标准格式（如未关联本地文件 / 简单命名），默认先标记为 local
-                    source = 'local'
-                    songId = nameWithoutExt
+                    const borrowed = secondaryFilenameMap.get(file) || secondaryBasenameMap.get(fileNameOnly) || undefined
+                    if (borrowed) {
+                        songName = borrowed.name || ''
+                        singer = borrowed.singer || ''
+                        album = borrowed.album || ''
+                        source = borrowed.source
+                        songId = borrowed.id
+                        quality = borrowed.quality || ''
+                    } else {
+                        // 非标准格式（如未关联本地文件 / 简单命名），默认先标记为 local
+                        source = 'local'
+                        songId = nameWithoutExt
+                    }
                 }
             }
 
@@ -2941,12 +2968,12 @@ export const isSameQualityTier = (a: string, b: string) =>
 export const sameTierQualities = (quality: string): string[] =>
     HIRES_QUALITY_NAMES.has(quality) ? [...HIRES_QUALITY_NAMES].filter(name => name !== quality) : []
 
-export const checkCache = (songInfo: any, username?: string, isLyricCheck: boolean = false) => {
+export const checkCache = (songInfo: any, username?: string, isLyricCheck: boolean = false, onlyLocation?: string) => {
     try {
         const id = normalizeSongId(songInfo)
         const quality = songInfo.quality || 'unknown'
         const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-        const locations = getCacheLocations(normalizedUsername)
+        const locations = onlyLocation ? [onlyLocation] : getCacheLocations(normalizedUsername)
 
         // 1. Search by exact ID and Quality (Primary Check, across primary & secondary cache roots)
         // exactQuality=true 时：精确匹配，不允许 fallback 到不同音质
@@ -3387,12 +3414,12 @@ const collectLyricFiles = (dirPath: string, baseDir: string, acc: string[] = [])
  * 音频落盘后，把"除音质段外与音频同名且未被任何索引引用"的孤儿 .lrc 改名对齐到音频，并登记进索引。
  * 只在音频所在同一子目录内查找，避免把分类子目录里的歌词搬到根目录。
  */
-export const alignOrphanLyric = (username: string | undefined, songId: string, quality: string | undefined, folder: CacheFolder) => {
+export const alignOrphanLyric = (username: string | undefined, songId: string, quality: string | undefined, folder: CacheFolder, location?: string) => {
     if (!songId || !quality) return false
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-    const item = indexManager.get(normalizedUsername, songId, folder, quality, true)
+    const item = indexManager.get(normalizedUsername, songId, folder, quality, true, location)
     if (!item?.filename) return false
-    const dir = getCacheDir(normalizedUsername, folder === 'music')
+    const dir = getCacheDir(normalizedUsername, folder === 'music', location)
     const audioPath = resolveCacheRelativePath(dir, item.filename)
     if (!audioPath || !fs.existsSync(audioPath)) return false
     const targetLrcPath = path.join(path.dirname(audioPath), path.basename(audioPath, path.extname(audioPath)) + '.lrc')
@@ -3402,13 +3429,13 @@ export const alignOrphanLyric = (username: string | undefined, songId: string, q
         if (item.lyricFilename === targetRel && item.hasLyric) return false
         item.lyricFilename = targetRel
         item.hasLyric = true
-        indexManager.save(normalizedUsername, folder)
+        indexManager.save(normalizedUsername, folder, location)
         console.log(`[文件缓存] 已登记与音频同名的歌词: ${targetRel}`)
         return true
     }
 
-    const referenced = new Set(indexManager.getAll(normalizedUsername, folder).map(i => i.lyricFilename).filter(Boolean))
-    const waitingQualities = new Set(indexManager.getAll(normalizedUsername, folder)
+    const referenced = new Set(indexManager.getAll(normalizedUsername, folder, location).map(i => i.lyricFilename).filter(Boolean))
+    const waitingQualities = new Set(indexManager.getAll(normalizedUsername, folder, location)
         .filter(i => i.id === item.id && i.quality && i.quality !== quality && !i.lyricFilename)
         .map(i => String(i.quality).toLowerCase()))
     for (const relative of collectLyricFiles(dir, dir)) {
@@ -3426,7 +3453,7 @@ export const alignOrphanLyric = (username: string | undefined, songId: string, q
         }
         item.lyricFilename = path.relative(dir, targetLrcPath).replace(/\\/g, '/')
         item.hasLyric = true
-        indexManager.save(normalizedUsername, folder)
+        indexManager.save(normalizedUsername, folder, location)
         console.log(`[文件缓存] 未引用歌词已对齐至音频: ${relative} -> ${item.lyricFilename}`)
         return true
     }
@@ -3444,15 +3471,20 @@ const ensureCachedLyrics = async (
     shouldEmbedLyric: boolean,
     prefetchedLyricText?: string | null,
     embedAlreadyAttempted: boolean = false,
+    location?: string,
+    isCustomTarget: boolean = false,
 ) => {
     if ((!shouldCacheLyric && !shouldEmbedLyric) || !_lyricFetcher || !fs.existsSync(audioPath)) return
 
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
     const id = normalizeSongId(songInfo)
     const resolvedQuality = quality || 'unknown'
-    const relativeAudioPath = path.relative(getCacheDir(normalizedUsername, folder === 'music'), audioPath).replace(/\\/g, '/')
-    const item = indexManager.get(normalizedUsername, id, folder, resolvedQuality, true)
-        || indexManager.getAll(normalizedUsername, folder).find(candidate => candidate.filename === relativeAudioPath)
+    const folderDir = isCustomTarget ? path.dirname(audioPath) : getCacheDir(normalizedUsername, folder === 'music', location)
+    const relativeAudioPath = path.relative(folderDir, audioPath).replace(/\\/g, '/')
+    const item = isCustomTarget
+        ? undefined
+        : (indexManager.get(normalizedUsername, id, folder, resolvedQuality, true, location)
+            || indexManager.getAll(normalizedUsername, folder, location).find(candidate => candidate.filename === relativeAudioPath))
     const lyricPath = audioPath.substring(0, audioPath.length - path.extname(audioPath).length) + '.lrc'
     let hasCachedLyric = fs.existsSync(lyricPath)
     let hasEmbedLyric = item?.hasEmbedLyric === true
@@ -3482,14 +3514,14 @@ const ensureCachedLyrics = async (
         if (item && (item.hasLyric !== hasCachedLyric || item.hasEmbedLyric !== hasEmbedLyric || item.metadataWritable !== metadataWritable || item.embedLyricError !== embedLyricError)) {
             item.hasLyric = hasCachedLyric
             item.lyricFilename = hasCachedLyric
-                ? path.relative(getCacheDir(normalizedUsername, folder === 'music'), lyricPath).replace(/\\/g, '/')
+                ? path.relative(folderDir, lyricPath).replace(/\\/g, '/')
                 : undefined
             item.hasEmbedLyric = hasEmbedLyric
             item.audioContainer = audioContainer
             item.metadataWritable = metadataWritable
             item.metadataError = metadataError
             item.embedLyricError = embedLyricError
-            indexManager.save(normalizedUsername, folder)
+            indexManager.save(normalizedUsername, folder, location)
         }
         return
     }
@@ -3502,12 +3534,29 @@ const ensureCachedLyrics = async (
 
         if (shouldCacheLyric && !hasCachedLyric) {
             const lyricsObj = parseLyrics(lyricText)
-            hasCachedLyric = saveLyricCache(
-                { ...songInfo, quality: resolvedQuality },
-                lyricsObj,
-                username,
-                isOnlyDownload,
-            ) || fs.existsSync(lyricPath)
+            if (isCustomTarget) {
+                const formattedLrc = buildLyrics(lyricsObj)
+                if (formattedLrc) {
+                    fs.writeFileSync(lyricPath, formattedLrc, { encoding: 'utf-8' })
+                    hasCachedLyric = true
+                }
+            } else {
+                const saved = saveLyricCache(
+                    { ...songInfo, quality: resolvedQuality },
+                    lyricsObj,
+                    username,
+                    isOnlyDownload,
+                )
+                hasCachedLyric = fs.existsSync(lyricPath)
+                // 若音频位于非默认根目录（如 syncDownload 指定 data 而全局默认 root），saveLyricCache 可能写到默认目录；此时确保同目录也落盘一份
+                if (!hasCachedLyric && saved) {
+                    const formattedLrc = buildLyrics(lyricsObj)
+                    if (formattedLrc) {
+                        fs.writeFileSync(lyricPath, formattedLrc, { encoding: 'utf-8' })
+                        hasCachedLyric = true
+                    }
+                }
+            }
         }
 
         if (shouldEmbedLyric && !hasEmbedLyric && metadataWritable && !embedAlreadyAttempted) {
@@ -3523,11 +3572,11 @@ const ensureCachedLyrics = async (
             }
         }
 
-        const finalItem = indexManager.get(normalizedUsername, id, folder, resolvedQuality, true) || item
+        const finalItem = isCustomTarget ? undefined : (indexManager.get(normalizedUsername, id, folder, resolvedQuality, true, location) || item)
         if (finalItem) {
             if (shouldCacheLyric && hasCachedLyric) {
                 finalItem.hasLyric = true
-                finalItem.lyricFilename = path.relative(getCacheDir(normalizedUsername, folder === 'music'), lyricPath).replace(/\\/g, '/')
+                finalItem.lyricFilename = path.relative(folderDir, lyricPath).replace(/\\/g, '/')
             }
             if (shouldEmbedLyric) {
                 finalItem.hasEmbedLyric = hasEmbedLyric
@@ -3536,7 +3585,7 @@ const ensureCachedLyrics = async (
                 finalItem.metadataError = metadataError
                 finalItem.embedLyricError = embedLyricError
             }
-            indexManager.save(normalizedUsername, folder)
+            indexManager.save(normalizedUsername, folder, location)
         }
     } catch (err: any) {
         console.warn(`[文件缓存] 补全歌词缓存失败 (${path.basename(audioPath)}): ${err?.message || err}`)
@@ -3557,10 +3606,11 @@ const normalizeRelativeSubPathOverride = (raw?: string): string => {
 export const downloadAndCache = (...args: Parameters<typeof downloadAndCacheImpl>): Promise<void> => {
     const [song, url, quality, username, signal, onlyDownload, cacheLyric = true, embedLyric = true, provenance = {}] = args
     if (signal?.aborted) return Promise.reject(new Error('Aborted'))
-    const dir = provenance.customTargetDir || ensureDir(username, onlyDownload)
-    const key = JSON.stringify([path.resolve(dir), normalizeSongId(song), quality || 'unknown', provenance.subPathOverride ?? ''])
+    const targetLocation = provenance.location
+    const dir = provenance.customTargetDir || ensureDir(username, onlyDownload, targetLocation)
+    const key = JSON.stringify([path.resolve(dir), normalizeSongId(song), quality || 'unknown', provenance.subPathOverride ?? '', targetLocation ?? ''])
     const signature = JSON.stringify([url, username, !!onlyDownload, cacheLyric, embedLyric,
-        provenance.requestedSource, provenance.downloadSource, provenance.sourceName, provenance.subPathOverride])
+        provenance.requestedSource, provenance.downloadSource, provenance.sourceName, provenance.subPathOverride, targetLocation ?? ''])
     const existing = downloadJobs.get(key)
     if (existing) {
         // A joiner's cancellation ends only its wait. The creator still owns the actual transfer.
@@ -3583,7 +3633,7 @@ export const downloadAndCache = (...args: Parameters<typeof downloadAndCacheImpl
     let releaseWrite: () => void
     try { releaseWrite = beginCloudBackup() } catch (error) { return Promise.reject(error) }
     const protectedFiles = new Map<string, () => void>()
-    const cleanupLocation = getUserCacheLocation(username)
+    const cleanupLocation = targetLocation || getUserCacheLocation(username)
     const job = cacheWriteScope.run(protectedFiles, async () => {
         const releaseSlot = await downloadSemaphore.acquire(signal)
         try {
@@ -3763,7 +3813,9 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
     if (isOnlyDownload) {
         await enrichSongMetadataForDownload(songInfo)
     }
-    const dir = provenance.customTargetDir || ensureDir(username, isOnlyDownload)
+    const targetLocation = provenance.location
+    const isCustomTarget = !!provenance.customTargetDir
+    const dir = provenance.customTargetDir || ensureDir(username, isOnlyDownload, targetLocation)
     const resolveTargetSubPath = (
         q?: string,
         inspection?: { bitrate?: number; sampleRate?: number; bitDepth?: number; extension?: string; audioContainer?: string },
@@ -3783,16 +3835,63 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
     const downloadSource = detectDownloadSource(url, provenance.downloadSource || songInfo.downloadSource || songInfo.source)
     const sourceName = provenance.sourceName || songInfo.sourceName
 
-    const result = checkCache({ ...songInfo, quality, exactQuality: true, includeCustom: false }, username, false)
+    const result = checkCache({ ...songInfo, quality, exactQuality: true, includeCustom: false }, username, false, targetLocation)
     if (result.path) protectCachePath(result.path)
     if (result.exists && !result.isCollision) {
         const targetFolder: 'cache' | 'music' = isOnlyDownload ? 'music' : 'cache'
+        if (isCustomTarget && result.path) {
+            const requestedOrCachedQuality = quality || result.quality || 'unknown'
+            const inspection = inspectAudioFile(result.path, requestedOrCachedQuality)
+            const actualQuality = inspection.quality || requestedOrCachedQuality
+            const sourceExt = path.extname(result.filename || result.path) || '.mp3'
+            const ext = inspection.extension || sourceExt
+            const targetSubPath = resolveTargetSubPath(actualQuality, inspection)
+            const finalBaseName = getFileName(songInfo, actualQuality, isOnlyDownload, username, undefined, { subPath: targetSubPath, inspection })
+            const relativeFilename = targetSubPath ? `${targetSubPath}/${finalBaseName}${ext}` : `${finalBaseName}${ext}`
+            const finalPath = resolveContainedPath(dir, relativeFilename)
+            fs.mkdirSync(path.dirname(finalPath), { recursive: true })
+            protectCachePath(finalPath)
+            if (!fs.existsSync(finalPath)) {
+                fs.copyFileSync(result.path, finalPath)
+            }
+
+            let lyricFilename: string | undefined
+            const sourceLyricPath = result.path.substring(0, result.path.length - sourceExt.length) + '.lrc'
+            const relativeLyricFilename = targetSubPath ? `${targetSubPath}/${finalBaseName}.lrc` : `${finalBaseName}.lrc`
+            const targetLyricPath = resolveContainedPath(dir, relativeLyricFilename)
+            if (shouldCacheLyric && fs.existsSync(sourceLyricPath)) {
+                fs.mkdirSync(path.dirname(targetLyricPath), { recursive: true })
+                if (!fs.existsSync(targetLyricPath)) {
+                    fs.copyFileSync(sourceLyricPath, targetLyricPath)
+                }
+                lyricFilename = relativeLyricFilename
+            }
+
+            await ensureCachedLyrics(songInfo, actualQuality, username, isOnlyDownload, finalPath, 'music', shouldCacheLyric, shouldEmbedLyric, undefined, false, targetLocation, true)
+            if (!lyricFilename && shouldCacheLyric && fs.existsSync(targetLyricPath)) {
+                lyricFilename = relativeLyricFilename
+            }
+
+            try {
+                provenance.onComplete?.({
+                    filename: relativeFilename,
+                    subPath: targetSubPath,
+                    lyricFilename,
+                    fullPath: finalPath,
+                })
+            } catch (e) {
+                console.warn('[fileCache] download onComplete callback error:', e)
+            }
+            cacheProgress.set(songKey, { progress: 100, status: 'exists' })
+            expireProgress(songKey)
+            return Promise.resolve()
+        }
         if (result.folder === targetFolder && result.path) {
-            alignOrphanLyric(username, normalizeSongId(songInfo), quality || result.quality, targetFolder)
-            await ensureCachedLyrics(songInfo, quality || result.quality, username, isOnlyDownload, result.path, targetFolder, shouldCacheLyric, shouldEmbedLyric)
+            alignOrphanLyric(username, normalizeSongId(songInfo), quality || result.quality, targetFolder, targetLocation)
+            await ensureCachedLyrics(songInfo, quality || result.quality, username, isOnlyDownload, result.path, targetFolder, shouldCacheLyric, shouldEmbedLyric, undefined, false, targetLocation, false)
             console.log(`[文件缓存] 歌曲已存在于 ${targetFolder}，跳过下载: ${result.filename}`)
             const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-            const existingItem = result.filename ? getIndexItemByFilename(result.filename, normalizedUsername) : undefined
+            const existingItem = result.filename ? getIndexItemByFilename(result.filename, normalizedUsername, targetLocation) : undefined
             try {
                 provenance.onComplete?.({
                     filename: result.filename || path.basename(result.path),
@@ -3897,12 +3996,12 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                 metadataWritable,
                 metadataError: metadataWritable ? undefined : getMetadataUnsupportedMessage(audioContainer),
                 nativeIds: cachedItem?.nativeIds || extractNativeIds(songInfo)
-            }, 'music')
+            }, 'music', targetLocation)
 
-            await ensureCachedLyrics(songInfo, actualQuality, username, true, finalPath, 'music', shouldCacheLyric, shouldEmbedLyric)
-            alignOrphanLyric(username, id, actualQuality, 'music')
+            await ensureCachedLyrics(songInfo, actualQuality, username, true, finalPath, 'music', shouldCacheLyric, shouldEmbedLyric, undefined, false, targetLocation, false)
+            alignOrphanLyric(username, id, actualQuality, 'music', targetLocation)
 
-            const promotedItem = indexManager.get(normalizedUsername, id, 'music', actualQuality)
+            const promotedItem = indexManager.get(normalizedUsername, id, 'music', actualQuality, false, targetLocation)
             const finalLyricFilename = promotedItem?.lyricFilename || lyricFilename
 
             // 音频/歌词/封面都已迁到下载目录，删除缓存副本，避免双份占盘且播放继续命中缓存
@@ -4277,7 +4376,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                             sampleRate: inspection.sampleRate,
                             bitDepth: inspection.bitDepth,
                             nativeIds: extractNativeIds(songInfo)
-                        }, folderType)
+                        }, folderType, targetLocation)
                     }
 
                     let tagger: any
@@ -4339,7 +4438,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                                 ? '歌词标签写入后校验失败，已保留外置歌词文件'
                                 : undefined))
                         : undefined
-                    const taggedItem = indexManager.get(normalizedUsername, id, folderType, actualQuality)
+                    const taggedItem = isCustomTarget ? undefined : indexManager.get(normalizedUsername, id, folderType, actualQuality, false, targetLocation)
                     if (taggedItem) {
                         taggedItem.coverType = hasEmbeddedCover
                             ? 'embedded'
@@ -4361,7 +4460,7 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         taggedItem.coverCheckedSize = taggedStats.size
                         taggedItem.mtime = taggedStats.mtimeMs
                         taggedItem.size = taggedStats.size
-                        indexManager.save(normalizedUsername, folderType)
+                        indexManager.save(normalizedUsername, folderType, targetLocation)
                     }
 
                     await ensureCachedLyrics(
@@ -4375,11 +4474,15 @@ const downloadAndCacheImpl = async (songInfo: any, url: string, quality?: string
                         shouldEmbedLyric,
                         prefetchedLyricText,
                         attemptedEmbedLyric,
+                        targetLocation,
+                        isCustomTarget,
                     )
-                    alignOrphanLyric(username, id, actualQuality, folderType)
+                    if (!isCustomTarget) {
+                        alignOrphanLyric(username, id, actualQuality, folderType, targetLocation)
+                    }
 
                     const completedItem = !provenance.customTargetDir
-                        ? indexManager.get(normalizedUsername, id, folderType, actualQuality)
+                        ? indexManager.get(normalizedUsername, id, folderType, actualQuality, false, targetLocation)
                         : undefined
                     try {
                         provenance.onComplete?.({
@@ -4724,9 +4827,10 @@ export const stopUserTasks = (username: string, songKey?: string) => {
 }
 
 // [新增] 根据文件名从索引中查找对应条目（跨 cache/music 两个目录及双根目录）
-export const getIndexItemByFilename = (filename: string, username: string) => {
+export const getIndexItemByFilename = (filename: string, username: string, onlyLocation?: string) => {
     const normalizedUsername = (username && username !== '_open' && username !== 'default') ? username : '_open'
-    for (const loc of getCacheLocations(normalizedUsername)) {
+    const locations = onlyLocation ? [onlyLocation] : getCacheLocations(normalizedUsername)
+    for (const loc of locations) {
         for (const folder of ['cache', 'music'] as const) {
             const items = indexManager.getAll(normalizedUsername, folder, loc, false)
             const found = items.find((i: any) => i.filename === filename)

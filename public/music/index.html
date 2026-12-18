@@ -9038,6 +9038,123 @@
                         </div>
                     </div>
 
+                    <!-- 下载解析与换源策略（默认遵循自动容灾，可展开自定义） -->
+                    <div class="mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
+                        <button type="button" onclick="window.SyncDownloadPanel.togglePolicyPanel()"
+                            class="w-full flex items-center justify-between gap-3 text-left group cursor-pointer">
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <i class="fas fa-route text-emerald-500 text-xs"></i>
+                                    <span class="text-xs font-bold text-gray-800 dark:text-gray-100">解析与换源规则</span>
+                                    <span id="sd-policy-summary-badge"
+                                        class="px-1.5 py-0.5 text-[10px] font-medium rounded-md bg-gray-100 dark:bg-gray-700/80 text-gray-600 dark:text-gray-300">
+                                        默认 · 允许自动换源与降级
+                                    </span>
+                                </div>
+                                <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">
+                                    默认自动容灾（与原行为一致）；展开可限制仅原平台、严格音质或指定回退平台顺序
+                                </p>
+                            </div>
+                            <i id="sd-policy-chevron"
+                                class="fas fa-chevron-down text-[11px] text-gray-400 group-hover:text-emerald-500 transition-transform duration-200 shrink-0"></i>
+                        </button>
+
+                        <div id="sd-policy-panel"
+                            class="hidden mt-2.5 p-3 rounded-xl bg-gray-50/90 dark:bg-gray-800/60 border border-gray-200/70 dark:border-gray-700/60 space-y-3">
+                            <!-- 换源模式 -->
+                            <div class="flex items-center justify-between gap-3">
+                                <div class="min-w-0 flex-1">
+                                    <div class="text-[11px] font-bold text-gray-800 dark:text-gray-100">跨平台换源策略</div>
+                                    <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">原平台无法解析或音质不足时是否允许切换到其他平台</p>
+                                </div>
+                                <select id="sd-source-fallback-mode"
+                                    onchange="window.SyncDownloadPanel.onSourceFallbackModeChange(this.value)"
+                                    class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer shrink-0">
+                                    <option value="auto">自动跨平台换源（默认）</option>
+                                    <option value="original_only">仅原平台（禁止换源）</option>
+                                    <option value="preferred_order">仅限指定平台按序回退</option>
+                                </select>
+                            </div>
+
+                            <!-- 指定回退平台顺序（仅 preferred_order 时显示） -->
+                            <div id="sd-preferred-sources-wrap" class="hidden pt-2.5 border-t border-gray-200/60 dark:border-gray-700/50">
+                                <div class="flex items-center justify-between gap-2 mb-1.5">
+                                    <span class="text-[11px] font-bold text-gray-800 dark:text-gray-100">回退平台与优先顺序</span>
+                                    <span class="text-[10px] text-gray-400">点击启用/停用，箭头调整顺序</span>
+                                </div>
+                                <div id="sd-preferred-sources-list" class="flex flex-wrap gap-1.5"></div>
+                            </div>
+
+                            <!-- 音质降级开关 -->
+                            <div class="flex items-center justify-between gap-3 pt-2.5 border-t border-gray-200/60 dark:border-gray-700/50">
+                                <div class="min-w-0 flex-1">
+                                    <div class="text-[11px] font-bold text-gray-800 dark:text-gray-100">允许音质自动降级</div>
+                                    <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">关闭后为严格目标音质，不满足时跳过并记录为失败</p>
+                                </div>
+                                <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input type="checkbox" id="sd-quality-fallback-switch" class="sr-only peer"
+                                        onchange="window.SyncDownloadPanel.onQualityFallbackChange(this.checked)">
+                                    <div
+                                        class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
+                                    </div>
+                                </label>
+                            </div>
+
+                            <!-- 回退优先级（仅在同时允许换源与降级时显示） -->
+                            <div id="sd-fallback-priority-wrap" class="flex items-center justify-between gap-3 pt-2.5 border-t border-gray-200/60 dark:border-gray-700/50">
+                                <div class="min-w-0 flex-1">
+                                    <div class="text-[11px] font-bold text-gray-800 dark:text-gray-100">换源与降级优先级</div>
+                                    <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">原平台无目标音质时，优先跨平台保音质还是同平台降音质</p>
+                                </div>
+                                <select id="sd-fallback-priority-select"
+                                    onchange="window.SyncDownloadPanel.onFallbackPriorityChange(this.value)"
+                                    class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer shrink-0">
+                                    <option value="quality_first">跨平台保音质优先（默认）</option>
+                                    <option value="source_first">同平台降音质优先</option>
+                                </select>
+                            </div>
+
+                            <!-- 换源防错配校验（仅允许跨平台换源时显示） -->
+                            <div id="sd-strict-match-wrap" class="flex items-center justify-between gap-3 pt-2.5 border-t border-gray-200/60 dark:border-gray-700/50">
+                                <div class="min-w-0 flex-1">
+                                    <div class="text-[11px] font-bold text-gray-800 dark:text-gray-100">换源防错配校验</div>
+                                    <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">开启后要求歌名精确一致、过滤 Live/DJ/翻唱混杂，且时长差 ≤ 4 秒</p>
+                                </div>
+                                <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input type="checkbox" id="sd-strict-match-switch" class="sr-only peer"
+                                        onchange="window.SyncDownloadPanel.onStrictMatchChange(this.checked)">
+                                    <div
+                                        class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-0.5 after:left-[3px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-emerald-500 shadow-inner">
+                                    </div>
+                                </label>
+                            </div>
+
+                            <!-- 单曲下载请求间隔 -->
+                            <div class="flex items-center justify-between gap-3 pt-2.5 border-t border-gray-200/60 dark:border-gray-700/50">
+                                <div class="min-w-0 flex-1">
+                                    <div class="text-[11px] font-bold text-gray-800 dark:text-gray-100">单曲下载节奏间隔</div>
+                                    <p class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">批量同步大歌单时可适当增加请求间隔，降低音源风控或 429 限流概率</p>
+                                </div>
+                                <select id="sd-request-delay-select"
+                                    onchange="window.SyncDownloadPanel.onRequestDelayChange(this.value)"
+                                    class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg bg-white dark:bg-gray-700/80 text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer shrink-0">
+                                    <option value="0">无间隔（默认）</option>
+                                    <option value="500">0.5 秒 / 首</option>
+                                    <option value="1000">1 秒 / 首</option>
+                                    <option value="2000">2 秒 / 首</option>
+                                </select>
+                            </div>
+
+                            <!-- 恢复默认 -->
+                            <div id="sd-policy-reset-wrap" class="hidden pt-1 flex justify-end">
+                                <button type="button" onclick="window.SyncDownloadPanel.resetResolvePolicy()"
+                                    class="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer">
+                                    <i class="fas fa-undo mr-1"></i>恢复默认规则
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- 本地已有歌曲直接跳过开关 -->
                     <div
                         class="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-gray-200/50 dark:border-gray-700/40">
