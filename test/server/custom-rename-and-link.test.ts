@@ -184,6 +184,83 @@ test('Issue #599: batchRenameCacheFiles reconciles custom_index.json and preserv
   assert.equal(afterScan!.source, 'wy')
 })
 
+test('Issue #599 edge case: reconcileCustomIndexOnMove handles parent customDir, subdir move, legacy key, and filename-only events', async () => {
+  const fileCache = await import('../../src/server/music/fileCache')
+  const customMusicManager = await import('../../src/server/music/customMusicManager')
+
+  const parentUser = 'parentcustomuser'
+  const childUser = 'childmusicuser'
+  const childDir = fileCache.getCacheDir(childUser, true, fileCache.CACHE_ROOTS.DATA)
+  const parentCustomDir = path.dirname(childDir) // parent directory containing childUser/
+
+  ;(globalThis as any).lx.config.users.push({
+    name: parentUser,
+    enableCustomMusicDir: true,
+    allowWriteCustomMusicDir: true,
+    allowOperateCustomMusicDir: true,
+    customMusicDir: parentCustomDir,
+  })
+
+  const oldSubFile = path.join(childDir, 'raw_song.mp3')
+  const newSubDir = path.join(childDir, '周杰伦', '叶惠美')
+  fs.mkdirSync(newSubDir, { recursive: true })
+  const newSubFile = path.join(newSubDir, '晴天.mp3')
+  const newSubLrc = path.join(newSubDir, '晴天.lrc')
+  fs.writeFileSync(newSubFile, Buffer.from('moved-audio-bytes'))
+  fs.writeFileSync(newSubLrc, '[00:00.00]晴天\n', 'utf8')
+
+  const oldCustomRel = `${childUser}/raw_song.mp3`
+  const newCustomRel = `${childUser}/周杰伦/叶惠美/晴天.mp3`
+  const newCustomLrcRel = `${childUser}/周杰伦/叶惠美/晴天.lrc`
+
+  // Seed legacy key (key !== filename) in parent user's custom_index.json
+  customMusicManager.customIndexManager.set(parentUser, 'tx_777_320k', {
+    id: 'tx_777',
+    songmid: '777',
+    name: '晴天',
+    singer: '周杰伦',
+    album: '叶惠美',
+    source: 'tx',
+    quality: '320k',
+    filename: oldCustomRel,
+    subPath: childUser,
+    folder: 'custom',
+    mtime: 1000,
+    size: 10,
+    hasCover: false,
+    hasLyric: false,
+    ext: 'mp3',
+  })
+  customMusicManager.customIndexManager.save(parentUser)
+
+  // Emit filename-only mutation event (no oldLocalPath/newLocalPath)
+  const migrated = customMusicManager.reconcileCustomIndexOnMove({
+    kind: 'moved',
+    username: childUser,
+    folder: 'music',
+    dir: childDir,
+    source: 'categorizeFiles',
+    items: [{
+      oldFilename: 'raw_song.mp3',
+      newFilename: '周杰伦/叶惠美/晴天.mp3',
+      oldSubPath: '',
+      newSubPath: '周杰伦/叶惠美',
+    }],
+  })
+
+  assert.equal(migrated, 1)
+  const idx = customMusicManager.customIndexManager.load(parentUser)
+  assert.equal(idx.get('tx_777_320k'), undefined, 'legacy key should be removed')
+  const entry = idx.get(newCustomRel)
+  assert.ok(entry, 'entry should be migrated to new custom relative path')
+  assert.equal(entry!.source, 'tx')
+  assert.equal(entry!.id, 'tx_777')
+  assert.equal(entry!.subPath, `${childUser}/周杰伦/叶惠美`)
+  assert.equal(entry!.hasLyric, true)
+  assert.equal(entry!.lyricFilename, newCustomLrcRel)
+  assert.equal(entry!.size, fs.statSync(newSubFile).size)
+})
+
 test.after(() => {
   process.chdir(origCwd)
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }) } catch { }

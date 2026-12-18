@@ -8619,6 +8619,24 @@
                 </div>
             </div>
 
+            <!-- Results Status & Sort Bar -->
+            <div id="manual-index-status-bar"
+                class="hidden px-5 py-2 border-b t-border-main shrink-0 flex items-center justify-between gap-2 text-[11px] bg-gray-50/40 dark:bg-white/[0.015]">
+                <div id="manual-index-status-info" class="flex items-center gap-2 min-w-0 truncate t-text-muted"></div>
+                <div class="flex items-center gap-1 shrink-0" role="group" aria-label="结果排序方式">
+                    <button type="button" id="manual-sort-duration-btn"
+                        onclick="LocalMusicManager.setManualSortMode('duration')"
+                        class="px-2 py-0.5 rounded-lg border text-[11px] font-medium transition-all cursor-pointer">
+                        时长优先
+                    </button>
+                    <button type="button" id="manual-sort-original-btn"
+                        onclick="LocalMusicManager.setManualSortMode('original')"
+                        class="px-2 py-0.5 rounded-lg border text-[11px] font-medium transition-all cursor-pointer">
+                        平台原序
+                    </button>
+                </div>
+            </div>
+
             <!-- Results -->
             <div id="manual-index-results" class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-2.5">
                 <div class="flex flex-col items-center justify-center h-full opacity-40 py-10">
