@@ -1182,11 +1182,41 @@ const getSongDurationSeconds = (value: unknown) => {
   return 0
 }
 
-const getSongMatchScore = (candidate: any, target: any) => {
+const VERSION_CONFLICT_PATTERNS: Array<{ tag: string; regex: RegExp }> = [
+  { tag: 'live', regex: /\b(?:live|现场|演唱会|concert|unplugged)\b/i },
+  { tag: 'dj', regex: /\b(?:dj|remix|mix|电音|串烧|慢摇|mashup)\b/i },
+  { tag: 'instrumental', regex: /(?:伴奏|纯音乐|卡拉ok|\b(?:instrumental|karaoke|off\s*vocal)\b)/i },
+  { tag: 'cover', regex: /(?:翻唱|\b(?:cover|tribute)\b)/i },
+  { tag: 'speed', regex: /\b(?:sped\s*up|nightcore|slowed|reverb)\b/i },
+]
+
+const extractVersionTags = (name: unknown): Set<string> => {
+  const text = String(name || '')
+  const tags = new Set<string>()
+  for (const { tag, regex } of VERSION_CONFLICT_PATTERNS) {
+    if (regex.test(text)) tags.add(tag)
+  }
+  return tags
+}
+
+const hasVersionTagMismatch = (candidateName: unknown, targetName: unknown): boolean => {
+  const cTags = extractVersionTags(candidateName)
+  const tTags = extractVersionTags(targetName)
+  for (const t of cTags) if (!tTags.has(t)) return true
+  for (const t of tTags) if (!cTags.has(t)) return true
+  return false
+}
+
+const getSongMatchScore = (candidate: any, target: any, strictMatch = false) => {
   const candidateName = normalizeSongNameText(candidate?.name)
   const targetName = normalizeSongNameText(target?.name)
   if (!candidateName || !targetName) return -1
-  if (!candidateName.includes(targetName) && !targetName.includes(candidateName)) return -1
+  if (strictMatch) {
+    if (candidateName !== targetName) return -1
+    if (hasVersionTagMismatch(candidate?.name, target?.name)) return -1
+  } else {
+    if (!candidateName.includes(targetName) && !targetName.includes(candidateName)) return -1
+  }
   if (!isSingerMatch(candidate?.singer, target?.singer)) return -1
 
   const candidateDuration = getSongDurationSeconds(candidate?.interval)
@@ -1194,7 +1224,8 @@ const getSongMatchScore = (candidate: any, target: any) => {
   let durationScore = 0
   if (candidateDuration > 0 && targetDuration > 0) {
     const durationDiff = Math.abs(candidateDuration - targetDuration)
-    if (durationDiff > 8) return -1
+    const maxDiff = strictMatch ? 4 : 8
+    if (durationDiff > maxDiff) return -1
     durationScore = 8 - durationDiff
   }
 
@@ -1205,7 +1236,7 @@ const getSongMatchScore = (candidate: any, target: any) => {
   return nameScore + durationScore + albumScore
 }
 
-const findServerSourceMatches = async (songInfo: any, username: string) => {
+const findServerSourceMatches = async (songInfo: any, username: string, strictMatch = false) => {
   if (!songInfo?.name || !songInfo?.singer) return []
 
   const cacheKey = [
@@ -1214,6 +1245,7 @@ const findServerSourceMatches = async (songInfo: any, username: string) => {
     normalizeSongMatchText(songInfo.name),
     normalizeSongMatchText(songInfo.singer),
     getSongDurationSeconds(songInfo.interval),
+    strictMatch ? 'strict' : 'normal',
   ].join(':')
   const now = Date.now()
   const cached = sourceMatchCache.get(cacheKey)
@@ -1237,7 +1269,7 @@ const findServerSourceMatches = async (songInfo: any, username: string) => {
       return []
     }
   })).then(resultGroups => resultGroups.flat()
-    .map(candidate => ({ candidate, score: getSongMatchScore(candidate, songInfo) }))
+    .map(candidate => ({ candidate, score: getSongMatchScore(candidate, songInfo, strictMatch) }))
     .filter(item => item.score >= 0)
     .sort((a, b) => b.score - a.score)
     .map(item => item.candidate))
@@ -1265,12 +1297,31 @@ interface ServerSongResolveResult {
   sourceName?: string
 }
 
+export interface ServerSongResolvePolicy {
+  allowQualityFallback?: boolean
+  sourceFallbackMode?: 'auto' | 'original_only' | 'preferred_order'
+  preferredFallbackSources?: string[]
+  fallbackPriority?: 'quality_first' | 'source_first'
+  strictMatch?: boolean
+}
+
 const resolveServerSong = async (
   rawSongInfo: any,
   requestedQuality: string,
   username: string,
-  allowQualityFallback: boolean,
+  allowQualityFallbackOrPolicy: boolean | ServerSongResolvePolicy,
 ): Promise<ServerSongResolveResult> => {
+  const policy: ServerSongResolvePolicy = typeof allowQualityFallbackOrPolicy === 'boolean'
+    ? { allowQualityFallback: allowQualityFallbackOrPolicy }
+    : (allowQualityFallbackOrPolicy || {})
+  const allowQualityFallback = policy.allowQualityFallback !== false
+  const sourceFallbackMode = policy.sourceFallbackMode || 'auto'
+  const fallbackPriority = policy.fallbackPriority || 'quality_first'
+  const strictMatch = policy.strictMatch === true
+  const preferredOrder = Array.isArray(policy.preferredFallbackSources)
+    ? policy.preferredFallbackSources.map(s => String(s || '').trim()).filter(Boolean)
+    : []
+
   const originalSong = normalizeSongInfo({ ...rawSongInfo })
   if (!originalSong?.source) throw new Error('Missing song source')
 
@@ -1331,18 +1382,45 @@ const resolveServerSong = async (
   const originalResult = await tryCandidates(requestedQuality, [originalSong])
   if (originalResult) return originalResult
 
+  // 1) 同平台降音质优先（或禁止跨平台换源时）：先尝试原平台的降级音质
+  if (allowQualityFallback && (sourceFallbackMode === 'original_only' || fallbackPriority === 'source_first')) {
+    for (const quality of qualities.slice(1)) {
+      const sameSourceFallback = await tryCandidates(quality, [originalSong])
+      if (sameSourceFallback) return sameSourceFallback
+    }
+  }
+
+  if (sourceFallbackMode === 'original_only') {
+    if (downgradedFallback) return downgradedFallback
+    const strictSuffix = allowQualityFallback ? '' : `（严格目标音质 ${requestedQuality}，已禁止降级）`
+    throw new Error(`已限制仅原平台(${originalSong.source})下载${strictSuffix}：${errors.join('; ') || '无可用音源'}`)
+  }
+
   alternativeDeadline = Date.now() + 8000
   let matches: any[] = []
   try {
-    matches = await withinBudget(() => findServerSourceMatches(originalSong, username))
+    matches = await withinBudget(() => findServerSourceMatches(originalSong, username, strictMatch))
   } catch (err: any) {
     errors.push(err?.message || 'Alternative source search failed')
   }
+
+  if (sourceFallbackMode === 'preferred_order') {
+    if (preferredOrder.length === 0) {
+      matches = []
+    } else {
+      const rankMap = new Map(preferredOrder.map((src, idx) => [src, idx]))
+      matches = matches
+        .filter(m => rankMap.has(String(m?.source || '')))
+        .sort((a, b) => (rankMap.get(String(a?.source || '')) ?? 999) - (rankMap.get(String(b?.source || '')) ?? 999))
+    }
+  }
+
   const switchedResult = await tryCandidates(requestedQuality, matches)
   if (switchedResult) return switchedResult
 
   for (const quality of qualities.slice(1)) {
-    const fallbackResult = await tryCandidates(quality, [originalSong, ...matches])
+    const candidates = fallbackPriority === 'source_first' ? matches : [originalSong, ...matches]
+    const fallbackResult = await tryCandidates(quality, candidates)
     if (fallbackResult) return fallbackResult
   }
 
@@ -3290,6 +3368,12 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
                 embedLyric: syncData.embedLyric !== false,       // 默认 true
                 applyDirTemplate: syncData.applyDirTemplate === true, // 默认 false
                 skipExisting: syncData.skipExisting === true, // 默认 false
+                allowQualityFallback: syncData.allowQualityFallback !== false, // 默认 true
+                sourceFallbackMode: syncData.sourceFallbackMode || 'auto', // 默认 'auto'
+                preferredFallbackSources: Array.isArray(syncData.preferredFallbackSources) ? syncData.preferredFallbackSources : ['tx', 'wy', 'kg', 'kw', 'mg'],
+                fallbackPriority: syncData.fallbackPriority || 'quality_first', // 默认 'quality_first'
+                strictMatch: syncData.strictMatch === true, // 默认 false
+                requestDelayMs: typeof syncData.requestDelayMs === 'number' ? syncData.requestDelayMs : 0, // 默认 0
                 lastSyncTime: syncData.lastSyncTime,
                 lastSyncResult: syncData.lastSyncResult,
               },
@@ -3336,6 +3420,25 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             if (typeof payload.embedLyric === 'boolean') syncData.embedLyric = payload.embedLyric
             if (typeof payload.applyDirTemplate === 'boolean') syncData.applyDirTemplate = payload.applyDirTemplate
             if (typeof payload.skipExisting === 'boolean') syncData.skipExisting = payload.skipExisting
+            if (typeof payload.allowQualityFallback === 'boolean') syncData.allowQualityFallback = payload.allowQualityFallback
+            if (typeof payload.sourceFallbackMode === 'string' && ['auto', 'original_only', 'preferred_order'].includes(payload.sourceFallbackMode)) {
+              syncData.sourceFallbackMode = payload.sourceFallbackMode
+            }
+            if (Array.isArray(payload.preferredFallbackSources)) {
+              const allowedSources = new Set(['kw', 'kg', 'tx', 'wy', 'mg'])
+              syncData.preferredFallbackSources = Array.from(new Set(
+                payload.preferredFallbackSources
+                  .map((s: any) => String(s || '').trim())
+                  .filter((s: string) => allowedSources.has(s))
+              ))
+            }
+            if (typeof payload.fallbackPriority === 'string' && ['quality_first', 'source_first'].includes(payload.fallbackPriority)) {
+              syncData.fallbackPriority = payload.fallbackPriority
+            }
+            if (typeof payload.strictMatch === 'boolean') syncData.strictMatch = payload.strictMatch
+            if (typeof payload.requestDelayMs === 'number' && [0, 500, 1000, 2000].includes(payload.requestDelayMs)) {
+              syncData.requestDelayMs = payload.requestDelayMs
+            }
             if (payload.playlists && typeof payload.playlists === 'object') {
               for (const [id, cfg] of Object.entries(payload.playlists) as any) {
                 if (!syncData.playlists[id]) {
@@ -3348,6 +3451,51 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.writeHead(200, { 'Content-Type': 'application/json' })
             res.end(JSON.stringify({ success: true }))
           } catch (e: any) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ success: false, message: e.message })) }
+        })
+        return
+      }
+
+      // POST /api/user/sync-download/retry-song  单曲允许换源重试
+      if (pathname === '/api/user/sync-download/retry-song' && req.method === 'POST') {
+        const reqUsername = req.headers['x-user-name'] as string
+        const isPublic = !reqUsername || reqUsername === 'default' || reqUsername === '_open'
+        let username: string | null = null
+        if (isPublic) {
+          if (global.lx.config['user.enablePublicRestriction']) {
+            const auth = req.headers['x-frontend-auth']
+            if (auth !== global.lx.config['admin.password']) {
+              res.writeHead(403, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: '权限不足：公共用户受限模式下需要管理员权限' }))
+              return
+            }
+          }
+          username = '_open'
+        } else {
+          username = verifyUserAuth(req)
+        }
+        if (!username) {
+          res.writeHead(401, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: false, message: 'Unauthorized' }))
+          return
+        }
+        void readBody(req).then(async body => {
+          try {
+            const payload = body ? JSON.parse(body) : {}
+            const playlistId = String(payload.playlistId || '').trim()
+            const songId = String(payload.songId || '').trim()
+            if (!playlistId || !songId) {
+              res.writeHead(400, { 'Content-Type': 'application/json' })
+              res.end(JSON.stringify({ success: false, message: '缺少 playlistId 或 songId' }))
+              return
+            }
+            const { retrySingleFailedSong } = await import('./task/syncDownloadTask.js')
+            const result = await retrySingleFailedSong(username!, playlistId, songId)
+            res.writeHead(result.success ? 200 : 400, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify(result))
+          } catch (e: any) {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ success: false, message: e?.message || '重试失败' }))
+          }
         })
         return
       }
@@ -12867,9 +13015,9 @@ export const startServer = async (port: number, ip: string) => {
   })
 
   // 注入同步下载引擎的 resolver（低耦合：由此处唯一注入）
-  setSongResolver(async (songInfo, quality, username) => {
+  setSongResolver(async (songInfo, quality, username, policy) => {
     const apiUsername = username === '_open' ? 'open' : username
-    const resolved = await resolveServerSong(normalizeSongInfo(songInfo), quality, apiUsername, true)
+    const resolved = await resolveServerSong(normalizeSongInfo(songInfo), quality, apiUsername, policy ?? true)
     return {
       url: resolved.url,
       quality: resolved.quality,
