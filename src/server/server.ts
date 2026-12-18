@@ -10492,6 +10492,7 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'player.path': global.lx.config['player.path'] ?? '/',
             'subsonic.enable': global.lx.config['subsonic.enable'] ?? true,
             'subsonic.path': global.lx.config['subsonic.path'] ?? '/rest',
+            'subsonic.radioSource': global.lx.config['subsonic.radioSource'] ?? 'shared',
             'subsonic.standalone': global.lx.config['subsonic.standalone'] ?? false,
             'subsonic.port': global.lx.config['subsonic.port'] ?? 0,
             'subsonic.enableDebug': global.lx.config['subsonic.enableDebug'] ?? false,
@@ -10866,6 +10867,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (newConfig['subsonic.enable'] !== undefined) global.lx.config['subsonic.enable'] = newConfig['subsonic.enable']
               if (newConfig['subsonic.path'] !== undefined) {
                 global.lx.config['subsonic.path'] = newConfig['subsonic.path'].replace(/\/+$/, '') || '/rest'
+              }
+              if (newConfig['subsonic.radioSource'] !== undefined) {
+                const rs = String(newConfig['subsonic.radioSource']).trim().toLowerCase()
+                if (['shared', 'user', 'both'].includes(rs)) global.lx.config['subsonic.radioSource'] = rs as 'shared' | 'user' | 'both'
               }
               if (newConfig['subsonic.standalone'] !== undefined) global.lx.config['subsonic.standalone'] = !!newConfig['subsonic.standalone']
               if (newConfig['subsonic.port'] !== undefined) {
