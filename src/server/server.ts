@@ -12098,6 +12098,14 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               coverArt: typeof s.coverArt === 'string' ? s.coverArt.trim() : '',
             })
           }
+          // 按归一化后的 ID 查重，与实际写盘的 ID 保持一致（避免 "a" 与 " a " 同时写入）
+          const seenIds = new Set<string>()
+          for (const s of normalizedStations) {
+            if (seenIds.has(s.id)) {
+              res.writeHead(400); res.end(JSON.stringify({ error: `ID 重复: ${s.id}` })); return
+            }
+            seenIds.add(s.id)
+          }
           saveOfficialRadios({ version: parsed.version ?? 1, source: parsed.source, stations: normalizedStations })
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
           res.end(JSON.stringify({ success: true, count: normalizedStations.length }))

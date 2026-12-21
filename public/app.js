@@ -3897,6 +3897,8 @@ class App {
         const state = this._officialRadioState || (this._officialRadioState = {
             store: { version: 1, stations: [] },
             filter: '',
+            // 首次 GET 成功前禁止保存，避免加载失败时用占位空列表全量覆盖服务器已有电台
+            loaded: false,
         });
         const genId = () => 'radio_off_' + Math.random().toString(36).slice(2, 18);
         const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -3974,11 +3976,16 @@ class App {
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 state.store = await res.json();
                 if (!Array.isArray(state.store.stations)) state.store.stations = [];
+                state.loaded = true;
                 renderList();
-            } catch (err) { showStatus(false, '加载失败: ' + err.message); }
+            } catch (err) {
+                state.loaded = false;
+                showStatus(false, '加载失败: ' + err.message);
+            }
         };
 
         const save = async () => {
+            if (!state.loaded) return showStatus(false, '尚未成功加载服务器电台，请先点「重新加载」再保存');
             const stations = state.store.stations || [];
             const ids = new Set();
             for (const s of stations) {

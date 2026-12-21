@@ -28,8 +28,10 @@ const MAX_ENTRIES = 200
 interface CursorEntry {
   /** 下次应下发的歌曲下标 */
   cursor: number
-  /** 上次下发时间戳（毫秒） */
+  /** 上次下发时间戳（毫秒），仅用于重试窗口判断；跳过坏歌时置 0 以禁用重试 */
   servedAt: number
+  /** 最近一次使用时间（毫秒），用于 LRU 淘汰；与 servedAt 分开，避免跳过记录被优先淘汰 */
+  lastUsedAt: number
   /** 上次下发的歌曲标识（用于幂等重发时找回下标） */
   songmid: string
   /** 递增版本号：每次成功提交/跳过时 +1，用于拒绝过期请求回退游标 */
@@ -77,6 +79,7 @@ function load(username: string): CursorStore {
           entries[k] = {
             cursor: Math.max(0, Math.floor(e.cursor)),
             servedAt: Number(e.servedAt) || 0,
+            lastUsedAt: Number(e.lastUsedAt) || Number(e.servedAt) || 0,
             songmid: typeof e.songmid === 'string' ? e.songmid : '',
             seq: Math.max(0, Math.floor(Number(e.seq) || 0)),
           }
@@ -104,7 +107,7 @@ function schedulePersist(username: string): void {
       if (keys.length > MAX_ENTRIES) {
         // 淘汰最久未使用的条目
         keys
-          .sort((a, b) => (store[a]?.servedAt || 0) - (store[b]?.servedAt || 0))
+          .sort((a, b) => (store[a]?.lastUsedAt || 0) - (store[b]?.lastUsedAt || 0))
           .slice(0, keys.length - MAX_ENTRIES)
           .forEach((k) => delete store[k])
       }
@@ -183,6 +186,7 @@ export function commitServed(params: {
   store[key] = {
     cursor: ((index + 1) % total + total) % total,
     servedAt: params.now ?? Date.now(),
+    lastUsedAt: params.now ?? Date.now(),
     songmid,
     seq: (current?.seq ?? 0) + 1,
   }
@@ -216,6 +220,8 @@ export function commitSkipped(params: {
     cursor: nextIndex,
     // 清空 songmid/servedAt，确保下次请求是「新的一首」而不是被当成重试
     servedAt: 0,
+    // 但保留最近使用时间，避免这条跳过进度在 LRU 淘汰时被优先删除
+    lastUsedAt: params.now ?? Date.now(),
     songmid: '',
     seq: (current?.seq ?? 0) + 1,
   }

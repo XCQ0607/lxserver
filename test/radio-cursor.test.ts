@@ -118,14 +118,19 @@ test('连续多首失败后推进游标越过坏歌，下次不再卡在同一�
 test('过期请求的提交不能回退已被推进的游标', () => {
   withTempUserPath(() => {
     const t0 = 7_000_000
+    // 第 0 首：新请求成功提交，游标推进到 1
     const first = pickSequentialIndex({ ...base, now: t0 })
-    // 先在 t0 成功播了第 0 首，游标推进到 1
     commitServed({ ...base, index: first.index, total: songs.length, songmid: songs[first.index], expectedSeq: first.seq, now: t0 })
 
-    // 一个慢请求拿着旧 seq=0 回来提交第 0 首，应被拒绝
-    commitServed({ ...base, index: 0, total: songs.length, songmid: songs[0], expectedSeq: 0, now: t0 + 100 })
-    const next = pickSequentialIndex({ ...base, now: t0 + 60_000 })
-    assert.equal(next.index, 1, '游标不应被过期请求回退到第 0 首')
+    // 第 1 首：新请求成功提交，游标推进到 2
+    const second = pickSequentialIndex({ ...base, now: t0 + 60_000 })
+    assert.equal(second.index, 1)
+    commitServed({ ...base, index: second.index, total: songs.length, songmid: songs[second.index], expectedSeq: second.seq, now: t0 + 60_000 })
+
+    // 一个慢请求拿着旧 seq=0 回来提交第 0 首；若没有版本校验会把游标回退到 1
+    commitServed({ ...base, index: 0, total: songs.length, songmid: songs[0], expectedSeq: 0, now: t0 + 60_100 })
+    const next = pickSequentialIndex({ ...base, now: t0 + 120_000 })
+    assert.equal(next.index, 2, '游标不应被过期请求回退到第 1 首')
   })
 })
 
