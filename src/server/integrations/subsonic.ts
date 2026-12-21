@@ -27,7 +27,7 @@ import { subsonicLog } from '@/utils/log4js'
 import { fetchGenres, fetchPlaylistsByGenre, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
 import { listOfficialRadioStations } from '@/server/music/officialRadios'
-import { pickSequentialIndex, commitServed } from '@/server/music/radioCursor'
+import { pickSequentialIndex, commitServed, commitSkipped } from '@/server/music/radioCursor'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
 import { getCustomMusicDir, serveCustomFile, getCustomCover } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
@@ -6313,11 +6313,15 @@ class SubsonicHandler {
                                 continue
                             }
                             const songTitle = `${s.singer || s.artist || 'LX Music'} - ${s.name || s.songname || 'Radio'}`
-                            commitServed({ username, stationId: id, deviceId, index: idx, total: songs.length, songmid })
+                            commitServed({ username, stationId: id, deviceId, index: idx, total: songs.length, songmid, expectedSeq: picked.seq })
                             subsonicLog.debug(`[Subsonic] radio_pl_ ${id} -> #${idx + 1}/${songs.length} (${picked.retry ? 'retry' : 'next'}) ${songTitle}`)
                             return pipeIcyAudioStream(result.url, songTitle, stationName, req, res)
                         }
-                        if (lastErr) subsonicLog.warn(`[Subsonic] radio_pl_ ${id} 连续 ${maxTry} 首未取到可播放链接: ${lastErr}`)
+                        if (lastErr) {
+                            // 连续 maxTry 首都失败：推进游标越过这批坏歌，避免下次请求仍卡在同一批曲目上
+                            commitSkipped({ username, stationId: id, deviceId, index: picked.index, skipped: maxTry, total: songs.length, expectedSeq: picked.seq })
+                            subsonicLog.warn(`[Subsonic] radio_pl_ ${id} 连续 ${maxTry} 首未取到可播放链接，已跳过并推进游标: ${lastErr}`)
+                        }
                     }
                 } catch (err) {
                     subsonicLog.error(`[Subsonic] radio_pl_ ${id} error: ${(err as any)?.message || err}`)

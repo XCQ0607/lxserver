@@ -3920,7 +3920,7 @@ class App {
                 meta.innerHTML = `<span class="chip">分组 ${groups}</span><span class="chip">updated ${esc(state.store.updatedAt || '-')}</span>`;
             }
             if (!visible.length) {
-                listEl.innerHTML = '<div style="padding:30px;color:#888;text-align:center;">暂无共享电台。可点「添加」，或导入 CSV 全量载入电台列表。</div>';
+                listEl.innerHTML = '<div class="or-empty">暂无共享电台。可点「添加」，或导入 CSV 全量载入电台列表。</div>';
                 return;
             }
             listEl.innerHTML = `
@@ -3942,7 +3942,7 @@ class App {
                             <button class="btn-secondary btn-sm or-btn-up" title="上移">↑</button>
                             <button class="btn-secondary btn-sm or-btn-down" title="下移">↓</button>
                             <button class="btn-secondary btn-sm or-btn-test" title="在新窗口打开流地址">▶</button>
-                            <button class="btn-secondary btn-sm or-btn-del" title="删除" style="color:#e55;">✕</button>
+                            <button class="btn-secondary btn-sm or-btn-del" title="删除">✕</button>
                         </div>
                     </div>`;
                 }).join('')}`;
@@ -4255,211 +4255,6 @@ class App {
             if (!silent) showError('配置保存失败: ' + err.message);
             throw err;
         }
-    }
-
-
-    async loadOfficialRadiosConfig() {
-        const listEl = document.getElementById('or-list');
-        if (!listEl) return;
-
-        // 修复 401：lxserver 用 this.password（localStorage lx_auth），不是 this.adminPassword
-        const authHeader = () => ({ 'x-frontend-auth': this.password || '' });
-        const showStatus = (ok, text) => {
-            const s = document.getElementById('or-status');
-            if (!s) return;
-            s.textContent = text;
-            s.classList.remove('hidden', 'ok', 'err');
-            s.classList.add(ok ? 'ok' : 'err');
-            clearTimeout(this._radioStatusTimer);
-            this._radioStatusTimer = setTimeout(() => s.classList.add('hidden'), 2500);
-        };
-
-        const state = { store: null, filter: '' };
-
-        const genId = () => 'radio_offusr_' + Math.random().toString(36).slice(2, 18);
-
-        const renderList = () => {
-            const search = state.filter.trim().toLowerCase();
-            const stations = (state.store?.stations || []).filter(s =>
-                !search || s.name.toLowerCase().includes(search) || (s.group || '').toLowerCase().includes(search)
-            );
-            const countEl = document.getElementById('or-count');
-            if (countEl) countEl.textContent = `${stations.length} / ${state.store?.stations?.length || 0} 路`;
-            const meta = document.getElementById('or-meta');
-            if (meta && state.store) {
-                const groups = [...new Set((state.store.stations || []).map(s => s.group).filter(Boolean))].length;
-                meta.innerHTML = `<span class="chip">分组 ${groups}</span><span class="chip">updated ${state.store.updatedAt || '-'}</span>`;
-            }
-
-            if (stations.length === 0) {
-                listEl.innerHTML = `<div style="padding:30px;color:#888;text-align:center;">没有匹配的电台，点右上角「＋ 添加」或「批量导入」</div>`;
-                return;
-            }
-
-            const rows = stations.map((s, idx) => {
-                const realIdx = state.store.stations.indexOf(s);
-                return `
-                <div class="or-row" data-idx="${realIdx}">
-                    <div class="or-cell or-cell-name">
-                        <input type="text" class="or-input or-input-name" value="${(s.name || '').replace(/"/g, '&quot;')}" placeholder="电台名称">
-                    </div>
-                    <div class="or-cell or-cell-url">
-                        <input type="text" class="or-input or-input-url" value="${(s.streamUrl || '').replace(/"/g, '&quot;')}" placeholder="https://...playlist.m3u8">
-                    </div>
-                    <div class="or-cell or-cell-group">
-                        <input type="text" class="or-input or-input-group" value="${(s.group || '').replace(/"/g, '&quot;')}" placeholder="分组/省市">
-                    </div>
-                    <div class="or-cell or-cell-id">
-                        <input type="text" class="or-input or-input-id" value="${(s.id || '').replace(/"/g, '&quot;')}" placeholder="id" readonly>
-                    </div>
-                    <div class="or-cell or-cell-actions">
-                        <button class="btn-secondary btn-sm or-btn-up" title="上移">↑</button>
-                        <button class="btn-secondary btn-sm or-btn-down" title="下移">↓</button>
-                        <button class="btn-secondary btn-sm or-btn-test" title="测试播放">▶</button>
-                        <button class="btn-secondary btn-sm or-btn-del" title="删除" style="color:#e55;">✕</button>
-                    </div>
-                </div>`;
-            }).join('');
-            listEl.innerHTML = `
-                <div class="or-header">
-                    <div class="or-cell or-cell-name">名称</div>
-                    <div class="or-cell or-cell-url">流地址 (m3u8)</div>
-                    <div class="or-cell or-cell-group">分组</div>
-                    <div class="or-cell or-cell-id">ID</div>
-                    <div class="or-cell or-cell-actions">操作</div>
-                </div>${rows}
-            `;
-
-            // 绑定行内编辑事件
-            listEl.querySelectorAll('.or-row').forEach(row => {
-                const idx = parseInt(row.dataset.idx, 10);
-                const bindInput = (cls, field) => {
-                    row.querySelector(`.${cls}`)?.addEventListener('input', e => {
-                        state.store.stations[idx][field] = e.target.value;
-                    });
-                };
-                bindInput('or-input-name', 'name');
-                bindInput('or-input-url', 'streamUrl');
-                bindInput('or-input-group', 'group');
-
-                row.querySelector('.or-btn-del')?.addEventListener('click', () => {
-                    state.store.stations.splice(idx, 1);
-                    renderList();
-                });
-                row.querySelector('.or-btn-up')?.addEventListener('click', () => {
-                    if (idx > 0) {
-                        [state.store.stations[idx - 1], state.store.stations[idx]] = [state.store.stations[idx], state.store.stations[idx - 1]];
-                        renderList();
-                    }
-                });
-                row.querySelector('.or-btn-down')?.addEventListener('click', () => {
-                    if (idx < state.store.stations.length - 1) {
-                        [state.store.stations[idx + 1], state.store.stations[idx]] = [state.store.stations[idx], state.store.stations[idx + 1]];
-                        renderList();
-                    }
-                });
-                row.querySelector('.or-btn-test')?.addEventListener('click', () => {
-                    const url = state.store.stations[idx].streamUrl;
-                    if (!url) return showStatus(false, '没有流地址');
-                    window.open(url, '_blank');
-                });
-            });
-        };
-
-        const load = async () => {
-            try {
-                const res = await fetch('/api/admin/official-radios', { headers: authHeader() });
-                if (res.status === 401) { showStatus(false, '未授权，请先登录 Admin'); return; }
-                if (!res.ok) throw new Error(`${res.status}`);
-                state.store = await res.json();
-                renderList();
-                showStatus(true, '已加载');
-            } catch (err) {
-                showStatus(false, '加载失败: ' + err.message);
-            }
-        };
-
-        const save = async () => {
-            if (!state.store) return showStatus(false, '请先加载');
-            // 校验
-            for (const s of state.store.stations) {
-                if (!s.name || !s.streamUrl) return showStatus(false, '每路电台必须有 name 和 streamUrl');
-                if (!s.id) s.id = genId();
-            }
-            try {
-                const res = await fetch('/api/admin/official-radios', {
-                    method: 'PUT',
-                    headers: { ...authHeader(), 'Content-Type': 'application/json' },
-                    body: JSON.stringify(state.store),
-                });
-                if (res.status === 401) { showStatus(false, '未授权，请重新登录'); return; }
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(data.error || res.status);
-                showStatus(true, `已保存 ${data.count} 路`);
-                await load(); // 重新拉取拿 updatedAt
-            } catch (err) { showStatus(false, '保存失败: ' + err.message); }
-        };
-
-        const addStation = () => {
-            state.store.stations.push({
-                id: genId(), name: '新电台', streamUrl: '', group: '', homepageUrl: '', coverArt: '',
-            });
-            renderList();
-            // 自动聚焦最后一行的 url 输入
-            const rows = listEl.querySelectorAll('.or-row');
-            const last = rows[rows.length - 1];
-            last?.querySelector('.or-input-url')?.focus();
-        };
-
-        const doExport = () => {
-            if (!state.store) return showStatus(false, '请先加载');
-            const blob = new Blob([JSON.stringify(state.store, null, 2)], { type: 'application/json' });
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.download = `official-radios-${new Date().toISOString().slice(0, 10)}.json`;
-            a.click();
-            URL.revokeObjectURL(a.href);
-            showStatus(true, '已导出');
-        };
-
-        const doImport = () => {
-            const input = document.getElementById('or-file-input');
-            input.value = '';
-            input.onchange = () => {
-                const f = input.files[0];
-                if (!f) return;
-                const reader = new FileReader();
-                reader.onload = async () => {
-                    try {
-                        const parsed = JSON.parse(reader.result);
-                        if (!parsed || !Array.isArray(parsed.stations)) throw new Error('缺少 stations 数组');
-                        const confirmed = confirm(`将用导入的 ${parsed.stations.length} 路电台**覆盖**当前 ${state.store?.stations?.length || 0} 路，继续？`);
-                        if (!confirmed) return;
-                        state.store = { version: parsed.version ?? 1, source: parsed.source, stations: parsed.stations };
-                        renderList();
-                        showStatus(true, `已导入 ${parsed.stations.length} 路（未保存）`);
-                    } catch (err) { showStatus(false, '导入失败: ' + err.message); }
-                };
-                reader.readAsText(f);
-            };
-            input.click();
-        };
-
-        // 绑定（一次性）
-        if (!listEl.dataset.bound) {
-            listEl.dataset.bound = '1';
-            document.getElementById('or-btn-add')?.addEventListener('click', addStation);
-            document.getElementById('or-btn-save')?.addEventListener('click', save);
-            document.getElementById('or-btn-reload')?.addEventListener('click', load);
-            document.getElementById('or-btn-export')?.addEventListener('click', doExport);
-            document.getElementById('or-btn-import')?.addEventListener('click', doImport);
-            document.getElementById('or-search')?.addEventListener('input', e => {
-                state.filter = e.target.value;
-                renderList();
-            });
-        }
-
-        await load();
     }
 
 

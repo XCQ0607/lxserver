@@ -70,7 +70,10 @@ export function saveOfficialRadios(store: OfficialRadioStore): void {
   const dir = path.dirname(file)
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   store.updatedAt = new Date().toISOString().replace('T', ' ').slice(0, 19)
-  fs.writeFileSync(file, JSON.stringify(store, null, 2), 'utf-8')
+  // 原子写：先写临时文件再 rename，避免中途崩溃/并发读时读到半截 JSON
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf-8')
+  fs.renameSync(tmp, file)
   cache = null // 清缓存，下次 loadOfficialRadios 会重读
 }
 

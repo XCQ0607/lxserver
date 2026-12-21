@@ -7,7 +7,9 @@
  * 这里按 (用户, 电台, 设备) 三个维度各记一条游标：
  *   - 正常请求：下发 nextIndex，成功后把游标推进到 nextIndex+1，歌单走完回绕到 0；
  *   - 2.5 秒内对同一键的重复请求视为「重试/重连」，重发同一首且不推进游标（避免代理重发把歌单吃掉一首）；
- *   - 解析失败时由调用方跳过并继续，游标跟着真实下发的下标走。
+ *   - 解析失败时由调用方跳过并继续，游标跟着真实下发的下标走；
+ *   - 连续多首都解析失败时由调用方推进游标越过坏歌，避免下次仍卡在同一批曲目上；
+ *   - 每次选择携带一个递增的 seq，提交时校验，过期的慢请求不能回退已被推进的游标。
  *
  * 存储路径：data/users/<username>/radioCursor.json（与用户自建电台同目录，分用户隔离）
  */
@@ -30,6 +32,8 @@ interface CursorEntry {
   servedAt: number
   /** 上次下发的歌曲标识（用于幂等重发时找回下标） */
   songmid: string
+  /** 递增版本号：每次成功提交/跳过时 +1，用于拒绝过期请求回退游标 */
+  seq: number
 }
 
 type CursorStore = Record<string, CursorEntry>
@@ -74,6 +78,7 @@ function load(username: string): CursorStore {
             cursor: Math.max(0, Math.floor(e.cursor)),
             servedAt: Number(e.servedAt) || 0,
             songmid: typeof e.songmid === 'string' ? e.songmid : '',
+            seq: Math.max(0, Math.floor(Number(e.seq) || 0)),
           }
         }
         store = entries
@@ -122,6 +127,8 @@ export interface PickResult {
   index: number
   /** 是否为 2.5 秒内的重试请求（重发同一首，不推进游标） */
   retry: boolean
+  /** 选择时的游标版本；提交时回传，用于拒绝过期请求回退游标 */
+  seq: number
 }
 
 /**
@@ -137,20 +144,21 @@ export function pickSequentialIndex(params: {
 }): PickResult {
   const { username, stationId, deviceId, songKeys } = params
   const total = songKeys.length
-  if (total <= 0) return { index: 0, retry: false }
+  if (total <= 0) return { index: 0, retry: false, seq: 0 }
   const now = params.now ?? Date.now()
   const store = load(username)
   const entry = store[buildKey(username, stationId, deviceId)]
+  const seq = entry?.seq ?? 0
 
   // 重试窗口：同一键短时间内再次请求，重发上一首，游标不动
   if (entry && now - entry.servedAt >= 0 && now - entry.servedAt < RETRY_IDEMPOTENT_MS && entry.songmid) {
     const idx = songKeys.indexOf(entry.songmid)
-    if (idx >= 0) return { index: idx, retry: true }
+    if (idx >= 0) return { index: idx, retry: true, seq }
   }
 
   const base = entry ? entry.cursor : 0
   const index = ((base % total) + total) % total
-  return { index, retry: false }
+  return { index, retry: false, seq }
 }
 
 /** 歌曲成功下发后提交游标：下一次从下一首开始，歌单走完回绕 */
@@ -161,15 +169,55 @@ export function commitServed(params: {
   index: number
   total: number
   songmid: string
+  /** 选择时的版本（来自 pickSequentialIndex 的 seq）。若游标已被其它请求推进则拒绝本次提交 */
+  expectedSeq?: number
   now?: number
 }): void {
   const { username, stationId, deviceId, index, total, songmid } = params
   if (total <= 0) return
   const store = load(username)
-  store[buildKey(username, stationId, deviceId)] = {
+  const key = buildKey(username, stationId, deviceId)
+  const current = store[key]
+  // 过期保护：慢请求拿着旧 seq 回来时，游标可能已被「下一首」或 skip 推进，不能回退
+  if (params.expectedSeq !== undefined && current && current.seq !== params.expectedSeq) return
+  store[key] = {
     cursor: ((index + 1) % total + total) % total,
     servedAt: params.now ?? Date.now(),
     songmid,
+    seq: (current?.seq ?? 0) + 1,
+  }
+  schedulePersist(username)
+}
+
+/**
+ * 连续多首都解析失败时推进游标越过坏歌，避免下次请求仍卡在同一批曲目上。
+ * 与 commitServed 一样做版本校验：只有基于最新选择的结果才允许推进。
+ */
+export function commitSkipped(params: {
+  username: string
+  stationId: string
+  deviceId: string
+  /** 本次跳过区间的起始下标 */
+  index: number
+  /** 已尝试跳过的首数 */
+  skipped: number
+  total: number
+  expectedSeq?: number
+  now?: number
+}): void {
+  const { username, stationId, deviceId, index, skipped, total } = params
+  if (total <= 0 || skipped <= 0) return
+  const store = load(username)
+  const key = buildKey(username, stationId, deviceId)
+  const current = store[key]
+  if (params.expectedSeq !== undefined && current && current.seq !== params.expectedSeq) return
+  const nextIndex = ((index + skipped) % total + total) % total
+  store[key] = {
+    cursor: nextIndex,
+    // 清空 songmid/servedAt，确保下次请求是「新的一首」而不是被当成重试
+    servedAt: 0,
+    songmid: '',
+    seq: (current?.seq ?? 0) + 1,
   }
   schedulePersist(username)
 }

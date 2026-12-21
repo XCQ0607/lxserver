@@ -11419,6 +11419,9 @@ button:disabled, button:disabled:hover, input:disabled, select:disabled, textare
 .or-input:focus { outline: none; border-color: var(--accent, #5a9cff); background: var(--bg-input-focus, rgba(255,255,255,.06)); }
 .or-input[readonly] { opacity: .5; cursor: default; font-family: monospace; font-size: 11px; }
 .or-cell-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.or-empty { padding: 30px; color: var(--text-muted, #888); text-align: center; }
+.or-btn-del { color: var(--danger, #e55); }
+.or-search { width: 180px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border, #3a3a4a); background: var(--bg-input, rgba(255,255,255,.04)); color: var(--text, #ddd); }
 .btn-sm { padding: 4px 8px; font-size: 12px; min-width: 28px; }
 @media (max-width: 900px) {
   .or-header { grid-template-columns: 1.5fr 2fr 1fr 100px; }

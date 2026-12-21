@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pickSequentialIndex, commitServed, resetCursorCache } from '../src/server/music/radioCursor'
+import { pickSequentialIndex, commitServed, commitSkipped, resetCursorCache } from '../src/server/music/radioCursor'
 
 const songs = ['a1', 'a2', 'a3', 'a4']
 const base = { username: 'm', stationId: 'radio_pl_kg_id_1', deviceId: 'musiver|1.2.3.4', songKeys: songs }
@@ -100,4 +100,41 @@ test('游标落盘后可恢复（等待防抖写入）', async () => {
     resetCursorCache()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('连续多首失败后推进游标越过坏歌，下次不再卡在同一批曲目', () => {
+  withTempUserPath(() => {
+    const t0 = 6_000_000
+    const picked = pickSequentialIndex({ ...base, now: t0 })
+    assert.equal(picked.index, 0)
+    // 起点 0 开始的 3 首都解析失败，推进游标到第 3 首
+    commitSkipped({ ...base, index: picked.index, skipped: 3, total: songs.length, expectedSeq: picked.seq, now: t0 })
+    const next = pickSequentialIndex({ ...base, now: t0 + 60_000 })
+    assert.equal(next.retry, false)
+    assert.equal(next.index, 3)
+  })
+})
+
+test('过期请求的提交不能回退已被推进的游标', () => {
+  withTempUserPath(() => {
+    const t0 = 7_000_000
+    const first = pickSequentialIndex({ ...base, now: t0 })
+    // 先在 t0 成功播了第 0 首，游标推进到 1
+    commitServed({ ...base, index: first.index, total: songs.length, songmid: songs[first.index], expectedSeq: first.seq, now: t0 })
+
+    // 一个慢请求拿着旧 seq=0 回来提交第 0 首，应被拒绝
+    commitServed({ ...base, index: 0, total: songs.length, songmid: songs[0], expectedSeq: 0, now: t0 + 100 })
+    const next = pickSequentialIndex({ ...base, now: t0 + 60_000 })
+    assert.equal(next.index, 1, '游标不应被过期请求回退到第 0 首')
+  })
+})
+
+test('未传 expectedSeq 时保持向后兼容（旧调用方仍能提交）', () => {
+  withTempUserPath(() => {
+    const t0 = 8_000_000
+    const r = pickSequentialIndex({ ...base, now: t0 })
+    commitServed({ ...base, index: r.index, total: songs.length, songmid: songs[r.index], now: t0 })
+    const next = pickSequentialIndex({ ...base, now: t0 + 60_000 })
+    assert.equal(next.index, 1)
+  })
 })
