@@ -27,7 +27,6 @@ import { subsonicLog } from '@/utils/log4js'
 import { fetchGenres, fetchPlaylistsByGenre, fetchPlaylistSongs, fetchSongsByGenre } from '@/server/utils/discovery'
 import { listRadioStations, getRadioStation, addRadioStation, updateRadioStation, removeRadioStation } from '@/server/music/radioStations'
 import { listOfficialRadioStations } from '@/server/music/officialRadios'
-import { pickSequentialIndex, commitServed, commitSkipped } from '@/server/music/radioCursor'
 import { getLocalTracks, localRatingId, findLocalTrack, localMusic, localSong, localAlbums, localArtists, localFile, localCover, localLyrics, serveLocalTrack, isLocalSong, isLocalEntity, getLocalScanStatus, readLocalState, editLocalState, mergeLocalPlaylist } from '@/server/music/subsonicLocal'
 import { getCustomMusicDir, serveCustomFile, getCustomCover } from '@/server/music/customMusicManager'
 import { readSubsonicPreferences } from '@/server/music/subsonicPreferences'
@@ -6250,83 +6249,6 @@ class SubsonicHandler {
                     return
                 }
                 return this.sendError(res, 70, 'Radio station not found', format)
-            }
-
-            // [新增] 音乐源歌单 → 电台(radio_pl_<source>_<plId>)：按歌单顺序下发（游标见 radioCursor）
-            if (id.startsWith('radio_pl_')) {
-                const rest = id.slice('radio_pl_'.length)
-                const us = rest.indexOf('_')
-                if (us <= 0) return this.sendError(res, 70, 'Invalid playlist radio id', format)
-                const plSource = rest.slice(0, us)
-                let plId = rest.slice(us + 1)
-
-                // [兼容还原] 若为酷我等清洗过的精简 ID，自动还原为 SDK 期望的路由格式
-                if (plSource === 'kw' && !plId.startsWith('digest-')) {
-                    if (plId.includes('-')) {
-                        const [digest, realId] = plId.split('-')
-                        plId = `digest-${digest}__${realId}`
-                    } else {
-                        // 纯数字默认按 digest-8 (推荐歌单) 还原
-                        plId = `digest-8__${plId}`
-                    }
-                }
-
-                try {
-                    const detail: any = await (musicSdk as any)[plSource]?.songList?.getListDetail?.(plId, 1)
-                    const songs: any[] = detail?.list || []
-                    if (songs.length > 0) {
-                        const songKeys = songs.map((x: any) => String(x.songmid || x.mid || x.id || x.hash || ''))
-                        const stationName = detail?.info?.name || `${plSource.toUpperCase()} Radio`
-                        // 设备维度 = 客户端标识(c=) + 真实来源 IP：手机/电脑各走各的游标，互不抢台
-                        const clientName = String(params.get('c') || '').trim()
-                        const fwdIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
-                        const deviceId = `${clientName || 'unknown'}|${fwdIp || String(req.socket?.remoteAddress || '')}`
-                        const picked = pickSequentialIndex({ username, stationId: id, deviceId, songKeys })
-
-                        // 单曲解析失败最多顺延 3 首（跳过坏歌继续播，别让客户端以为电台挂了）
-                        const maxTry = Math.min(3, songs.length)
-                        let lastErr = ''
-                        for (let attempt = 0; attempt < maxTry; attempt++) {
-                            const idx = (picked.index + attempt) % songs.length
-                            const s = songs[idx]
-                            const songmid = songKeys[idx]
-                            if (!songmid) {
-                                lastErr = '歌曲缺少 songmid'
-                                continue
-                            }
-                            const musicInfo: any = {
-                                ...s,
-                                source: s.source || plSource,
-                                songmid,
-                                meta: { ...(s.meta || {}), songId: songmid },
-                            }
-                            let result: any = null
-                            try {
-                                result = await callUserApiGetMusicUrl(plSource as any, musicInfo, quality, username)
-                            } catch (err: any) {
-                                // 单首解析抛异常（音源限流/直链无效等）不应中断整个请求，继续顺延下一首
-                                lastErr = `解析异常: ${briefErrorText(err, 80)}`
-                                continue
-                            }
-                            if (!result || !result.url) {
-                                lastErr = '音源未解析出可播放链接'
-                                continue
-                            }
-                            const songTitle = `${s.singer || s.artist || 'LX Music'} - ${s.name || s.songname || 'Radio'}`
-                            commitServed({ username, stationId: id, deviceId, index: idx, total: songs.length, songmid, expectedSeq: picked.seq })
-                            subsonicLog.debug(`[Subsonic] radio_pl_ ${id} -> #${idx + 1}/${songs.length} (${picked.retry ? 'retry' : 'next'}) ${songTitle}`)
-                            return pipeIcyAudioStream(result.url, songTitle, stationName, req, res)
-                        }
-                        if (lastErr) {
-                            // 连续 maxTry 首都失败：推进游标越过这批坏歌，避免下次请求仍卡在同一批曲目上
-                            commitSkipped({ username, stationId: id, deviceId, index: picked.index, skipped: maxTry, total: songs.length, expectedSeq: picked.seq })
-                            subsonicLog.warn(`[Subsonic] radio_pl_ ${id} 连续 ${maxTry} 首未取到可播放链接，已跳过并推进游标: ${lastErr}`)
-                        }
-                    }
-                } catch (err) {
-                    subsonicLog.error(`[Subsonic] radio_pl_ ${id} error: ${(err as any)?.message || err}`)
-                }
-                return this.sendError(res, 0, 'Could not resolve playlist radio track', format, 502)
             }
 
             // 下载(download)请求：在所有返回路径(缓存命中/回源/转码)统一附加附件头，
