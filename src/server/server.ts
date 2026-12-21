@@ -12179,6 +12179,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             res.end(JSON.stringify({ success: false, error: err?.message || '打开安装包失败' }))
           }
         })
+        return
+      }
 
       // Restart Server API
       if (pathname === '/api/restart' && req.method === 'POST') {
