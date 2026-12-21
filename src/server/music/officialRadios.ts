@@ -50,9 +50,19 @@ export function loadOfficialRadios(): OfficialRadioStore {
           version: raw.version ?? 1,
           updatedAt: raw.updatedAt,
           source: raw.source,
-          stations: raw.stations.filter(
-            (s: any) => s && typeof s.id === 'string' && typeof s.name === 'string' && typeof s.streamUrl === 'string',
-          ),
+          stations: raw.stations
+            .filter(
+              (s: any) => s && typeof s.id === 'string' && typeof s.name === 'string'
+                && typeof s.streamUrl === 'string' && /^https?:\/\//i.test(s.streamUrl.trim()),
+            )
+            .map((s: any) => ({
+              id: s.id,
+              name: s.name,
+              streamUrl: s.streamUrl.trim(),
+              group: typeof s.group === 'string' ? s.group : '',
+              homepageUrl: typeof s.homepageUrl === 'string' ? s.homepageUrl : '',
+              coverArt: typeof s.coverArt === 'string' ? s.coverArt : '',
+            })),
         }
       }
     }
