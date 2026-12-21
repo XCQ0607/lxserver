@@ -6251,6 +6251,11 @@ class SubsonicHandler {
                 return this.sendError(res, 70, 'Radio station not found', format)
             }
 
+            // 歌单电台已移除：旧 ID 不再落入通用歌曲解析，避免播放到无关缓存曲目
+            if (id.startsWith('radio_pl_')) {
+                return this.sendError(res, 70, 'Radio station not found', format)
+            }
+
             // 下载(download)请求：在所有返回路径(缓存命中/回源/转码)统一附加附件头，
             // 确保浏览器按文件下载而非内联播放；音质/格式/回退策略与播放共用同一套逻辑。
             if (method === 'download') {
