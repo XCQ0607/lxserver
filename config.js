@@ -257,10 +257,20 @@ module.exports = {
 
   // 是否启用 Subsonic 独立监听端口 (默认关闭；关闭后仅走主端口 subsonic.path)
   "subsonic.standalone": false,
+  // 对外访问基地址 (如 https://music.example.com)
+  // 用于电台等必须返回绝对地址的场景；留空则按请求头 X-Forwarded-Host / X-Real-Host / Host 推断
+  // 反向代理把 Host 改写成 localhost 时，填这里可确保客户端拿到可连的地址
+  // 环境变量: SUBSONIC_PUBLIC_BASE_URL
+  "subsonic.publicBaseUrl": "",
 
   // Subsonic 独立监听端口 (默认 4050；需配合 subsonic.standalone=true 才单独监听，否则共用主服务端口)
   // 环境变量: SUBSONIC_PORT
   "subsonic.port": 4050,
+
+  // getInternetRadioStations 返回哪些电台来源
+  // shared=仅服务器共享电台(默认) | user=仅当前用户自建电台 | both=共享+自建都返回
+  // 环境变量: SUBSONIC_RADIO_SOURCE
+  "subsonic.radioSource": "shared",
 
   // 是否开启 Subsonic 调试日志模式 (默认关闭)
   // 环境变量: SUBSONIC_ENABLE_DEBUG

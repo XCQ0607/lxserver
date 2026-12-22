@@ -10,6 +10,7 @@ import { downloadInRanges } from './music/parallelDownload'
 import { selectPlaybackCache } from './music/playbackCacheSelection'
 import { attachReadThroughCapture, canCaptureReadThrough } from './music/readThroughCapture'
 import { publishReadThrough } from './music/publishReadThrough'
+import { loadOfficialRadios, saveOfficialRadios } from './music/officialRadios'
 import { buildLyrics } from '../utils/lrcTool'
 import { resolveOpenlistCacheEntry } from './openlist/openlistBackup'
 import http, { type IncomingMessage } from 'node:http'
@@ -10491,6 +10492,8 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
             'player.path': global.lx.config['player.path'] ?? '/',
             'subsonic.enable': global.lx.config['subsonic.enable'] ?? true,
             'subsonic.path': global.lx.config['subsonic.path'] ?? '/rest',
+            'subsonic.radioSource': global.lx.config['subsonic.radioSource'] ?? 'shared',
+            'subsonic.publicBaseUrl': global.lx.config['subsonic.publicBaseUrl'] ?? '',
             'subsonic.standalone': global.lx.config['subsonic.standalone'] ?? false,
             'subsonic.port': global.lx.config['subsonic.port'] ?? 0,
             'subsonic.enableDebug': global.lx.config['subsonic.enableDebug'] ?? false,
@@ -10865,6 +10868,10 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
               if (newConfig['subsonic.enable'] !== undefined) global.lx.config['subsonic.enable'] = newConfig['subsonic.enable']
               if (newConfig['subsonic.path'] !== undefined) {
                 global.lx.config['subsonic.path'] = newConfig['subsonic.path'].replace(/\/+$/, '') || '/rest'
+              }
+              if (newConfig['subsonic.radioSource'] !== undefined) {
+                const rs = String(newConfig['subsonic.radioSource']).trim().toLowerCase()
+                if (['shared', 'user', 'both'].includes(rs)) global.lx.config['subsonic.radioSource'] = rs as 'shared' | 'user' | 'both'
               }
               if (newConfig['subsonic.standalone'] !== undefined) global.lx.config['subsonic.standalone'] = !!newConfig['subsonic.standalone']
               if (newConfig['subsonic.port'] !== undefined) {
@@ -12044,6 +12051,66 @@ const handleStartServer = async (port = 9527, ip = '0.0.0.0') => await new Promi
           res.end(JSON.stringify({ success: true, message: 'Server data reloaded from disk' }))
         } catch (err: any) {
           res.writeHead(500); res.end(err.message)
+        }
+        return
+      }
+
+      // 管理员维护的共享电台配置：所有用户可见，数据仅来自运行时 data/official-radios.json
+      if (pathname === '/api/admin/official-radios' && (req.method === 'GET' || req.method === 'PUT')) {
+        if (req.headers['x-frontend-auth'] !== global.lx.config['admin.password']) {
+          res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: 'Unauthorized' })); return
+        }
+        if (req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+          res.end(JSON.stringify(loadOfficialRadios(), null, 2))
+          return
+        }
+        try {
+          const chunks: Buffer[] = []
+          for await (const c of req) chunks.push(c as Buffer)
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
+          if (!parsed || !Array.isArray(parsed.stations)) {
+            res.writeHead(400); res.end(JSON.stringify({ error: 'stations 必须是数组' })); return
+          }
+          const normalizedStations: any[] = []
+          for (const s of parsed.stations) {
+            if (!s || typeof s.id !== 'string' || typeof s.name !== 'string' || typeof s.streamUrl !== 'string') {
+              res.writeHead(400); res.end(JSON.stringify({ error: '每个电台必须有 id/name/streamUrl 字符串字段' })); return
+            }
+            const streamUrl = s.streamUrl.trim()
+            if (!/^https?:\/\//i.test(streamUrl)) {
+              res.writeHead(400); res.end(JSON.stringify({ error: `「${s.name}」流地址必须是 http(s):// 开头` })); return
+            }
+            // group/homepageUrl/coverArt 均为可选字符串字段；传数字等类型会破坏后台渲染(.replace)，一律拒绝
+            for (const field of ['group', 'homepageUrl', 'coverArt'] as const) {
+              if (s[field] !== undefined && s[field] !== null && typeof s[field] !== 'string') {
+                res.writeHead(400); res.end(JSON.stringify({ error: `「${s.name}」的 ${field} 必须是字符串` })); return
+              }
+            }
+            normalizedStations.push({
+              ...s,
+              id: s.id.trim(),
+              name: s.name.trim(),
+              streamUrl,
+              group: typeof s.group === 'string' ? s.group.trim() : '',
+              homepageUrl: typeof s.homepageUrl === 'string' ? s.homepageUrl.trim() : '',
+              coverArt: typeof s.coverArt === 'string' ? s.coverArt.trim() : '',
+            })
+          }
+          // 按归一化后的 ID 查重，与实际写盘的 ID 保持一致（避免 "a" 与 " a " 同时写入）
+          const seenIds = new Set<string>()
+          for (const s of normalizedStations) {
+            if (seenIds.has(s.id)) {
+              res.writeHead(400); res.end(JSON.stringify({ error: `ID 重复: ${s.id}` })); return
+            }
+            seenIds.add(s.id)
+          }
+          saveOfficialRadios({ version: parsed.version ?? 1, source: parsed.source, stations: normalizedStations })
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ success: true, count: normalizedStations.length }))
+        } catch (err: any) {
+          res.writeHead(400); res.end(JSON.stringify({ error: err.message || 'JSON 解析失败' }))
         }
         return
       }

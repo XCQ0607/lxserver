@@ -60,6 +60,7 @@ Defaults below refer to code defaults. Bundled configuration, saved values and i
 | `SINGER_SOURCE_PRIORITY` | `singer.sourcePriority` | Singer info retrieval priority (e.g., `tx,wy` or `wy,tx`) | `tx,wy` |
 | `SUBSONIC_ENABLE` | `subsonic.enable` | Enable Subsonic API support | `true` |
 | `SUBSONIC_PATH` | `subsonic.path` | Subsonic API access path (default `/rest`) | `/rest` |
+| `SUBSONIC_RADIO_SOURCE` | `subsonic.radioSource` | Internet radio source: `shared`=server-shared only / `user`=user-created only / `both` | `shared` |
 | `SUBSONIC_PORT` | `subsonic.port` | Separate port; requires subsonic.standalone=true | `4050` |
 | `SUBSONIC_ENABLE_DEBUG` | `subsonic.enableDebug` | Enable Subsonic debug log mode | `false` |
 | `SUBSONIC_ONLINE_SEARCH` | `subsonic.onlineSearch` | Enable Subsonic online search | `true` |

@@ -473,6 +473,17 @@
                     <span>备份管理</span>
                 </a>
 
+                <!-- 服务器共享电台配置菜单 -->
+                <a href="#" class="nav-item" data-view="official-radios">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M4.93 19.07A10 10 0 0 1 4.93 4.93" />
+                        <path d="M19.07 4.93A10 10 0 0 1 19.07 19.07" />
+                        <circle cx="12" cy="12" r="3" />
+                        <circle cx="12" cy="12" r="9" />
+                    </svg>
+                    <span>共享电台</span>
+                </a>
+
                 <a href="#" class="nav-item" data-view="logs">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -2248,6 +2259,18 @@
                                     </div>
 
                                     <div class="config-field subsonic-item-card">
+                                        <label class="config-label">网络电台来源 <button type="button" class="help-icon"
+                                                aria-label="查看帮助说明" onclick="app.toggleHelp(this)"
+                                                data-help="决定 Subsonic 客户端「网络电台」列表里出现哪些电台：默认只显示管理员在共享电台页维护的服务器级电台；也可改为只显示各用户自建电台，或两者都显示。保存后客户端重新拉取电台列表即生效。">?</button></label>
+                                        <span class="config-field-desc">控制 getInternetRadioStations 返回共享电台、用户自建电台还是两者</span>
+                                        <select name="subsonic.radioSource" class="form-input config-input">
+                                            <option value="shared">仅服务器共享电台（默认）</option>
+                                            <option value="user">仅当前用户自建电台</option>
+                                            <option value="both">共享电台 + 用户自建电台</option>
+                                        </select>
+                                    </div>
+
+                                    <div class="config-field subsonic-item-card">
                                         <label class="config-label">默认在线搜索平台（多选） <button type="button" class="help-icon"
                                                 aria-label="查看帮助说明" onclick="app.toggleHelp(this)"
                                                 data-help="点击下方平台标签可快速启用或停用对应平台的在线搜索能力。至少保留一个平台以确保在线搜索可用。">?</button></label>
@@ -2565,6 +2588,36 @@
                     </div>
                     <div id="logs-content" class="logs-content glass"></div>
                 </div>
+                <!-- 服务器共享电台配置视图 -->
+                <div id="view-official-radios" class="view">
+                    <div class="view-header">
+                        <div class="header-left">
+                            <h3>共享电台配置</h3>
+                            <p class="text-secondary">
+                                服务器级共享电台，所有 Subsonic 用户可见。未预置任何电台，电台源完全由管理员添加或导入；代码和仓库不提供电台地址。
+                                Subsonic 网络电台列表只包含这里的共享电台和用户自建电台，不会自动拼接 QQ 或歌单电台。
+                                数据保存在运行时 data/official-radios.json；修改后点「保存」生效，客户端重新拉取网络电台列表即可看到。
+                            </p>
+                            <p class="text-secondary">
+                                CSV 列：id、name、streamUrl、group、homepageUrl、coverArt（名称和流地址必填）。导入会全量替换当前待保存列表，确认后仍需点「保存」才写入服务器。
+                            </p>
+                        </div>
+                        <div class="header-right">
+                            <span id="or-count" class="chip">0 路</span>
+                            <input type="text" id="or-search" class="input-sm or-search" placeholder="搜索名称/分组...">
+                            <button id="or-btn-add" class="btn-primary" type="button">＋ 添加</button>
+                            <button id="or-btn-import" class="btn-secondary" type="button">导入 CSV（全量覆盖）</button>
+                            <button id="or-btn-export" class="btn-secondary" type="button">导出 CSV</button>
+                            <button id="or-btn-save" class="btn-primary" type="button">保存</button>
+                            <button id="or-btn-reload" class="btn-secondary" type="button">重置</button>
+                            <input type="file" id="or-file-input" accept=".csv,text/csv,text/plain" style="display:none">
+                            <span id="or-status" class="status-indicator hidden"></span>
+                        </div>
+                    </div>
+                    <div id="or-meta" class="official-radios-meta"></div>
+                    <div id="or-list" class="or-list"></div>
+                </div>
+
                 <!-- 备份管理视图 (快照管理 & 系统配置备份) -->
                 <!-- 备份管理（统一入口）：概览 / 本地备份 / 云端备份 / 数据恢复 / 记录与校验 / OpenList 播放缓存 -->
                 <div id="view-backups" class="view">

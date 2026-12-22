@@ -1,12 +1,10 @@
 import { httpFetch } from '../../modules/utils/request'
 
 /**
- * 发现页助手: 获取流派分类与电台列表
+ * 发现页助手: 获取流派分类、推荐歌曲与歌单
  */
 
 const TAG_CONF_URL = 'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_tag_conf.fcg'
-const RADIO_LIST_URL = 'https://c.y.qq.com/v8/fcg-bin/fcg_v8_radiolist.fcg'
-const RADIO_SONGS_URL = 'https://c.y.qq.com/v8/fcg-bin/fcg_v8_radiosong.fcg'
 const SONG_LISTS_URL = 'https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg'
 const PLAYLIST_DETAIL_URL = 'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg'
 
@@ -193,85 +191,6 @@ export const fetchSongsByGenre = async (categoryId: string, size: number = 20): 
         return allSongs.slice(0, size)
     } catch (e) {
         console.error(`[发现页] fetchSongsByGenre 获取失败:`, e)
-        return []
-    }
-}
-
-/**
- * 获取电台歌曲 (使用最新接口)
- */
-export const fetchRadioSongs = async (radioId: string) => {
-    try {
-        const data = {
-            radio: {
-                module: 'music.radio.MusicRadioSvr',
-                method: 'GetRadioSong',
-                param: {
-                    radioId: parseInt(radioId),
-                    songNum: 10
-                }
-            }
-        }
-        const url = new URL('https://u.y.qq.com/cgi-bin/musicu.fcg')
-        url.searchParams.set('data', JSON.stringify(data))
-
-        const { body } = await (httpFetch as any)(url.toString(), {
-            headers: commonHeaders
-        }).promise
-
-        console.log(`[发现页] fetchRadioSongs 请求电台 ${radioId} 响应:`, JSON.stringify(body).slice(0, 200))
-
-        const tracks = body?.radio?.data?.tracks || []
-        return tracks.map((t: any) => ({
-            ...t,
-            songmid: t.mid,
-            songname: t.name
-        }))
-    } catch (e) {
-        console.error('[发现页] fetchRadioSongs 获取失败:', e)
-        return []
-    }
-}
-
-/**
- * 获取电台列表
- */
-export const fetchRadios = async () => {
-    try {
-        const url = new URL(RADIO_LIST_URL)
-        url.searchParams.set('format', 'json')
-        url.searchParams.set('outCharset', 'utf-8')
-        url.searchParams.set('channel', 'radio')
-        url.searchParams.set('page', 'index')
-        url.searchParams.set('tpl', 'wk')
-        url.searchParams.set('new', '1')
-
-        const { body } = await (httpFetch as any)(url.toString(), {
-            headers: commonHeaders
-        }).promise
-        const groupList = body?.data?.data?.groupList || []
-
-        // [修复] Subsonic 访问路径可配置(subsonic.path)，自产 streamUrl 不能再写死 /rest，
-        // 否则改了 subsonic.path 后官方电台地址会 404。
-        const subsonicBase = String((global.lx.config as any)?.['subsonic.path'] || '/rest').replace(/\/+$/, '') || '/rest'
-        const radioMap = new Map<string, any>()
-        for (const group of groupList) {
-            if (!group.radioList) continue
-            for (const r of group.radioList) {
-                const id = `radio_tx_${r.radioId}`
-                if (!radioMap.has(id)) {
-                    radioMap.set(id, {
-                        id: id,
-                        name: r.radioName,
-                        streamUrl: `${subsonicBase}/stream?id=${id}`,
-                        coverArt: r.radioImg || id
-                    })
-                }
-            }
-        }
-        return Array.from(radioMap.values())
-    } catch (e) {
-        console.error('[发现页] fetchRadios 获取失败:', e)
         return []
     }
 }

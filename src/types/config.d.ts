@@ -350,6 +350,21 @@ declare namespace LX {
     'subsonic.path'?: string
 
     /**
+     * getInternetRadioStations 返回的电台来源 (默认 shared)
+     * - shared: 仅服务器级共享电台（管理员后台维护）
+     * - user: 仅当前用户自建电台
+     * - both: 共享 + 自建都返回
+     */
+    'subsonic.radioSource'?: 'shared' | 'user' | 'both'
+
+    /**
+     * 对外访问基地址 (如 https://music.example.com，默认空)
+     * 用于电台等必须返回绝对地址的场景；留空则按请求头 X-Forwarded-Host / X-Real-Host / Host 推断。
+     * 反向代理把 Host 改写成 localhost 时，配置该项可确保客户端拿到可连的地址。
+     */
+    'subsonic.publicBaseUrl'?: string
+
+    /**
      * 是否启用 Subsonic 独立监听端口 (默认 false)
      * 关闭后 Subsonic 仅走主端口的 subsonic.path；subsonic.port 值会保留，重新开启无需重填。
      * 旧配置缺失此键时按默认值(关闭)处理。

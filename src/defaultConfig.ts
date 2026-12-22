@@ -97,6 +97,8 @@ const config: LX.Config = {
   'player.path': '/', // 播放器路径，默认为根路径 /
   'subsonic.enable': true, // 是否启用 Subsonic 服务
   'subsonic.path': '/rest', // Subsonic 访问路径
+  'subsonic.publicBaseUrl': '', // 对外访问基地址(如 https://music.example.com)；用于电台等必须给绝对地址的场景，留空则按请求头推断
+  'subsonic.radioSource': 'shared', // getInternetRadioStations 返回哪些电台来源: shared=仅服务器共享电台(默认) | user=仅当前用户自建电台 | both=两者都返回
   'subsonic.standalone': false, // 是否启用 Subsonic 独立监听端口（默认关闭）；关闭后仅走主端口 subsonic.path，端口值会保留，重新开启无需重填
   'subsonic.port': 4050, // Subsonic 独立监听端口(1-65535)，仅当 subsonic.standalone 开启时生效
   'subsonic.enableDebug': false, // 是否开启 Subsonic 调试日志模式
