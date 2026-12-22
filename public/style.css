@@ -11411,8 +11411,8 @@ button:disabled, button:disabled:hover, input:disabled, select:disabled, textare
 
 /* 官方电台配置列表 */
 .or-list { margin-top: 12px; border: 1px solid var(--border, #3a3a4a); border-radius: 8px; overflow: hidden; }
-.or-header { display: grid; grid-template-columns: 1.4fr 2fr 1fr 1fr 160px; gap: 8px; padding: 10px 14px; background: var(--bg-card, rgba(255,255,255,.04)); font-size: 12px; color: var(--text-muted, #888); font-weight: 600; border-bottom: 1px solid var(--border, #3a3a4a); }
-.or-row { display: grid; grid-template-columns: 1.4fr 2fr 1fr 1fr 160px; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border, #2a2a3a); align-items: center; }
+.or-header { display: grid; grid-template-columns: 1.4fr 2fr 1fr 1fr 246px; gap: 8px; padding: 10px 14px; background: var(--bg-card, rgba(255,255,255,.04)); font-size: 12px; color: var(--text-muted, #888); font-weight: 600; border-bottom: 1px solid var(--border, #3a3a4a); }
+.or-row { display: grid; grid-template-columns: 1.4fr 2fr 1fr 1fr 246px; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border, #2a2a3a); align-items: center; }
 .or-row:hover { background: var(--bg-hover, rgba(255,255,255,.03)); }
 .or-row:last-child { border-bottom: none; }
 .or-input { width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border, #3a3a4a); background: var(--bg-input, rgba(255,255,255,.03)); color: var(--text, #ddd); font-size: 13px; box-sizing: border-box; }
@@ -11424,7 +11424,7 @@ button:disabled, button:disabled:hover, input:disabled, select:disabled, textare
 .or-search { width: 180px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border, #3a3a4a); background: var(--bg-input, rgba(255,255,255,.04)); color: var(--text, #ddd); }
 .btn-sm { padding: 4px 8px; font-size: 12px; min-width: 28px; }
 @media (max-width: 900px) {
-  .or-header { grid-template-columns: 1.5fr 2fr 1fr 100px; }
-  .or-row { grid-template-columns: 1.5fr 2fr 1fr 100px; }
+  .or-header { grid-template-columns: 1.5fr 2fr 1fr 246px; }
+  .or-row { grid-template-columns: 1.5fr 2fr 1fr 246px; }
   .or-cell-id, .or-header .or-cell-id { display: none; }
 }

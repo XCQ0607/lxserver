@@ -3941,8 +3941,10 @@ class App {
                         <div class="or-cell or-cell-group"><input class="or-input or-input-group" value="${esc(s.group)}" placeholder="分组/省市"></div>
                         <div class="or-cell or-cell-id"><input class="or-input or-input-id" value="${esc(s.id)}" readonly></div>
                         <div class="or-cell or-cell-actions">
+                            <button class="btn-secondary btn-sm or-btn-top" title="置顶（移到列表最前）">置顶</button>
                             <button class="btn-secondary btn-sm or-btn-up" title="上移">↑</button>
                             <button class="btn-secondary btn-sm or-btn-down" title="下移">↓</button>
+                            <button class="btn-secondary btn-sm or-btn-bottom" title="置底（移到列表最后）">置底</button>
                             <button class="btn-secondary btn-sm or-btn-test" title="在新窗口打开流地址">▶</button>
                             <button class="btn-secondary btn-sm or-btn-del" title="删除">✕</button>
                         </div>
@@ -3956,11 +3958,17 @@ class App {
                 row.querySelector('.or-input-url').addEventListener('input', e => { station.streamUrl = e.target.value; });
                 row.querySelector('.or-input-group').addEventListener('input', e => { station.group = e.target.value; });
                 row.querySelector('.or-btn-del').addEventListener('click', () => { all.splice(idx, 1); renderList(); });
+                row.querySelector('.or-btn-top').addEventListener('click', () => {
+                    if (idx > 0) { const [s] = all.splice(idx, 1); all.unshift(s); renderList(); }
+                });
                 row.querySelector('.or-btn-up').addEventListener('click', () => {
                     if (idx > 0) { [all[idx - 1], all[idx]] = [all[idx], all[idx - 1]]; renderList(); }
                 });
                 row.querySelector('.or-btn-down').addEventListener('click', () => {
                     if (idx < all.length - 1) { [all[idx + 1], all[idx]] = [all[idx], all[idx + 1]]; renderList(); }
+                });
+                row.querySelector('.or-btn-bottom').addEventListener('click', () => {
+                    if (idx < all.length - 1) { const [s] = all.splice(idx, 1); all.push(s); renderList(); }
                 });
                 row.querySelector('.or-btn-test').addEventListener('click', () => {
                     if (station.streamUrl) window.open(station.streamUrl, '_blank', 'noopener');
