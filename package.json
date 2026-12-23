@@ -88,7 +88,7 @@
     "stylelint-config-standard": "^41.0.0",
     "tailwindcss": "^4.3.3",
     "ts-node": "^10.9.2",
-    "tsc-alias": "^1.9.10",
+    "tsc-alias": "^1.9.12",
     "tsconfig-paths": "^4.2.0",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
