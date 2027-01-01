@@ -93,7 +93,7 @@
     "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vue": "3.5.47",
-    "vuefinder": "4.8.0"
+    "vuefinder": "4.10.0"
   },
   "nodemonConfig": {
     "ext": "js,ts",
