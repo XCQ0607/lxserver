@@ -59,7 +59,7 @@ GET /rest/ping.view?u=<user>&t=<token>&s=<salt>&v=1.16.1&c=<client>&f=json
 | `getInternetRadioStations` | 返回可用的官方电台、用户电台及音源歌单电台 |
 | `createInternetRadioStation`、`updateInternetRadioStation`、`deleteInternetRadioStation` | 用户电台管理；另接受复数形式的删除兼容入口 |
 
-每日推荐从在线推荐专辑获取歌曲并去重，同一天使用稳定的洗牌顺序。上游不可用时可回退到上次成功结果。返回前按账号过滤落入“不喜欢”评分区间的歌曲：`0 < rating <= subsonic.dislikeRating`，默认阈值为 1。
+每日推荐由服务端编排，不依赖任何平台账号登录：以账号的播放历史与收藏中的歌手为种子取其它热门曲目，混入少量收藏回捞与在线新专辑探索（单张专辑限额，超大合辑只取极少量，避免被一张合辑淹没），同一天使用稳定的洗牌顺序并按日缓存，次日换一批。近期播过的曲目不重复推荐；上游不可用时可回退到上次成功结果。返回前按账号过滤落入“不喜欢”评分区间的歌曲：`0 < rating <= subsonic.dislikeRating`，默认阈值为 1。
 
 服务端生成的电台流地址使用绝对 URL 和限时票据，不直接携带长期认证凭据；用户自建的外部电台地址按配置返回。反向代理应正确传递协议等信息，且客户端必须能访问这些地址。上游官方电台不可用时会被暂时隐藏。
 

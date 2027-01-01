@@ -17,6 +17,7 @@ import {
 } from '@/server/utils/singer'
 import { fetchRecommendedAlbums } from '@/server/utils/recommendAlbums'
 import { fetchRecommendedSongs } from '@/server/utils/recommendSongs'
+import { localDateKey, seededShuffle } from '@/server/utils/recommendPool'
 import { filterDisliked, splitSingers, type DislikeRuleSet } from '@/modules/dislike/match'
 import { encodeAlbumRule } from '@/modules/dislike/utils'
 import { normalizeText } from '@/server/utils/songVersion'
@@ -717,6 +718,9 @@ export async function syncDislikeToRating(username: string, id: string, rating: 
 class SubsonicHandler {
     private localMutationLocks = new Map<string, Promise<unknown>>()
     private readonly VERSION = '1.16.1'
+
+    // [dailyRecommend] 每日推荐（按用户 + 自然日的内存缓存）：同一天结果稳定，次日换一批
+    private dailyRecommendCache = new Map<string, { date: string, poolSize: number, entries: { music: LX.Music.MusicInfo, listId: string }[] }>()
     private readonly SERVER_VERSION = '1.0.0'
 
     // 预缓存歌曲 ID -> 封面 URL，避免 getCoverArt 重新请求 SDK
@@ -5825,10 +5829,150 @@ class SubsonicHandler {
     }
 
     /**
+     * [dailyRecommend] 每日推荐的个性化编排（完全在服务端完成，不依赖任何平台账号登录）：
+     *  - 熟歌衍生：以「常听/收藏」的歌手为种子，取这些歌手的其它曲目（走在线搜索，多源）；
+     *  - 收藏回捞：我的喜爱里近期没播过的；
+     *  - 探索位：每日新专辑池（单专辑限额，见 utils/recommendSongs.ts）。
+     * 同一天结果稳定（日期种子 + 内存缓存），次日换一批。
+     * 注意：不逐条回源解析 scrobble（实测 getAlbumList2?type=recent 要 8s），
+     * 只用内存索引里能直接命中的播放记录，避免首次请求超出客户端超时（bridge 15s）。
+     */
+    private async composeDailyRecommendations(username: string, poolSize: number): Promise<{ music: LX.Music.MusicInfo, listId: string }[]> {
+        const dateKey = localDateKey()
+        const listData = await this.getSubsonicListData(username)
+        const now = Date.now()
+        const stripId = (id: string) => String(id || '').replace(/^(al-|ar-|tr-|sg-|mg-)/, '')
+        const history = readScrobbles(username)
+
+        // 最近 14 天播过的歌不再推（有播放记录时才有意义；无记录时集合为空）
+        const recentIds = new Set<string>()
+        for (const h of history) {
+            if (now - h.time <= 14 * 24 * 3600 * 1000) recentIds.add(stripId(h.id))
+        }
+
+        // 快速 id 索引：收藏/默认/歌单/本地曲库/在线缓存，不触发网络回源
+        this.loadOnlineSongCache()
+        const songIndex = new Map<string, LX.Music.MusicInfo>()
+        const addIndex = (arr: LX.Music.MusicInfo[]) => {
+            for (const m of arr) if (m?.id && !songIndex.has(m.id)) songIndex.set(m.id, m)
+        }
+        addIndex(listData.loveList)
+        addIndex(listData.defaultList)
+        for (const l of listData.userList) addIndex((l.list || []) as LX.Music.MusicInfo[])
+        try {
+            addIndex((await getLocalTracks(username)).map((t: any) => localMusic(t)))
+        } catch { /* 本地曲库读取失败不影响推荐 */ }
+        for (const [id, m] of this.onlineSongCache) if (!songIndex.has(id)) songIndex.set(id, m)
+
+        // 种子歌手：播放历史命中索引的（常听权重高） + 收藏/歌单/默认列表
+        const artistWeight = new Map<string, number>()
+        const artistName = new Map<string, string>()
+        const addSeed = (singerRaw: string, weight: number) => {
+            const primary = (splitSingers(String(singerRaw || ''))[0] || '').trim()
+            if (!primary) return
+            const key = (normalizeSingerName(toSimplified(primary)) || primary).toLowerCase()
+            if (!key) return
+            artistWeight.set(key, (artistWeight.get(key) || 0) + weight)
+            if (!artistName.has(key)) artistName.set(key, primary)
+        }
+        const playCount = new Map<string, number>()
+        for (const h of history) {
+            const id = stripId(h.id)
+            if (songIndex.has(id)) playCount.set(id, (playCount.get(id) || 0) + 1)
+        }
+        for (const [id, cnt] of playCount) addSeed(songIndex.get(id)!.singer, 3 + Math.min(cnt, 5))
+        for (const m of [...listData.loveList, ...listData.defaultList]) addSeed(m.singer, 2)
+        for (const l of listData.userList) {
+            for (const m of (l.list || []) as LX.Music.MusicInfo[]) addSeed(m.singer, 1)
+        }
+        const topArtists = Array.from(artistWeight.entries())
+            .sort((a, b) => b[1] - a[1])
+            .map(([key]) => artistName.get(key)!)
+            .filter(name => name && !/未知|unknown|various/i.test(name))
+            .slice(0, 6)
+
+        // 1) 熟歌衍生：种子歌手的其它热门曲目（并行取，排除最近播过的）
+        const sources = String(global.lx.config['subsonic.onlineSearchSources'] || 'wy,tx,kw,kg,mg')
+            .split(',').map(s => s.trim()).filter(Boolean)
+        const familiar: { music: LX.Music.MusicInfo, listId: string }[] = []
+        await Promise.all(topArtists.map(async (artist) => {
+            try {
+                const hits = await this.fetchOnlineSearchSongs(artist, sources, 30)
+                const normArtist = normalizeText(toSimplified(artist))
+                const matched = hits.filter(({ music }) => {
+                    const singer = normalizeText(toSimplified(music.singer || ''))
+                    return singer.includes(normArtist) && !recentIds.has(music.id)
+                })
+                familiar.push(...seededShuffle(matched, `${dateKey}:${artist}`).slice(0, 4))
+            } catch (e: any) {
+                subsonicLog.warn(`[Subsonic] 每日推荐取歌手歌曲失败(${artist}):`, e?.message || e)
+            }
+        }))
+
+        // 2) 收藏回捞：我的喜爱里近期没播过的
+        const favoritePool = seededShuffle(
+            (listData.loveList || []).filter(m => m?.id && !recentIds.has(m.id)),
+            `${dateKey}:fav`,
+        ).slice(0, 12).map(music => ({ music, listId: 'love' }))
+
+        // 3) 探索位：每日新专辑池（已做单专辑限额，不再会被一张合辑淹没）
+        let explorePool: { music: LX.Music.MusicInfo, listId: string }[] = []
+        try {
+            const fresh = await fetchRecommendedSongs(80)
+            explorePool = fresh
+                .filter((m: any) => m?.id && !recentIds.has(m.id))
+                .map((music: any) => ({ music, listId: 'recommended' }))
+        } catch (e: any) {
+            subsonicLog.warn('[Subsonic] 每日推荐探索池获取失败:', e?.message || e)
+        }
+
+        // 4) 配额混合：熟歌 ~60% / 探索 ~30% / 收藏 ~10%，不足时互相补足；最后按用户+日期种子洗牌
+        const nameKeyOf = (m: any) => `${normalizeText(String(m?.name || ''))}@${normalizeText(String(m?.singer || '').split('、')[0] || '')}`
+        const seenIds = new Set<string>()
+        const seenNames = new Set<string>()
+        const result: { music: LX.Music.MusicInfo, listId: string }[] = []
+        const fill = (src: { music: LX.Music.MusicInfo, listId: string }[], quota: number) => {
+            let added = 0
+            for (const it of src) {
+                if (added >= quota || result.length >= poolSize) break
+                const m = it.music
+                if (!m?.id || seenIds.has(m.id)) continue
+                const nk = nameKeyOf(m)
+                if (nk !== '@' && seenNames.has(nk)) continue
+                seenIds.add(m.id)
+                if (nk !== '@') seenNames.add(nk)
+                result.push(it)
+                added++
+            }
+        }
+        const familiarShuffled = seededShuffle(familiar, `${dateKey}:familiar`)
+        fill(familiarShuffled, Math.round(poolSize * 0.6))
+        fill(explorePool, Math.round(poolSize * 0.3))
+        fill(favoritePool, Math.round(poolSize * 0.1))
+        fill(explorePool, poolSize)
+        fill(familiarShuffled, poolSize)
+        fill(favoritePool, poolSize)
+
+        subsonicLog.debug(`[Subsonic] 每日推荐编排 user=${username} seeds=${topArtists.length} familiar=${familiar.length} explore=${explorePool.length} fav=${favoritePool.length} → ${result.length}`)
+        return seededShuffle(result, `${dateKey}:${username}`)
+    }
+
+    private async getDailyRecommendedEntries(username: string, size: number) {
+        const today = localDateKey()
+        const want = Math.max(60, size)
+        const hit = this.dailyRecommendCache.get(username)
+        if (hit && hit.date === today && hit.poolSize >= want) return hit.entries
+        const entries = await this.composeDailyRecommendations(username, want)
+        this.dailyRecommendCache.set(username, { date: today, poolSize: want, entries })
+        for (const [k, v] of this.dailyRecommendCache) if (v.date !== today && k !== username) this.dailyRecommendCache.delete(k)
+        return entries
+    }
+
+    /**
      * 每日推荐歌曲 (lx-server 扩展接口)
      * 对应 Subsonic 客户端里常见的「每日推荐 / For You」入口。非官方标准方法，
      * 通过 getRecommendedSongs / getDailySongs 调用（getSongsByTag 作为别名同样映射到此）。
-     * 返回当天稳定的推荐歌曲列表，每首均为可直接播放的在线歌曲。
+     * 由 lxserver 服务端编排：本地收听信号（播放历史/收藏）+ 在线探索，按天缓存。
      */
     private async handleGetRecommendedSongs(
         res: http.ServerResponse,
@@ -5836,15 +5980,24 @@ class SubsonicHandler {
         params: URLSearchParams,
         format: string,
     ) {
-        const size = Math.min(parseInt(params.get('size') || '20'), 100)
+        const parsed = parseInt(params.get('size') || '20')
+        const size = Math.max(1, Math.min(Number.isFinite(parsed) ? parsed : 20, 100))
         try {
-            const all = await fetchRecommendedSongs(100)
-            const candidates = all.map((music: any) => ({ music, listId: 'recommended' }))
-            const picked = (await this.filterRecommendationEntries(username, candidates)).slice(0, size)
+            const entries = await this.getDailyRecommendedEntries(username, size)
+            const picked = (await this.filterRecommendationEntries(username, entries)).slice(0, size)
             return this.renderRandomSongs(res, picked, format, 'recommendedSongs', username)
         } catch (e) {
             subsonicLog.error('[Subsonic] getRecommendedSongs 出错:', e)
-            return this.renderRandomSongs(res, [], format, 'recommendedSongs', username)
+            try {
+                // 个性化编排失败时退回纯探索池（已限额），保证接口可用
+                const fresh = await fetchRecommendedSongs(100)
+                const entries = fresh.map((music: any) => ({ music, listId: 'recommended' }))
+                const picked = (await this.filterRecommendationEntries(username, entries)).slice(0, size)
+                return this.renderRandomSongs(res, picked, format, 'recommendedSongs', username)
+            } catch (e2) {
+                subsonicLog.error('[Subsonic] getRecommendedSongs 兜底也失败:', e2)
+                return this.renderRandomSongs(res, [], format, 'recommendedSongs', username)
+            }
         }
     }
 
