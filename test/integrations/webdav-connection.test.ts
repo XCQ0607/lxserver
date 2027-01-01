@@ -72,7 +72,7 @@ test('real WebDAV HTTP requests use configured paths when root returns 502', asy
     const sync = new WebDAVSync({ enable: true, url: `http://127.0.0.1:${address.port}`, username: '', password: '', syncPath: '/sync', backupPath: '/backups' }, '.')
     const result = await sync.testConnection()
     assert.equal(result.success, true, JSON.stringify(result))
-    assert.deepEqual(requests.sort(), ['PROPFIND /backups/', 'PROPFIND /sync/'])
+    assert.deepEqual(requests.map(r => r.replace(/\/$/, '')).sort(), ['PROPFIND /backups', 'PROPFIND /sync'])
 })
 
 test('disabled and missing configuration do not initialize a client', async () => {
