@@ -63,7 +63,7 @@
     "utf-8-validate": "^6.1.0",
     "vm2": "^3.12.2",
     "webdav": "^5.11.0",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.2.3",
@@ -83,7 +83,7 @@
     "esbuild": "^0.28.2",
     "husky": "^9.1.7",
     "nodemon": "^3.1.14",
-    "rimraf": "^6.1.4",
+    "rimraf": "^6.1.7",
     "stylelint": "^18.2.0",
     "stylelint-config-standard": "^41.0.0",
     "tailwindcss": "^4.3.3",
