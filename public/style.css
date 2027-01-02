@@ -11408,3 +11408,23 @@ button:disabled, button:disabled:hover, input:disabled, select:disabled, textare
 .ant-btn-cancel { display: inline-flex; align-items: center; gap: 5px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border-color, rgba(148,163,184,0.3)); background: transparent; color: var(--text-secondary, #475569); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.15s ease; }
 .ant-btn-cancel:hover { background: rgba(148,163,184,0.12); }
 .ant-drag-ghost { position: fixed; z-index: 10050; pointer-events: none; padding: 4px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 700; color: #fff; background: linear-gradient(135deg,#10b981,#0d9488); box-shadow: 0 10px 25px rgba(16,185,129,0.35); }
+
+/* 官方电台配置列表 */
+.or-list { margin-top: 12px; border: 1px solid var(--border, #3a3a4a); border-radius: 8px; overflow: hidden; }
+.or-header { display: grid; grid-template-columns: 1.4fr 2fr 1fr 1fr 246px; gap: 8px; padding: 10px 14px; background: var(--bg-card, rgba(255,255,255,.04)); font-size: 12px; color: var(--text-muted, #888); font-weight: 600; border-bottom: 1px solid var(--border, #3a3a4a); }
+.or-row { display: grid; grid-template-columns: 1.4fr 2fr 1fr 1fr 246px; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border, #2a2a3a); align-items: center; }
+.or-row:hover { background: var(--bg-hover, rgba(255,255,255,.03)); }
+.or-row:last-child { border-bottom: none; }
+.or-input { width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border, #3a3a4a); background: var(--bg-input, rgba(255,255,255,.03)); color: var(--text, #ddd); font-size: 13px; box-sizing: border-box; }
+.or-input:focus { outline: none; border-color: var(--accent, #5a9cff); background: var(--bg-input-focus, rgba(255,255,255,.06)); }
+.or-input[readonly] { opacity: .5; cursor: default; font-family: monospace; font-size: 11px; }
+.or-cell-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.or-empty { padding: 30px; color: var(--text-muted, #888); text-align: center; }
+.or-btn-del { color: var(--danger, #e55); }
+.or-search { width: 180px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border, #3a3a4a); background: var(--bg-input, rgba(255,255,255,.04)); color: var(--text, #ddd); }
+.btn-sm { padding: 4px 8px; font-size: 12px; min-width: 28px; }
+@media (max-width: 900px) {
+  .or-header { grid-template-columns: 1.5fr 2fr 1fr 246px; }
+  .or-row { grid-template-columns: 1.5fr 2fr 1fr 246px; }
+  .or-cell-id, .or-header .or-cell-id { display: none; }
+}

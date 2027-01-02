@@ -17,6 +17,120 @@
 
 const API_BASE = '';
 
+const OFFICIAL_RADIO_CSV_COLUMNS = ['id', 'name', 'streamUrl', 'group', 'homepageUrl', 'coverArt'];
+
+// RFC 4180：仅对包含逗号、双引号或换行的字段加引号，字段内双引号写成两个双引号。
+function serializeOfficialRadiosCsv(stations) {
+    const escapeCell = (value) => {
+        const text = String(value ?? '');
+        return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const records = [
+        OFFICIAL_RADIO_CSV_COLUMNS,
+        ...(stations || []).map((station) => OFFICIAL_RADIO_CSV_COLUMNS.map((key) => station[key])),
+    ];
+    return records.map((record) => record.map(escapeCell).join(',')).join('\r\n') + '\r\n';
+}
+
+function parseOfficialRadiosCsv(text) {
+    const source = String(text ?? '').replace(/^\uFEFF/, '');
+    const records = [];
+    let record = [];
+    let field = '';
+    let inQuotes = false;
+
+    const finishRecord = () => {
+        record.push(field);
+        // 完全空白的行不作为一条电台记录。
+        if (record.some((value) => String(value).trim() !== '')) records.push(record);
+        record = [];
+        field = '';
+    };
+
+    for (let i = 0; i < source.length; i++) {
+        const char = source[i];
+        if (inQuotes) {
+            if (char === '"') {
+                if (source[i + 1] === '"') {
+                    field += '"';
+                    i++;
+                } else {
+                    inQuotes = false;
+                }
+            } else {
+                field += char;
+            }
+            continue;
+        }
+
+        if (char === '"' && field === '') {
+            inQuotes = true;
+        } else if (char === ',') {
+            record.push(field);
+            field = '';
+        } else if (char === '\n' || char === '\r') {
+            if (char === '\r' && source[i + 1] === '\n') i++;
+            finishRecord();
+        } else {
+            field += char;
+        }
+    }
+
+    if (inQuotes) throw new Error('CSV 引号未闭合，请检查双引号是否成对');
+    if (field !== '' || record.length > 0) finishRecord();
+    if (records.length === 0) throw new Error('CSV 文件为空');
+
+    const normalizeHeader = (value) => String(value ?? '')
+        .replace(/^\uFEFF/, '')
+        .trim()
+        .replace(/[\s_-]/g, '')
+        .toLowerCase();
+    const aliases = {
+        id: ['id', '电台id'],
+        name: ['name', '名称', '电台名称'],
+        streamUrl: ['streamurl', 'url', '流地址', '播放地址', '电台地址'],
+        group: ['group', '分组', '分类'],
+        homepageUrl: ['homepageurl', 'homepage', '主页', '主页地址'],
+        coverArt: ['coverart', 'cover', '封面', '封面地址'],
+    };
+    const headers = records[0].map(normalizeHeader);
+    const indexes = {};
+    for (const [key, names] of Object.entries(aliases)) {
+        indexes[key] = headers.findIndex((header) => names.includes(header));
+    }
+    if (indexes.name < 0 || indexes.streamUrl < 0) {
+        throw new Error('CSV 缺少必需列 name 和 streamUrl（名称、流地址）');
+    }
+
+    const stations = [];
+    for (let recordIndex = 1; recordIndex < records.length; recordIndex++) {
+        const cells = records[recordIndex];
+        const valueAt = (key) => {
+            const index = indexes[key];
+            return index >= 0 ? String(cells[index] ?? '').trim() : '';
+        };
+        const station = {
+            id: valueAt('id'),
+            name: valueAt('name'),
+            streamUrl: valueAt('streamUrl'),
+            group: valueAt('group'),
+            homepageUrl: valueAt('homepageUrl'),
+            coverArt: valueAt('coverArt'),
+        };
+        if (!station.name && !station.streamUrl && !station.id) continue;
+        if (!station.name) throw new Error(`CSV 第 ${recordIndex} 条电台记录缺少名称`);
+        if (!station.streamUrl) throw new Error(`CSV 第 ${recordIndex} 条电台记录缺少流地址`);
+        if (!/^https?:\/\//i.test(station.streamUrl)) {
+            throw new Error(`CSV 第 ${recordIndex} 条电台记录「${station.name}」的流地址必须是 http(s)://`);
+        }
+        if (station.id && stations.some((item) => item.id === station.id)) {
+            throw new Error(`CSV 第 ${recordIndex} 条电台记录的 ID 重复：${station.id}`);
+        }
+        stations.push(station);
+    }
+    return stations;
+}
+
 function stringToColor(str) {
     if (!str) return 'var(--accent)';
     let hash = 0;
@@ -545,6 +659,7 @@ class App {
             config: '系统配置',
             logs: '系统日志',
             backups: '备份管理',
+            'official-radios': '共享电台',
             subsonic: 'Subsonic 配置',
             files: '文件管理',
             about: '关于'
@@ -573,6 +688,9 @@ class App {
                 break;
             case 'subsonic':
                 this.loadSubsonicConfig();
+                break;
+            case 'official-radios':
+                this.loadOfficialRadiosConfig();
                 break;
             case 'backups': {
                 const targetTab = this._bmPendingTab || this.currentBackupCenterTab || 'overview';
@@ -3761,6 +3879,218 @@ class App {
         }, 0)
     }
 
+    async loadOfficialRadiosConfig() {
+        const listEl = document.getElementById('or-list');
+        if (!listEl) return;
+
+        const authHeader = () => ({ 'x-frontend-auth': this.password || '' });
+        const showStatus = (ok, text) => {
+            const s = document.getElementById('or-status');
+            if (!s) return;
+            s.textContent = text;
+            s.classList.remove('hidden', 'ok', 'err');
+            s.classList.add(ok ? 'ok' : 'err');
+            clearTimeout(this._radioStatusTimer);
+            this._radioStatusTimer = setTimeout(() => s.classList.add('hidden'), 2500);
+        };
+        // 按钮只在首次进入时绑定，闭包必须复用同一份状态，避免再次进入页面后保存到旧列表。
+        const state = this._officialRadioState || (this._officialRadioState = {
+            store: { version: 1, stations: [] },
+            filter: '',
+            // 首次 GET 成功前禁止保存，避免加载失败时用占位空列表全量覆盖服务器已有电台
+            loaded: false,
+        });
+        const genId = () => 'radio_off_' + Math.random().toString(36).slice(2, 18);
+        const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+        // 模糊匹配：统一全半角、去掉空白标点、拆分多关键词 AND 匹配
+        const fuzzyMatch = (haystack, query) => {
+            if (!query) return true;
+            const terms = String(query).normalize('NFKC').trim().toLowerCase().split(/[\s,，、；;]+/).filter(Boolean);
+            if (!terms.length) return true;
+            const normalized = String(haystack).normalize('NFKC').toLowerCase().replace(/[\s,，、；;]/g, '');
+            return terms.every(t => normalized.includes(t));
+        };
+        const renderList = () => {
+            const all = state.store.stations || [];
+            const visible = all.filter(s => fuzzyMatch(s.name + ' ' + (s.group || '') + ' ' + (s.streamUrl || ''), state.filter));
+            const countEl = document.getElementById('or-count');
+            if (countEl) countEl.textContent = `${visible.length} / ${all.length} 路`;
+            const meta = document.getElementById('or-meta');
+            if (meta) {
+                const groups = [...new Set(all.map(s => s.group).filter(Boolean))].length;
+                meta.innerHTML = `<span class="chip">分组 ${groups}</span><span class="chip">updated ${esc(state.store.updatedAt || '-')}</span>`;
+            }
+            if (!visible.length) {
+                listEl.innerHTML = '<div class="or-empty">暂无共享电台。可点「添加」，或导入 CSV 全量载入电台列表。</div>';
+                return;
+            }
+            listEl.innerHTML = `
+                <div class="or-header">
+                    <div class="or-cell or-cell-name">名称</div>
+                    <div class="or-cell or-cell-url">流地址 (m3u8 / http音频流)</div>
+                    <div class="or-cell or-cell-group">分组</div>
+                    <div class="or-cell or-cell-id">ID</div>
+                    <div class="or-cell or-cell-actions">操作</div>
+                </div>
+                ${visible.map(s => {
+                    const idx = all.indexOf(s);
+                    return `<div class="or-row" data-idx="${idx}">
+                        <div class="or-cell or-cell-name"><input class="or-input or-input-name" value="${esc(s.name)}" placeholder="电台名称"></div>
+                        <div class="or-cell or-cell-url"><input class="or-input or-input-url" value="${esc(s.streamUrl)}" placeholder="https://.../playlist.m3u8"></div>
+                        <div class="or-cell or-cell-group"><input class="or-input or-input-group" value="${esc(s.group)}" placeholder="分组/省市"></div>
+                        <div class="or-cell or-cell-id"><input class="or-input or-input-id" value="${esc(s.id)}" readonly></div>
+                        <div class="or-cell or-cell-actions">
+                            <button class="btn-secondary btn-sm or-btn-top" title="置顶（移到列表最前）">置顶</button>
+                            <button class="btn-secondary btn-sm or-btn-up" title="上移">↑</button>
+                            <button class="btn-secondary btn-sm or-btn-down" title="下移">↓</button>
+                            <button class="btn-secondary btn-sm or-btn-bottom" title="置底（移到列表最后）">置底</button>
+                            <button class="btn-secondary btn-sm or-btn-test" title="在新窗口打开流地址">▶</button>
+                            <button class="btn-secondary btn-sm or-btn-del" title="删除">✕</button>
+                        </div>
+                    </div>`;
+                }).join('')}`;
+
+            listEl.querySelectorAll('.or-row').forEach(row => {
+                const idx = Number(row.dataset.idx);
+                const station = all[idx];
+                row.querySelector('.or-input-name').addEventListener('input', e => { station.name = e.target.value; });
+                row.querySelector('.or-input-url').addEventListener('input', e => { station.streamUrl = e.target.value; });
+                row.querySelector('.or-input-group').addEventListener('input', e => { station.group = e.target.value; });
+                row.querySelector('.or-btn-del').addEventListener('click', () => { all.splice(idx, 1); renderList(); });
+                row.querySelector('.or-btn-top').addEventListener('click', () => {
+                    if (idx > 0) { const [s] = all.splice(idx, 1); all.unshift(s); renderList(); }
+                });
+                row.querySelector('.or-btn-up').addEventListener('click', () => {
+                    if (idx > 0) { [all[idx - 1], all[idx]] = [all[idx], all[idx - 1]]; renderList(); }
+                });
+                row.querySelector('.or-btn-down').addEventListener('click', () => {
+                    if (idx < all.length - 1) { [all[idx + 1], all[idx]] = [all[idx], all[idx + 1]]; renderList(); }
+                });
+                row.querySelector('.or-btn-bottom').addEventListener('click', () => {
+                    if (idx < all.length - 1) { const [s] = all.splice(idx, 1); all.push(s); renderList(); }
+                });
+                row.querySelector('.or-btn-test').addEventListener('click', () => {
+                    if (station.streamUrl) window.open(station.streamUrl, '_blank', 'noopener');
+                    else showStatus(false, '请先填写流地址');
+                });
+            });
+        };
+
+        const load = async () => {
+            try {
+                const res = await fetch('/api/admin/official-radios', { headers: authHeader() });
+                if (res.status === 401) throw new Error('401 未授权，请重新登录后台');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                state.store = await res.json();
+                if (!Array.isArray(state.store.stations)) state.store.stations = [];
+                state.loaded = true;
+                renderList();
+            } catch (err) {
+                state.loaded = false;
+                showStatus(false, '加载失败: ' + err.message);
+            }
+        };
+
+        const save = async () => {
+            if (!state.loaded) return showStatus(false, '尚未成功加载服务器电台，请先点「重新加载」再保存');
+            const stations = state.store.stations || [];
+            const ids = new Set();
+            for (const s of stations) {
+                s.name = String(s.name || '').trim();
+                s.streamUrl = String(s.streamUrl || '').trim();
+                s.group = String(s.group || '').trim();
+                if (!s.name || !s.streamUrl) return showStatus(false, '每路电台必须有名称和流地址');
+                if (!/^https?:\/\//i.test(s.streamUrl)) return showStatus(false, `「${s.name}」流地址必须是 http(s)://`);
+                if (!s.id) s.id = genId();
+                if (ids.has(s.id)) return showStatus(false, `ID 重复: ${s.id}；请修改或清空重复 ID 后保存`);
+                ids.add(s.id);
+            }
+            try {
+                const res = await fetch('/api/admin/official-radios', {
+                    method: 'PUT',
+                    headers: { ...authHeader(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify(state.store),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.status === 401) throw new Error('401 未授权，请重新登录后台');
+                if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+                showStatus(true, `已保存 ${data.count} 路`);
+                await load();
+            } catch (err) { showStatus(false, '保存失败: ' + err.message); }
+        };
+
+        if (!listEl.dataset.bound) {
+            listEl.dataset.bound = '1';
+            document.getElementById('or-btn-add')?.addEventListener('click', () => {
+                state.store.stations.push({ id: genId(), name: '', streamUrl: '', group: '', homepageUrl: '', coverArt: '' });
+                state.filter = '';
+                const search = document.getElementById('or-search');
+                if (search) search.value = '';
+                renderList();
+                const rows = listEl.querySelectorAll('.or-row');
+                rows[rows.length - 1]?.querySelector('.or-input-name')?.focus();
+            });
+            document.getElementById('or-btn-save')?.addEventListener('click', save);
+            document.getElementById('or-btn-reload')?.addEventListener('click', load);
+            document.getElementById('or-btn-export')?.addEventListener('click', () => {
+                try {
+                    const csv = serializeOfficialRadiosCsv(state.store.stations || []);
+                    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `shared-radios-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.style.display = 'none';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    showStatus(true, `已导出 ${state.store.stations.length} 路 CSV`);
+                } catch (err) { showStatus(false, '导出失败: ' + err.message); }
+            });
+            document.getElementById('or-btn-import')?.addEventListener('click', () => {
+                const input = document.getElementById('or-file-input');
+                input.value = '';
+                input.onchange = () => {
+                    const file = input.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onerror = () => showStatus(false, '导入失败: 无法读取文件');
+                    reader.onload = () => {
+                        try {
+                            const imported = parseOfficialRadiosCsv(String(reader.result || ''));
+                            const currentCount = state.store.stations.length;
+                            const confirmed = confirm(
+                                `确认全量覆盖？\n\n` +
+                                `CSV 中有 ${imported.length} 路电台，当前待保存列表有 ${currentCount} 路。\n` +
+                                `导入会删除当前列表中未出现在 CSV 的电台，不会合并或保留旧条目。\n\n` +
+                                `这仅替换页面中的待保存列表；点击「保存」后才会写入服务器。是否继续？`,
+                            );
+                            if (!confirmed) {
+                                showStatus(false, '已取消导入，当前列表未改动');
+                                return;
+                            }
+                            state.store = { ...state.store, updatedAt: '', stations: imported };
+                            state.filter = '';
+                            const search = document.getElementById('or-search');
+                            if (search) search.value = '';
+                            renderList();
+                            showStatus(true, `已全量载入 ${imported.length} 路（尚未保存），请确认后点「保存」`);
+                        } catch (err) { showStatus(false, '导入失败: ' + err.message); }
+                    };
+                    reader.readAsText(file, 'UTF-8');
+                };
+                input.click();
+            });
+            document.getElementById('or-search')?.addEventListener('input', e => {
+                state.filter = e.target.value;
+                renderList();
+            });
+        }
+        await load();
+    }
+
     async saveConfig(silent = false) {
         if (!this.configLoaded) return;
         const form = document.getElementById('config-form');
@@ -4010,6 +4340,9 @@ class App {
             if (form.elements['subsonic.onlineSearchMode']) {
                 form.elements['subsonic.onlineSearchMode'].value = config['subsonic.onlineSearchMode'] || 'fallback';
             }
+            if (form.elements['subsonic.radioSource']) {
+                form.elements['subsonic.radioSource'].value = config['subsonic.radioSource'] || 'shared';
+            }
             if (form.elements['subsonic.onlineSearchSources']) {
                 const searchSources = config['subsonic.onlineSearchSources'] || 'wy,tx,kw,kg,mg';
                 form.elements['subsonic.onlineSearchSources'].value = searchSources;
@@ -4167,6 +4500,7 @@ class App {
             'subsonic.port': parseInt(formData.get('subsonic.port')) || 0,
             'subsonic.onlineSearch': formData.get('subsonic.onlineSearch') === 'on',
             'subsonic.onlineSearchMode': formData.get('subsonic.onlineSearchMode') || 'fallback',
+            'subsonic.radioSource': (formData.get('subsonic.radioSource') || '').trim() || 'shared',
             'subsonic.onlineSearchSources': (formData.get('subsonic.onlineSearchSources') || '').trim() || 'wy,tx,kw,kg,mg',
             'subsonic.localPlaylist': formData.get('subsonic.localPlaylist') === 'on',
             'subsonic.customPlaylist': formData.get('subsonic.customPlaylist') === 'on',
