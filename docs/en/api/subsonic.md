@@ -59,7 +59,7 @@ See [favorites and playlist synchronization](../guide/subsonic-local-library.md#
 | `getInternetRadioStations` | Available official stations, user stations and source-playlist stations |
 | `createInternetRadioStation`, `updateInternetRadioStation`, `deleteInternetRadioStation` | User station management; a plural delete compatibility entry is also accepted |
 
-Daily recommendations obtain tracks from online recommended albums, deduplicate them and use stable shuffling within a day. Upstream failures can fall back to the last successful results. Per-account filtering excludes tracks in the disliked rating range: `0 < rating <= subsonic.dislikeRating`, whose default threshold is 1.
+Daily recommendations are composed server-side without requiring any platform account login: artists from the account's play history and favorites seed tracks by the same artists, mixed with a few favorite callbacks and online new-album exploration (per-album caps; large compilations contribute very few tracks so one compilation cannot flood the pool). Ordering is stable within a day, cached per day and changes the next day. Recently played tracks are not recommended again; upstream failures can fall back to the last successful results. Per-account filtering excludes tracks in the disliked rating range: `0 < rating <= subsonic.dislikeRating`, whose default threshold is 1.
 
 Server-generated station streams use absolute URLs with expiring tickets rather than long-lived credentials. External user station URLs are returned as configured. Reverse proxies must pass the correct protocol information, and clients must be able to reach these URLs. Unavailable official upstream stations are temporarily hidden.
 
