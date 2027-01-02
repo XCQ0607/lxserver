@@ -17,7 +17,7 @@ import {
 } from '@/server/utils/singer'
 import { fetchRecommendedAlbums } from '@/server/utils/recommendAlbums'
 import { fetchRecommendedSongs } from '@/server/utils/recommendSongs'
-import { localDateKey, seededShuffle } from '@/server/utils/recommendPool'
+import { isAccompaniment, localDateKey, seededShuffle, stripTitleSuffix } from '@/server/utils/recommendPool'
 import { filterDisliked, splitSingers, type DislikeRuleSet } from '@/modules/dislike/match'
 import { encodeAlbumRule } from '@/modules/dislike/utils'
 import { normalizeText } from '@/server/utils/songVersion'
@@ -5901,7 +5901,7 @@ class SubsonicHandler {
                 const normArtist = normalizeText(toSimplified(artist))
                 const matched = hits.filter(({ music }) => {
                     const singer = normalizeText(toSimplified(music.singer || ''))
-                    return singer.includes(normArtist) && !recentIds.has(music.id)
+                    return singer.includes(normArtist) && !recentIds.has(music.id) && !isAccompaniment(music.name)
                 })
                 familiar.push(...seededShuffle(matched, `${dateKey}:${artist}`).slice(0, 4))
             } catch (e: any) {
@@ -5920,14 +5920,14 @@ class SubsonicHandler {
         try {
             const fresh = await fetchRecommendedSongs(80)
             explorePool = fresh
-                .filter((m: any) => m?.id && !recentIds.has(m.id))
+                .filter((m: any) => m?.id && !recentIds.has(m.id) && !isAccompaniment(m.name))
                 .map((music: any) => ({ music, listId: 'recommended' }))
         } catch (e: any) {
             subsonicLog.warn('[Subsonic] 每日推荐探索池获取失败:', e?.message || e)
         }
 
         // 4) 配额混合：熟歌 ~60% / 探索 ~30% / 收藏 ~10%，不足时互相补足；最后按用户+日期种子洗牌
-        const nameKeyOf = (m: any) => `${normalizeText(String(m?.name || ''))}@${normalizeText(String(m?.singer || '').split('、')[0] || '')}`
+        const nameKeyOf = (m: any) => `${normalizeText(stripTitleSuffix(String(m?.name || '')))}@${normalizeText(String(m?.singer || '').split('、')[0] || '')}`
         const seenIds = new Set<string>()
         const seenNames = new Set<string>()
         const result: { music: LX.Music.MusicInfo, listId: string }[] = []

@@ -36,13 +36,25 @@ export const seededShuffle = <T>(items: T[], seedKey: string): T[] => {
     return all
 }
 
+/** 伴奏/纯音乐/卡拉OK 版本：推荐池不收录（用户听歌不是听伴奏） */
+const ACCOMPANIMENT_RE = /(伴奏|纯音乐|钢琴版|演奏版|instrumental|karaoke|off\s*vocal)/i
+export const isAccompaniment = (name: string): boolean => ACCOMPANIMENT_RE.test(String(name || ''))
+
+/** 去掉歌名末尾的括号后缀（(Live)/(伴奏)/(Instrumental) 等），用于跨版本去重 */
+export const stripTitleSuffix = (name: string): string =>
+    String(name || '')
+        .replace(/\s*[（(\[【][^（()）\[\]【】]*[)）\]】]\s*$/, '')
+        .trim()
+
 /**
  * 从一张专辑的曲目列表里挑选进入推荐池的曲目：
  * 普通专辑最多 PER_ALBUM_CAP 首；曲目数 >= BIG_ALBUM_TRACKS 的合辑/大合集只取 BIG_ALBUM_CAP 首。
- * 挑选用日期种子，当天稳定。
+ * 伴奏/纯音乐版本直接剔除；挑选用日期种子，当天稳定。
  */
 export const pickAlbumTracks = (list: any[], dateKey: string, mid: string): any[] => {
     if (!Array.isArray(list) || list.length === 0) return []
-    const cap = list.length >= BIG_ALBUM_TRACKS ? BIG_ALBUM_CAP : PER_ALBUM_CAP
-    return seededShuffle(list, `${dateKey}:${mid}`).slice(0, cap)
+    const usable = list.filter(s => s && !isAccompaniment(s.name))
+    if (!usable.length) return []
+    const cap = usable.length >= BIG_ALBUM_TRACKS ? BIG_ALBUM_CAP : PER_ALBUM_CAP
+    return seededShuffle(usable, `${dateKey}:${mid}`).slice(0, cap)
 }

@@ -5,9 +5,11 @@ import {
     BIG_ALBUM_CAP,
     BIG_ALBUM_TRACKS,
     PER_ALBUM_CAP,
+    isAccompaniment,
     localDateKey,
     pickAlbumTracks,
     seededShuffle,
+    stripTitleSuffix,
 } from '../src/server/utils/recommendPool'
 
 const makeList = (n: number) => Array.from({ length: n }, (_, i) => ({ songmid: `m${i}`, name: `song${i}` }))
@@ -56,4 +58,35 @@ test('推荐池规模上限：20 张普通专辑最多 60 首，不会再被单�
     const maxPool = ALBUM_POOL * PER_ALBUM_CAP
     assert.ok(maxPool >= 50, `池子应够 30 首推荐且有冗余，实际 ${maxPool}`)
     assert.ok(BIG_ALBUM_CAP < PER_ALBUM_CAP)
+})
+
+test('isAccompaniment 识别伴奏/纯音乐/Instrumental 版本', () => {
+    assert.equal(isAccompaniment('勇敢的你 (伴奏)'), true)
+    assert.equal(isAccompaniment('Shining Highway (Instrumental)'), true)
+    assert.equal(isAccompaniment('忘了时间的钟 (2027伴奏)'), true)
+    assert.equal(isAccompaniment('纯音乐 - 卡农'), true)
+    assert.equal(isAccompaniment('东风破'), false)
+    assert.equal(isAccompaniment('我还想她'), false)
+})
+
+test('stripTitleSuffix 去掉末尾括号后缀用于跨版本去重', () => {
+    assert.equal(stripTitleSuffix('勇敢的你 (伴奏)'), '勇敢的你')
+    assert.equal(stripTitleSuffix('Shining Highway (Instrumental)'), 'Shining Highway')
+    assert.equal(stripTitleSuffix('七里香'), '七里香')
+})
+
+test('pickAlbumTracks 剔除伴奏曲目后再限额', () => {
+    const list = [
+        { songmid: 'a', name: '歌A (伴奏)' },
+        { songmid: 'b', name: '歌B' },
+        { songmid: 'c', name: '歌C (Instrumental)' },
+        { songmid: 'd', name: '歌D' },
+        { songmid: 'e', name: '歌E' },
+        { songmid: 'f', name: '歌F' },
+    ]
+    for (const day of ['2027-01-02', '2027-01-03', '2027-01-04']) {
+        const picked = pickAlbumTracks(list, day, 'alb_x')
+        assert.equal(picked.length, PER_ALBUM_CAP)
+        assert.ok(picked.every(x => !isAccompaniment(x.name)))
+    }
 })
